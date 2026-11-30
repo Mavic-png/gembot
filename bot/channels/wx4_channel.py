@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import html
 import logging
 import random
 import re
+import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -121,6 +124,81 @@ class WX4DesktopChannel(BaseChannel):
         self._group_last_chime: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
         self._group_logger: Any = None
+        self._ui_executor: ThreadPoolExecutor | None = None
+        self._ui_com_inited: bool = False
+        self._ui_hang_streak: int = 0
+        self._fatal_error: RuntimeError | None = None
+
+    async def _run_ui(self, fn: Any, *, timeout: float = 25.0, label: str = "ui") -> Any:
+        """在专用单线程 COM STA 执行器上运行微信 UIA 操作并加超时保护，防多线程 COM 闪退与永久死锁。"""
+        loop = asyncio.get_running_loop()
+        if self._ui_executor is None:
+            self._ui_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wx4-ui")
+
+        def _wrapped() -> Any:
+            if not self._ui_com_inited and sys.platform == "win32":
+                try:
+                    import ctypes
+
+                    ctypes.windll.ole32.CoInitialize(None)
+                except Exception:
+                    pass
+                self._ui_com_inited = True
+            return fn()
+
+        try:
+            res = await asyncio.wait_for(loop.run_in_executor(self._ui_executor, _wrapped), timeout=timeout)
+            self._ui_hang_streak = 0
+            return res
+        except asyncio.TimeoutError:
+            self._ui_hang_streak += 1
+            logger.error(
+                "[wx4] UI 操作「%s」超时 %.1fs（连续第 %d 次，可能微信弹窗或虚拟机锁屏卡死）",
+                label,
+                timeout,
+                self._ui_hang_streak,
+            )
+            old_exec = self._ui_executor
+            self._ui_executor = None
+            self._ui_com_inited = False
+            if old_exec is not None:
+                old_exec.shutdown(wait=False, cancel_futures=True)
+            if self._ui_hang_streak >= 3:
+                self._fatal_error = RuntimeError(
+                    f"wx4 UI 连续 {self._ui_hang_streak} 次超时卡死，主动退出触发看门狗重启"
+                )
+                self._stop_event.set()
+            return None
+
+    def _check_listener_alive(self) -> tuple[bool, str]:
+        """巡检 wechatauto 后台监听线程与微信进程是否存活，防止静默假死。"""
+        wx = self._wx
+        if wx is None:
+            return False, "WeChat 驱动句柄为空"
+        for attr in ("_listen_thread", "_listener_thread", "listen_thread", "_thread"):
+            t = getattr(wx, attr, None)
+            if isinstance(t, threading.Thread) and not t.is_alive():
+                return False, f"监听线程 {attr} 已退出"
+        for flag in ("_listening", "_running", "is_listening"):
+            val = getattr(wx, flag, None)
+            if isinstance(val, bool) and not val:
+                return False, f"监听标志 {flag}=False"
+        pid = getattr(wx, "_pid", None) or getattr(getattr(wx, "_db", None), "pid", None)
+        if isinstance(pid, int) and pid > 0 and sys.platform == "win32":
+            try:
+                import ctypes
+
+                k32 = ctypes.windll.kernel32
+                h = k32.OpenProcess(0x1000, False, pid)
+                if h:
+                    code = ctypes.c_ulong()
+                    ok = bool(k32.GetExitCodeProcess(h, ctypes.byref(code)))
+                    k32.CloseHandle(h)
+                    if ok and code.value != 259:
+                        return False, f"PC 微信进程 (PID={pid}) 已退出"
+            except Exception:
+                pass
+        return True, ""
 
     def set_group_logger(self, fn: Any) -> None:
         self._group_logger = fn
@@ -332,8 +410,10 @@ class WX4DesktopChannel(BaseChannel):
         if mtype == "emotion" and hasattr(msg, "capture"):
             try:
                 async with self._ui_lock:
-                    saved = await loop.run_in_executor(
-                        None, lambda: msg.capture(save_dir=str(self._incoming_img_dir))
+                    saved = await self._run_ui(
+                        lambda: msg.capture(save_dir=str(self._incoming_img_dir)),
+                        timeout=12.0,
+                        label="capture_emotion",
                     )
                 if saved and Path(saved).exists():
                     self._prune_incoming_images(self._incoming_img_dir)
@@ -395,58 +475,74 @@ class WX4DesktopChannel(BaseChannel):
         chat_label: str | None = None,
     ):
         def _cb(msg: Any, chat: Any) -> None:
-            attr = str(getattr(msg, "attr", "") or "").lower()
-            mtype = str(getattr(msg, "type", "") or "").lower()
-            if attr == "self" or mtype in {"self", "sys", "system", "time", "recall"}:
-                return
-            chat_name = chat_label or str(getattr(chat, "nickname", None) or getattr(chat, "who", "") or "")
-            wxid = str(getattr(chat, "_wxid", "") or "")
-            is_group = wxid.endswith("@chatroom")
-            if not is_group and hasattr(chat, "ChatInfo"):
+            try:
+                self._handle_wechatauto_event(msg, chat, loop, on_message, chat_label)
+            except Exception:
+                logger.exception("[wx4] 消息回调异常（已拦截以保护后台监听线程不崩溃）")
+
+        return _cb
+
+    def _handle_wechatauto_event(
+        self,
+        msg: Any,
+        chat: Any,
+        loop: asyncio.AbstractEventLoop,
+        on_message: MessageHandler,
+        chat_label: str | None = None,
+    ) -> None:
+        attr = str(getattr(msg, "attr", "") or "").lower()
+        mtype = str(getattr(msg, "type", "") or "").lower()
+        if attr == "self" or mtype in {"self", "sys", "system", "time", "recall"}:
+            return
+        chat_name = chat_label or str(getattr(chat, "nickname", None) or getattr(chat, "who", "") or "")
+        wxid = str(getattr(chat, "_wxid", "") or "")
+        is_group = wxid.endswith("@chatroom")
+        if not is_group and hasattr(chat, "ChatInfo"):
+            try:
+                is_group = chat.ChatInfo().get("chat_type") == "group"
+            except Exception:
+                pass
+        sender = self._resolve_sender_name(msg, chat, chat_name, is_group)
+        raw_content = str(getattr(msg, "content", "") or "")
+        parsed_text, quoted_text, is_reply_to_self = parse_quote_and_card(
+            msg, raw_content, self_name=self.self_name, self_wxid=self._self_wxid
+        )
+        content = self._normalize_media_text(mtype, parsed_text)
+        ok, cleaned, final_group = self._should_accept(
+            chat_name, sender, content, is_group_hint=is_group, is_reply_to_self=is_reply_to_self
+        )
+        if final_group:
+            self._group_msg_seq[chat_name] = self._group_msg_seq.get(chat_name, 0) + 1
+            if self._group_logger is not None and (not self.listen_chats or chat_name in self.listen_chats):
                 try:
-                    is_group = chat.ChatInfo().get("chat_type") == "group"
+                    log_txt = f"[引用:{quoted_text}] {cleaned}" if quoted_text else cleaned
+                    self._group_logger(chat_name, sender, log_txt)
                 except Exception:
                     pass
-            sender = self._resolve_sender_name(msg, chat, chat_name, is_group)
-            raw_content = str(getattr(msg, "content", "") or "")
-            parsed_text, quoted_text, is_reply_to_self = parse_quote_and_card(
-                msg, raw_content, self_name=self.self_name, self_wxid=self._self_wxid
-            )
-            content = self._normalize_media_text(mtype, parsed_text)
-            ok, cleaned, final_group = self._should_accept(
-                chat_name, sender, content, is_group_hint=is_group, is_reply_to_self=is_reply_to_self
-            )
-            if final_group:
-                self._group_msg_seq[chat_name] = self._group_msg_seq.get(chat_name, 0) + 1
-                if self._group_logger is not None and (not self.listen_chats or chat_name in self.listen_chats):
-                    try:
-                        log_txt = f"[引用:{quoted_text}] {cleaned}" if quoted_text else cleaned
-                        self._group_logger(chat_name, sender, log_txt)
-                    except Exception:
-                        pass
-            chime_triggered = False
-            if not ok:
-                if final_group and (not self.listen_chats or chat_name in self.listen_chats):
-                    if mtype == "text" and self._should_group_chime_in(chat_name, cleaned):
-                        ok = True
-                        chime_triggered = True
-                        logger.info("[wx4] 群聊窥屏命中感兴趣话题，触发低概率自然插嘴 (%s): %s", chat_name, cleaned[:40])
-                    else:
-                        self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
-                        return
+        chime_triggered = False
+        if not ok:
+            if final_group and (not self.listen_chats or chat_name in self.listen_chats):
+                if mtype == "text" and self._should_group_chime_in(chat_name, cleaned):
+                    ok = True
+                    chime_triggered = True
+                    logger.info("[wx4] 群聊窥屏命中感兴趣话题，触发低概率自然插嘴 (%s): %s", chat_name, cleaned[:40])
                 else:
+                    self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
                     return
+            else:
+                return
 
-            ambient_lines = self._pop_group_ambient(chat_name) if final_group else []
-            if chime_triggered:
-                ambient_lines.append("（系统提示：群里没人@你，但你潜水看到感兴趣的话题，简短顺嘴插一句吐槽即可）")
-            recent_media = (
-                self._pick_recent_group_media(chat_name, sender, cleaned)
-                if (final_group and mtype not in {"image", "emotion", "voice"})
-                else None
-            )
+        ambient_lines = self._pop_group_ambient(chat_name) if final_group else []
+        if chime_triggered:
+            ambient_lines.append("（系统提示：群里没人@你，但你潜水看到感兴趣的话题，简短顺嘴插一句吐槽即可）")
+        recent_media = (
+            self._pick_recent_group_media(chat_name, sender, cleaned)
+            if (final_group and mtype not in {"image", "emotion", "voice"})
+            else None
+        )
 
-            async def _dispatch() -> None:
+        async def _dispatch() -> None:
+            try:
                 images, audios = await self._extract_incoming_media(msg, chat, mtype)
                 if not images and not audios and recent_media is not None:
                     rm_type, rm_msg, rm_chat = recent_media
@@ -467,10 +563,11 @@ class WX4DesktopChannel(BaseChannel):
                     ambient_context=ambient_lines,
                 )
                 await on_message(incoming)
+            except Exception:
+                logger.exception("[wx4] 消息异步分发异常 (session=%s)", chat_name)
 
+        if not loop.is_closed():
             loop.call_soon_threadsafe(lambda: asyncio.create_task(_dispatch()))
-
-        return _cb
 
     def _log_recent_sessions_hint(self) -> None:
         db = getattr(self._wx, "_db", None)
@@ -514,7 +611,29 @@ class WX4DesktopChannel(BaseChannel):
                 logger.info("[wx4] wechatauto 全局监听已启动（未限制白名单）")
             if hasattr(self._wx, "StartListening"):
                 self._wx.StartListening()
-            await self._stop_event.wait()
+            revive_attempts = 0
+            while not self._stop_event.is_set():
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=15.0)
+                    break
+                except asyncio.TimeoutError:
+                    alive, reason = self._check_listener_alive()
+                    if alive:
+                        revive_attempts = 0
+                        continue
+                    logger.warning("[wx4] 检测到后台监听异常: %s", reason)
+                    if "进程" not in reason and revive_attempts < 2 and hasattr(self._wx, "StartListening"):
+                        revive_attempts += 1
+                        try:
+                            self._wx.StartListening()
+                            logger.info("[wx4] 已尝试重新拉起 wechatauto 监听线程（第 %d 次）", revive_attempts)
+                            continue
+                        except Exception as exc:
+                            logger.error("[wx4] 重新拉起监听失败: %s", exc)
+                    self._fatal_error = RuntimeError(f"wx4 监听异常断开 ({reason})，触发看门狗重启")
+                    break
+            if self._fatal_error is not None:
+                raise self._fatal_error
             return
 
         if self._backend_name != "wx4py" and hasattr(self._wx, "AddListenChat"):
@@ -572,6 +691,10 @@ class WX4DesktopChannel(BaseChannel):
                 self._wx.StopListening()
             except Exception:
                 pass
+        if self._ui_executor is not None:
+            self._ui_executor.shutdown(wait=False, cancel_futures=True)
+            self._ui_executor = None
+            self._ui_com_inited = False
 
     def _ensure_target_chat_sync(self, session_id: str) -> bool:
         """发送前强制校验真实当前窗口：已在目标会话直接跳过搜索框，切错窗口坚决拦截不误发。"""
@@ -620,14 +743,19 @@ class WX4DesktopChannel(BaseChannel):
         return self._wx.SendMsg(text, who=session_id)
 
     async def send_text(self, session_id: str, text: str) -> None:
-        loop = asyncio.get_running_loop()
         async with self._ui_lock:
             if self._backend_name == "wx4py" and hasattr(self._wx, "chat_window"):
-                await loop.run_in_executor(
-                    None, lambda: self._wx.chat_window.send_to(session_id, text)
+                await self._run_ui(
+                    lambda: self._wx.chat_window.send_to(session_id, text),
+                    timeout=20.0,
+                    label="send_text",
                 )
                 return
-            res = await loop.run_in_executor(None, lambda: self._send_text_sync(session_id, text))
+            res = await self._run_ui(
+                lambda: self._send_text_sync(session_id, text),
+                timeout=20.0,
+                label="send_text",
+            )
             if res is not None and hasattr(res, "is_success") and not res.is_success:
                 logger.warning("[wx4] 发送文字失败 (%s): %s", session_id, getattr(res, "message", res))
 
@@ -652,19 +780,23 @@ class WX4DesktopChannel(BaseChannel):
         return False
 
     async def send_quoted_text(self, session_id: str, text: str, quote_target: str) -> None:
-        loop = asyncio.get_running_loop()
         async with self._ui_lock:
-            ok = await loop.run_in_executor(
-                None, lambda: self._send_quoted_text_sync(session_id, text, quote_target)
+            ok = await self._run_ui(
+                lambda: self._send_quoted_text_sync(session_id, text, quote_target),
+                timeout=15.0,
+                label="quote_msg",
             )
             if ok:
                 return
-            res = await loop.run_in_executor(None, lambda: self._send_text_sync(session_id, text))
+            res = await self._run_ui(
+                lambda: self._send_text_sync(session_id, text),
+                timeout=20.0,
+                label="send_text",
+            )
             if res is not None and hasattr(res, "is_success") and not res.is_success:
                 logger.warning("[wx4] 发送文字失败 (%s): %s", session_id, getattr(res, "message", res))
 
     async def send_image(self, session_id: str, image_path: Path) -> bool:
-        loop = asyncio.get_running_loop()
         abs_path = str(Path(image_path).resolve())
         gui = getattr(self._wx, "_gui", None)
         if gui is not None and hasattr(gui, "send_image"):
@@ -679,7 +811,7 @@ class WX4DesktopChannel(BaseChannel):
                             return False
                         return True
 
-                    return await loop.run_in_executor(None, _do_img)
+                    return bool(await self._run_ui(_do_img, timeout=25.0, label="send_image"))
             except Exception as exc:
                 logger.warning("[wx4] 原生发送图片异常，回退文件发送: %s", exc)
         return await self.send_file(session_id, image_path)
@@ -720,11 +852,12 @@ class WX4DesktopChannel(BaseChannel):
             and (mode == "bubble" or has_vb_cable_device())
         )
         if use_bubble:
-            loop = asyncio.get_running_loop()
             try:
                 async with self._ui_lock:
-                    ok = await loop.run_in_executor(
-                        None, lambda: self._send_voice_bubble_sync(session_id, audio_path, hotkey)
+                    ok = await self._run_ui(
+                        lambda: self._send_voice_bubble_sync(session_id, audio_path, hotkey),
+                        timeout=45.0,
+                        label="send_voice_bubble",
                     )
                 if ok:
                     logger.info("[wx4] 已通过虚拟声卡 + 按住 %s 发送绿色语音条 (%s)", hotkey, session_id)
@@ -736,15 +869,16 @@ class WX4DesktopChannel(BaseChannel):
         return await self.send_file(session_id, audio_path)
 
     async def send_file(self, session_id: str, file_path: Path) -> bool:
-        loop = asyncio.get_running_loop()
         abs_path = str(Path(file_path).resolve())
         try:
             async with self._ui_lock:
                 if self._backend_name == "wx4py" and hasattr(self._wx, "chat_window"):
-                    await loop.run_in_executor(
-                        None, lambda: self._wx.chat_window.send_file(session_id, abs_path)
+                    res = await self._run_ui(
+                        lambda: self._wx.chat_window.send_file(session_id, abs_path),
+                        timeout=25.0,
+                        label="send_file",
                     )
-                    return True
+                    return res is not None
                 if self._backend_name == "wechatauto":
                     gui = getattr(self._wx, "_gui", None)
                     if gui is not None and hasattr(gui, "send_file"):
@@ -757,11 +891,15 @@ class WX4DesktopChannel(BaseChannel):
                                 return False
                             return True
 
-                        return await loop.run_in_executor(None, _do_file)
+                        return bool(await self._run_ui(_do_file, timeout=25.0, label="send_file"))
                 if hasattr(self._wx, "SendFiles"):
-                    res = await loop.run_in_executor(
-                        None, lambda: self._wx.SendFiles(abs_path, who=session_id)
+                    res = await self._run_ui(
+                        lambda: self._wx.SendFiles(abs_path, who=session_id),
+                        timeout=25.0,
+                        label="send_file",
                     )
+                    if res is None:
+                        return False
                     if hasattr(res, "is_success") and not res.is_success:
                         logger.warning("[wx4] 发送文件失败 (%s): %s", session_id, getattr(res, "message", res))
                         return False

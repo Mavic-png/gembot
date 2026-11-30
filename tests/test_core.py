@@ -962,6 +962,74 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_vm_stability_hardening(self) -> None:
+        import io
+        import threading
+        import time
+        import zipfile
+        from bot.channels.wx4_channel import WX4DesktopChannel
+        from bot.sync_client import apply_sync_bundle
+
+        cfg = BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["顶级被杀者"])
+        wx = WX4DesktopChannel(cfg)
+
+        # 1. 监听线程/状态巡检：假死立即检出，正常句柄返回 True
+        class HealthyWx:
+            _listening = True
+
+        wx._wx = HealthyWx()
+        self.assertEqual(wx._check_listener_alive()[0], True)
+
+        dead_t = threading.Thread(target=lambda: None)
+        dead_t.start()
+        dead_t.join()
+
+        class DeadWx:
+            _listen_thread = dead_t
+
+        wx._wx = DeadWx()
+        ok_alive, reason = wx._check_listener_alive()
+        self.assertFalse(ok_alive)
+        self.assertIn("已退出", reason)
+
+        # 2. _cb 异常完全隔离，不打崩 wechatauto 后台线程
+        class BrokenMsg:
+            @property
+            def attr(self):
+                raise RuntimeError("corrupt msg")
+
+        async def _run() -> None:
+            loop = asyncio.get_running_loop()
+            cb = wx._make_wechatauto_cb(loop, lambda _m: asyncio.sleep(0))
+            cb(BrokenMsg(), object())  # 不应向外抛异常
+
+            # 3. _run_ui 超时不锁死，连续 3 次卡死自动置位 _fatal_error 触发看门狗重启
+            def _hang() -> None:
+                time.sleep(0.5)
+
+            for _ in range(3):
+                res = await wx._run_ui(_hang, timeout=0.04, label="test_hang")
+                self.assertIsNone(res)
+            self.assertIsNotNone(wx._fatal_error)
+            self.assertTrue(wx._stop_event.is_set())
+            await wx.stop()
+
+        asyncio.run(_run())
+
+        # 4. 热更新绝不覆盖正在运行中的虚拟机看门狗 .bat
+        with tempfile.TemporaryDirectory() as td:
+            vm = Path(td)
+            bat = vm / "scripts/vm_guest/虚拟机启动微信机器人.bat"
+            bat.parent.mkdir(parents=True)
+            bat.write_text("OLD_BAT", encoding="utf-8")
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("scripts/vm_guest/虚拟机启动微信机器人.bat", "NEW_BAT")
+                zf.writestr("bot/demo.py", "x = 1\n")
+            updated = apply_sync_bundle(vm, buf.getvalue())
+            self.assertEqual(updated, ["bot/demo.py"])
+            self.assertEqual(bat.read_text(encoding="utf-8"), "OLD_BAT")
+
 
 if __name__ == "__main__":
     unittest.main()

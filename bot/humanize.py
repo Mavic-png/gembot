@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import logging
 import random
 import re
 import time
 from collections.abc import Awaitable, Callable
 
 from .models import IncomingMessage
+
+logger = logging.getLogger(__name__)
 
 # 借鉴「大肥鱼」输出清洗：去掉偶发漏出的内部标签/工具标记/情绪标签
 _INTERNAL_TAG_RE = re.compile(
@@ -190,7 +193,10 @@ class MessageDebouncer:
         if not batch:
             return
         merged = self._merge_batch(batch)
-        await self.handler(merged)
+        try:
+            await self.handler(merged)
+        except Exception:
+            logger.exception("[debounce] 处理防抖批次消息异常 (session=%s)", sid)
 
     def _merge_batch(self, batch: list[IncomingMessage]) -> IncomingMessage:
         if len(batch) == 1:

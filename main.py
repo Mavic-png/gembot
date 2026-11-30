@@ -14,6 +14,26 @@ from bot.config import BotConfig, load_config
 from bot.llm import AgyCLILLM
 
 
+def _harden_windows_runtime() -> None:
+    """虚拟机/挂机防假死加固：禁用 CMD 快速编辑模式(点击黑框不再冻住) + 阻止自动息屏休眠。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        # 1. 禁用控制台 QuickEdit Mode (0x0040)，防止鼠标误点黑框冻结整个 Python 进程
+        h_in = k32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if h_in and k32.GetConsoleMode(h_in, ctypes.byref(mode)):
+            new_mode = (mode.value & ~0x0040) | 0x0080  # ~ENABLE_QUICK_EDIT_MODE | ENABLE_EXTENDED_FLAGS
+            k32.SetConsoleMode(h_in, new_mode)
+        # 2. 阻止虚拟机自动息屏/睡眠（锁屏后 Windows UIA 会失灵导致微信操作卡死）
+        k32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
+    except Exception:
+        pass
+
+
 def setup_logging(root_dir: Path, to_console: bool = True) -> None:
     log_dir = root_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -27,6 +47,16 @@ def setup_logging(root_dir: Path, to_console: bool = True) -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         handlers=handlers,
     )
+
+    def _log_unhandled(exc_type, exc_value, exc_tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        logging.getLogger("bot.crash").critical(
+            "未捕获致命异常导致进程退出:", exc_info=(exc_type, exc_value, exc_tb)
+        )
+
+    sys.excepthook = _log_unhandled
 
 
 def run_self_check(cfg: BotConfig) -> int:
@@ -51,11 +81,22 @@ async def run_bot(args: argparse.Namespace) -> int:
     if args.provider:
         cfg.llm_provider = args.provider
     setup_logging(cfg.root_dir, to_console=(cfg.channel != "cli"))
+    _harden_windows_runtime()
 
     channel = create_channel(cfg)
     app = BotApp(cfg, channel=channel)
 
     loop = asyncio.get_running_loop()
+
+    def _loop_exc_handler(_loop: asyncio.AbstractEventLoop, context: dict) -> None:
+        exc = context.get("exception")
+        msg = context.get("message") or "asyncio 后台任务异常"
+        if exc is not None:
+            logging.getLogger("bot.async").error("%s: %s", msg, exc, exc_info=exc)
+        else:
+            logging.getLogger("bot.async").error("%s", msg)
+
+    loop.set_exception_handler(_loop_exc_handler)
     for sig_name in ("SIGINT", "SIGTERM"):
         sig = getattr(signal, sig_name, None)
         if sig is not None:

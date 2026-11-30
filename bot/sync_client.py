@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 _PROTECTED_ROOTS = {"data", "logs", "vm_iso", ".git", ".venv"}
+_LIVE_BAT_NAMES = {"虚拟机启动微信机器人.bat"}
 
 
 def derive_gateway_origin(api_base: str) -> str:
@@ -58,6 +59,9 @@ def apply_sync_bundle(root: Path, zip_bytes: bytes) -> list[str]:
             target = (base / rel).resolve()
             if not str(target).startswith(str(base)):
                 continue
+            # 防止运行中的看门狗 .bat 被覆写导致 Windows cmd.exe 字节偏移错位中断循环
+            if target.name in _LIVE_BAT_NAMES and target.exists():
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(zf.read(info))
             updated.append(rel)
@@ -90,6 +94,8 @@ def sync_from_gateway(
         local_path = root / rel
         if not local_path.is_file():
             changed.append(rel)
+            continue
+        if local_path.name in _LIVE_BAT_NAMES:
             continue
         local_hash = hashlib.sha256(local_path.read_bytes()).hexdigest()[:16]
         if local_hash != remote_hash:

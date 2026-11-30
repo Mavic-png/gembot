@@ -19,6 +19,57 @@ _MOOD_TAG_RE = re.compile(r"&&\s*([A-Za-z\u4e00-\u9fa5]+)\s*&&")
 _MEME_TAG_RE = re.compile(r"\[\s*meme\s*:\s*([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*\]", re.IGNORECASE)
 _SPLIT_PAT = re.compile(r"(?:(?<=[。！？!?~～\n])|(?<=……)|(?<=\.\.\.))\s*")
 _CLAUSE_PAT = re.compile(r"(?<=[，；：,;])\s*")
+_END_PUNCT = ("。", "！", "？", "!", "?", "……", "...")
+_COMMON_TYPOS: tuple[tuple[str, str], ...] = (
+    ("知道", "纸道"), ("什么", "神马"), ("本来", "本赖"), ("无语", "五语"),
+    ("睡觉", "水觉"), ("刚才", "刚彩"), ("厉害", "力害"), ("怎么", "怎莫"),
+    ("麻烦", "麻反"), ("不行", "不形"), ("晚上", "晚尚"), ("确实", "确室"),
+    ("觉得", "绝得"), ("喜欢", "洗欢"), ("今天", "金天"), ("明天", "名天"),
+    ("吃饭", "池饭"), ("真的", "针的"),
+)
+
+
+def maybe_inject_typo(
+    text: str, *, prob: float = 0.04, roll: float | None = None
+) -> tuple[str, str | None]:
+    """极低概率模拟真人拼音手滑错别字，返回 (发出去的错字版, 紧随其后的自纠消息)。"""
+    cleaned = (text or "").strip()
+    if (
+        prob <= 0
+        or len(cleaned) < 6
+        or len(cleaned) > 45
+        or "```" in cleaned
+        or "http://" in cleaned
+        or "https://" in cleaned
+        or cleaned.startswith("/")
+    ):
+        return cleaned, None
+    r = roll if roll is not None else random.random()
+    if r >= prob:
+        return cleaned, None
+    for orig, typo in _COMMON_TYPOS:
+        if orig in cleaned:
+            slipped = cleaned.replace(orig, typo, 1)
+            fix = random.choice((f"*{orig}", f"*{orig}，手滑打错了", f"打错了，是{orig}"))
+            return slipped, fix
+    return cleaned, None
+
+
+def calc_dynamic_debounce(msg: IncomingMessage, base_window: float, buffered_count: int = 1) -> float:
+    """动态防抖：短碎句没标点多等 2.5~3.5 秒攒齐连发；完整长句/媒体快速响应。"""
+    if base_window <= 0 or base_window < 0.2:
+        return max(0.0, base_window)
+    text = (msg.text or "").strip()
+    if msg.image_paths or msg.audio_paths or msg.file_paths:
+        return min(max(base_window, 0.7), 1.2)
+    if buffered_count >= 3:
+        return min(max(base_window, 1.0), 1.4)
+    has_end = text.endswith(_END_PUNCT)
+    if len(text) <= 10 and not has_end:
+        return min(3.5, max(base_window * 3.8, 2.6))
+    if len(text) <= 18 and not has_end:
+        return min(2.2, max(base_window * 2.2, 1.5))
+    return min(max(base_window, 0.8), 1.3)
 
 
 def extract_mood_tag(text: str) -> str | None:
@@ -121,15 +172,17 @@ class MessageDebouncer:
             return
 
         sid = msg.session_id
-        self._buffers.setdefault(sid, []).append(msg)
+        buf = self._buffers.setdefault(sid, [])
+        buf.append(msg)
         old = self._tasks.get(sid)
         if old and not old.done():
             old.cancel()
-        self._tasks[sid] = asyncio.create_task(self._flush_later(sid))
+        wait_sec = calc_dynamic_debounce(msg, self.window, buffered_count=len(buf))
+        self._tasks[sid] = asyncio.create_task(self._flush_later(sid, wait_sec))
 
-    async def _flush_later(self, sid: str) -> None:
+    async def _flush_later(self, sid: str, wait_sec: float) -> None:
         try:
-            await asyncio.sleep(self.window)
+            await asyncio.sleep(wait_sec)
         except asyncio.CancelledError:
             return
         batch = self._buffers.pop(sid, [])

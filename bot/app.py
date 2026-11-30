@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+import random
 import time
 from pathlib import Path
 
@@ -15,11 +16,13 @@ from .humanize import (
     calc_typing_delay,
     clean_reply_text,
     extract_mood_tag,
+    maybe_inject_typo,
     split_reply_segments,
 )
 from .llm import BaseLLM, build_system_instruction, create_llm
 from .llm.agy_cli import needs_image_gen
-from .memes import MemeManager
+from .llm.base import is_deep_night
+from .memes import MemeManager, should_send_sticker_only
 from .memory import MemoryStore, format_time_gap
 from .memory_extractor import AutoMemoryExtractor
 from .models import ChatMessage, IncomingMessage
@@ -450,6 +453,8 @@ class BotApp:
         if user_sent_audio:
             synth_kwargs["user_sent_audio"] = True
         voice_task = asyncio.create_task(self.voice.synthesize(**synth_kwargs))
+        sleepy = is_deep_night()
+        effective_mood = mood or ("lazy" if sleepy else None)
         meme_path = (
             None
             if extra_images
@@ -458,7 +463,7 @@ class BotApp:
                 raw_reply=raw_reply,
                 user_text=user_text,
                 reply_text=reply_text,
-                mood_tag=mood,
+                mood_tag=effective_mood,
             )
         )
 
@@ -476,22 +481,46 @@ class BotApp:
                     voice_sent = await self.channel.send_voice(session_id, audio_path)
                     should_send_text = not voice_sent
 
+        # 斗图或极短调侃时小概率「只甩一张表情包不打字」
+        if (
+            should_send_text
+            and meme_path is not None
+            and not extra_images
+            and self.channel.channel_name != "cli"
+            and should_send_sticker_only(user_text, self.memes.load_settings())
+        ):
+            should_send_text = False
+            logger.info("[meme] 触发克制发言：本轮仅回发透明表情包 %s", meme_path.name)
+
         if should_send_text:
             segments = (
                 split_reply_segments(reply_text, self.config.split_max_segments)
                 if self.config.split_reply and self.channel.channel_name != "cli"
                 else [reply_text]
             )
+            delay_scale = 1.7 if sleepy else 1.0
+            typo_fix: str | None = None
+            if (
+                self.channel.channel_name != "cli"
+                and not has_newer
+                and not extra_images
+                and segments
+            ):
+                slipped, typo_fix = maybe_inject_typo(segments[-1], prob=0.04)
+                segments[-1] = slipped
             for idx, seg in enumerate(segments):
                 if idx > 0 and self.channel.channel_name != "cli" and not self._pending_inbox.get(session_id):
                     delay = calc_typing_delay(
-                        seg, self.config.min_reply_delay, self.config.max_reply_delay
+                        seg, self.config.min_reply_delay * delay_scale, self.config.max_reply_delay * delay_scale
                     )
                     await asyncio.sleep(delay)
                 if idx == 0 and quote_target:
                     await self.channel.send_quoted_text(session_id, seg, quote_target)
                 else:
                     await self.channel.send_text(session_id, seg)
+            if typo_fix and not self._pending_inbox.get(session_id):
+                await asyncio.sleep(random.uniform(0.8, 1.4))
+                await self.channel.send_text(session_id, typo_fix)
 
         for g_img in extra_images or []:
             if self.channel.channel_name != "cli":

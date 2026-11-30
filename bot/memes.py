@@ -11,6 +11,25 @@ from .config import BotConfig
 
 _MEME_TAG_RE = re.compile(r"\[\s*meme\s*:\s*([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*\]", re.IGNORECASE)
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+_QUESTION_CUES = ("怎么", "为什么", "为啥", "多少", "几点", "哪", "帮我", "教我", "能不能", "可以吗", "查一下")
+
+
+def should_send_sticker_only(
+    user_text: str, settings: dict[str, Any], *, roll: float | None = None
+) -> bool:
+    """遇到斗图/极短调侃时小概率只甩一张表情包不啰嗦，彻底去客服味。"""
+    base_prob = float(settings.get("sticker_only_probability", 0.0) or 0.0)
+    if base_prob <= 0:
+        return False
+    text = (user_text or "").strip()
+    if not text or text.startswith("/") or any(q in text for q in _QUESTION_CUES):
+        return False
+    is_sticker_duel = "[发送了一个表情包]" in text
+    if not is_sticker_duel and len(text) > 10:
+        return False
+    prob = min(0.45, base_prob * 1.6) if is_sticker_duel else base_prob
+    r = roll if roll is not None else random.random()
+    return r < prob
 
 
 def extract_meme_tag(text: str) -> str | None:

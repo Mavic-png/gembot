@@ -3,6 +3,7 @@
   "memes_dir": "config/memes",
   "tag_probability": 0.88,
   "fallback_probability": 0.25,
+  "sticker_only_probability": 0.18,
   "cooldown_turns": 1,
   "avoid_repeat": 12,
   "exact_keyword_to_category": {

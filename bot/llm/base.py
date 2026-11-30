@@ -8,6 +8,12 @@ from ..models import ChatMessage, LLMResult
 _WEEKDAYS_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
+def is_deep_night(now_dt: datetime.datetime | None = None) -> bool:
+    """凌晨 01:00–06:30 视为深夜犯困作息时段。"""
+    dt = now_dt or datetime.datetime.now()
+    return (1 <= dt.hour < 6) or (dt.hour == 6 and dt.minute < 30)
+
+
 def format_now_context(now_dt: datetime.datetime | None = None) -> str:
     dt = now_dt or datetime.datetime.now()
     wd = _WEEKDAYS_ZH[dt.weekday()]
@@ -65,13 +71,18 @@ def build_system_instruction(
     who = f"，当前对你说话的是：{sender_name}" if sender_name else ""
     now_txt = format_now_context(now_dt)
     gap_txt = f"距离上一轮对话已隔了 {last_gap_hint}。" if last_gap_hint else ""
+    sleepy_txt = (
+        "现在已经深更半夜，你很困、迷迷糊糊打着哈欠，回复更简短懒洋洋（5~18 字），可顺带嫌弃对方大半夜还不睡吵到本小姐。"
+        if is_deep_night(now_dt)
+        else ""
+    )
     group_note = (
         "群聊消息里会用 `[群友 昵称]: 内容` 标注发言人，你据此分辨是谁在说话即可，回复正文不要带任何 `[群友 ...]:` 前缀。"
         if is_group
         else ""
     )
     sections.append(
-        f"## 当前场景\n当前时间：{now_txt}。{gap_txt}你正在{scene}中回复消息{who}。{group_note}直接给出回复正文，不要解释你的思考过程。"
+        f"## 当前场景\n当前时间：{now_txt}。{gap_txt}{sleepy_txt}你正在{scene}中回复消息{who}。{group_note}直接给出回复正文，不要解释你的思考过程。"
     )
     return "\n\n".join(s for s in sections if s)
 

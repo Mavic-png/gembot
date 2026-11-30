@@ -849,6 +849,44 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_humanize_finishing_touches(self) -> None:
+        import datetime
+        from bot.humanize import calc_dynamic_debounce, maybe_inject_typo
+        from bot.llm.base import build_system_instruction, is_deep_night
+        from bot.memes import should_send_sticker_only
+
+        # 1. 动态防抖
+        m_short = IncomingMessage("wx4", "u1", "u1", "xw", "在吗")
+        m_full = IncomingMessage("wx4", "u1", "u1", "xw", "今天晚上八点要不要一起去打两把无畏契约？")
+        self.assertGreaterEqual(calc_dynamic_debounce(m_short, 0.6), 2.5)
+        self.assertLessEqual(calc_dynamic_debounce(m_full, 0.6), 1.3)
+        self.assertEqual(calc_dynamic_debounce(m_short, 0.05), 0.05)
+
+        # 2. 手滑错字 + 自纠
+        slipped, fix = maybe_inject_typo("本小姐当然知道你在想什么", prob=0.04, roll=0.01)
+        self.assertIn("纸道", slipped)
+        self.assertIsNotNone(fix)
+        self.assertIn("知道", fix)
+        same, no_fix = maybe_inject_typo("本小姐当然知道你在想什么", prob=0.04, roll=0.5)
+        self.assertEqual(same, "本小姐当然知道你在想什么")
+        self.assertIsNone(no_fix)
+
+        # 3. 斗图/极短调侃纯表情包回击，正经提问不误触发
+        mconf = {"sticker_only_probability": 0.18}
+        self.assertTrue(should_send_sticker_only("[发送了一个表情包]", mconf, roll=0.22))
+        self.assertTrue(should_send_sticker_only("傻猫", mconf, roll=0.10))
+        self.assertFalse(should_send_sticker_only("怎么用Python写爬虫", mconf, roll=0.01))
+
+        # 4. 深夜犯困作息模式 (01:00-06:30)
+        night_dt = datetime.datetime(2026, 12, 1, 2, 20)
+        day_dt = datetime.datetime(2026, 12, 1, 15, 0)
+        self.assertTrue(is_deep_night(night_dt))
+        self.assertFalse(is_deep_night(day_dt))
+        sp_night = build_system_instruction("你是氢基米", [], now_dt=night_dt)
+        sp_day = build_system_instruction("你是氢基米", [], now_dt=day_dt)
+        self.assertIn("深更半夜", sp_night)
+        self.assertNotIn("深更半夜", sp_day)
+
 
 if __name__ == "__main__":
     unittest.main()

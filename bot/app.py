@@ -49,6 +49,7 @@ class BotApp:
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._busy_sessions: set[str] = set()
         self._pending_inbox: dict[str, list[IncomingMessage]] = {}
+        self.restart_requested = False
         self.memory_extractor = AutoMemoryExtractor(
             config,
             self.memory,
@@ -93,9 +94,29 @@ class BotApp:
                 self._busy_sessions.discard(sid)
 
     async def _handle_one_turn(self, msg: IncomingMessage) -> None:
-        if msg.text.strip().lower() == "/ping":
+        cmd_low = msg.text.strip().lower()
+        if cmd_low == "/ping":
             excuse = self.proactive.pick_excuse(self.proactive.load_settings())
             await self._send_proactive_unlocked(msg.session_id, msg.sender_name, msg.is_group, excuse)
+            return
+        if cmd_low == "/update" or cmd_low.startswith("/update "):
+            from .sync_client import derive_gateway_origin, sync_from_gateway
+
+            force = "force" in cmd_low.split()[1:]
+            origin = derive_gateway_origin(self.config.openai_api_base)
+            ok, updated, summary = await asyncio.to_thread(sync_from_gateway, self.config.root_dir, origin)
+            if not ok:
+                await self.channel.send_text(msg.session_id, f"同步跳过：{summary}")
+                return
+            if not updated and not force:
+                await self.channel.send_text(msg.session_id, "已经是最新版本啦，无需重启~（发 `/update force` 可强制重启）")
+                return
+            await self.channel.send_text(
+                msg.session_id,
+                f"已从宿主机增量同步 {len(updated)} 个文件，正在自动重启生效~" if updated else "正在强制重启刷新~",
+            )
+            self.restart_requested = True
+            asyncio.create_task(self.stop())
             return
 
         cmd_reply = handle_command(

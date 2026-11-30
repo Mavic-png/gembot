@@ -61,7 +61,7 @@ function Resolve-Python {
 }
 
 function Is-QuietHours([string]$rootDir) {
-    $s = 2; $e = 7
+    $s = 1; $e = 8
     $vf = Join-Path $rootDir 'config\voice_style.json'
     if (Test-Path $vf) {
         try {
@@ -178,38 +178,58 @@ while ($true) {
         }
     }
 
-    # 3. 守护 Breeze TTS (:8137) 与 RVC (:8141)（避开夜间静音时段）
-    if ($voiceOn -and $voiceAuto -and -not (Is-QuietHours $Root)) {
-        $bPid = Port-Owner 8137
-        if ($bPid -eq 0) {
-            $fails['breeze'] = 0
-            if (Can-Restart 'breeze') { Start-BreezeHidden }
-        } elseif (-not (Http-Ok 'http://127.0.0.1:8137/' 4)) {
-            $fails['breeze']++
-            if ($fails['breeze'] -ge 3 -and (Can-Restart 'breeze')) {
-                Write-WdLog "[异常] Breeze TTS (:8137 PID=$bPid) 连续卡死，强制隐藏重启"
-                Stop-Process -Id $bPid -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 2
-                Start-BreezeHidden
-                $fails['breeze'] = 0
-            }
-        } else { $fails['breeze'] = 0 }
-
-        if ((Port-Owner 8137) -gt 0) {
+    # 3. 守护 Breeze TTS (:8137) 与 RVC (:8141)（夜间 01:00-08:00 主动关闭省显存，08:00 自动唤醒）
+    if ($voiceOn -and $voiceAuto) {
+        if (Is-QuietHours $Root) {
+            $qqAlive = (Port-Owner 6185) -gt 0
+            $bFlag = Join-Path $DataDir 'breeze_started.flag'
+            $rFlag = Join-Path $DataDir 'rvc_started.flag'
+            $bPid = Port-Owner 8137
             $rPid = Port-Owner 8141
-            if ($rPid -eq 0) {
+            if ($bPid -gt 0 -and (-not $qqAlive)) {
+                Stop-Process -Id $bPid -Force -ErrorAction SilentlyContinue
+                Remove-Item $bFlag -Force -ErrorAction SilentlyContinue
+                $fails['breeze'] = 0
+                Write-WdLog "[夜间节能] 进入静音时段，已自动关闭 Breeze TTS (:8137 PID=$bPid) 释放显存"
+            }
+            if ($rPid -gt 0 -and (-not $qqAlive)) {
+                Stop-Process -Id $rPid -Force -ErrorAction SilentlyContinue
+                Remove-Item $rFlag -Force -ErrorAction SilentlyContinue
                 $fails['rvc'] = 0
-                if (Can-Restart 'rvc') { Start-RvcHidden $envMap }
-            } elseif (-not (Http-Ok 'http://127.0.0.1:8141/health' 4)) {
-                $fails['rvc']++
-                if ($fails['rvc'] -ge 3 -and (Can-Restart 'rvc')) {
-                    Write-WdLog "[异常] RVC (:8141 PID=$rPid) 连续无响应，强制重启"
-                    Stop-Process -Id $rPid -Force -ErrorAction SilentlyContinue
-                    Start-Sleep -Seconds 1
-                    Start-RvcHidden $envMap
-                    $fails['rvc'] = 0
+                Write-WdLog "[夜间节能] 进入静音时段，已自动关闭 RVC (:8141 PID=$rPid) 释放显存"
+            }
+        } else {
+            $bPid = Port-Owner 8137
+            if ($bPid -eq 0) {
+                $fails['breeze'] = 0
+                if (Can-Restart 'breeze') { Start-BreezeHidden }
+            } elseif (-not (Http-Ok 'http://127.0.0.1:8137/' 4)) {
+                $fails['breeze']++
+                if ($fails['breeze'] -ge 3 -and (Can-Restart 'breeze')) {
+                    Write-WdLog "[异常] Breeze TTS (:8137 PID=$bPid) 连续卡死，强制隐藏重启"
+                    Stop-Process -Id $bPid -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Seconds 2
+                    Start-BreezeHidden
+                    $fails['breeze'] = 0
                 }
-            } else { $fails['rvc'] = 0 }
+            } else { $fails['breeze'] = 0 }
+
+            if ((Port-Owner 8137) -gt 0) {
+                $rPid = Port-Owner 8141
+                if ($rPid -eq 0) {
+                    $fails['rvc'] = 0
+                    if (Can-Restart 'rvc') { Start-RvcHidden $envMap }
+                } elseif (-not (Http-Ok 'http://127.0.0.1:8141/health' 4)) {
+                    $fails['rvc']++
+                    if ($fails['rvc'] -ge 3 -and (Can-Restart 'rvc')) {
+                        Write-WdLog "[异常] RVC (:8141 PID=$rPid) 连续无响应，强制重启"
+                        Stop-Process -Id $rPid -Force -ErrorAction SilentlyContinue
+                        Start-Sleep -Seconds 1
+                        Start-RvcHidden $envMap
+                        $fails['rvc'] = 0
+                    }
+                } else { $fails['rvc'] = 0 }
+            }
         }
     }
 

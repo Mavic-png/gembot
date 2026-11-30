@@ -620,6 +620,52 @@ class TestCore(unittest.TestCase):
         )
         self.assertEqual(seen_sids, ["顶级被杀者"])
 
+    def test_incremental_sync_manifest_and_safety(self) -> None:
+        import io, zipfile
+        from bot.sync_client import apply_sync_bundle, derive_gateway_origin
+        from bot.voice.gateway import build_sync_bundle, build_sync_manifest
+
+        self.assertEqual(derive_gateway_origin("http://192.168.48.1:8142/v1"), "http://192.168.48.1:8142")
+        self.assertEqual(derive_gateway_origin("http://127.0.0.1:8142/v1"), "")
+
+        with tempfile.TemporaryDirectory() as td:
+            host_dir = Path(td) / "host"
+            vm_dir = Path(td) / "vm"
+            (host_dir / "bot").mkdir(parents=True)
+            (host_dir / "config").mkdir(parents=True)
+            (host_dir / "data").mkdir(parents=True)
+            (host_dir / "bot/app.py").write_text("print('v2')\n", encoding="utf-8")
+            (host_dir / "config/persona.md").write_text("新人设", encoding="utf-8")
+            (host_dir / ".env").write_text("VMWARE_PASSWORD=host_secret\n", encoding="utf-8")
+            (host_dir / "data/memory.db").write_bytes(b"host_db")
+
+            manifest = build_sync_manifest(host_dir)
+            self.assertIn("bot/app.py", manifest)
+            self.assertIn("config/persona.md", manifest)
+            self.assertNotIn(".env", manifest)
+            self.assertNotIn("data/memory.db", manifest)
+
+            # 模拟虚拟机已有自己的 .env 与记忆库，确保同步绝不覆盖
+            (vm_dir / "data").mkdir(parents=True)
+            (vm_dir / ".env").write_text("WX4_SELF_NAME=hydrogen\n", encoding="utf-8")
+            (vm_dir / "data/memory.db").write_bytes(b"vm_db")
+
+            zbytes = build_sync_bundle(["bot/app.py", ".env", "data/memory.db"], host_dir)
+            updated = apply_sync_bundle(vm_dir, zbytes)
+            self.assertEqual(updated, ["bot/app.py"])
+            self.assertEqual((vm_dir / "bot/app.py").read_text(encoding="utf-8"), "print('v2')\n")
+            self.assertEqual((vm_dir / ".env").read_text(encoding="utf-8"), "WX4_SELF_NAME=hydrogen\n")
+            self.assertEqual((vm_dir / "data/memory.db").read_bytes(), b"vm_db")
+
+            # 防御恶意路径穿越与危险条目
+            bad_buf = io.BytesIO()
+            with zipfile.ZipFile(bad_buf, "w") as zf:
+                zf.writestr("../escape.txt", "bad")
+                zf.writestr(".env", "hijack")
+                zf.writestr("data/memory.db", "wipe")
+            self.assertEqual(apply_sync_bundle(vm_dir, bad_buf.getvalue()), [])
+            self.assertEqual((vm_dir / ".env").read_text(encoding="utf-8"), "WX4_SELF_NAME=hydrogen\n")
+
 
 if __name__ == "__main__":
     unittest.main()

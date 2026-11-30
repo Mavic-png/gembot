@@ -43,7 +43,8 @@ def handle_command(
             "/meme on|off - 开启或关闭本会话表情包\n"
             "/proactive on|off - 开启或关闭暗戳戳主动搭话\n"
             "/ping - 立刻让基米找借口主动搭话一次（调试用）\n"
-            "/voice on|off|<音色名|列表> - 开关语音或热切换 RVC 音色"
+            "/voice on|off|<音色名|列表> - 开关语音或热切换 RVC 音色\n"
+            "/update [force] - 虚拟机一键从宿主机同步最新代码并自动重启"
         )
     if cmd == "/clear":
         n = memory.clear_history(session_id)

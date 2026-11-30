@@ -10,7 +10,7 @@
   "voice_send_mode": "auto",
   "voice_hotkey": "ralt",
   "probability": 0.38,
-  "quiet_hours": [2, 7],
+  "quiet_hours": [1, 8],
   "max_chars": 300,
   "default_tone": "活泼",
   "tones": {

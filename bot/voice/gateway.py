@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -23,6 +25,7 @@ import threading
 import time
 import urllib.request
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -213,6 +216,49 @@ def _http_post(url: str, data: bytes, content_type: str, timeout: int = 120) -> 
         return resp.read()
 
 
+def _collect_sync_files(root: Path | None = None) -> dict[str, Path]:
+    """收集允许同步给虚拟机的代码、人设、表情包与虚拟机脚本（严禁包含 .env / data / logs / .git）。"""
+    base = (root or ROOT_DIR).resolve()
+    out: dict[str, Path] = {}
+    for single in ("main.py", "requirements.txt"):
+        p = base / single
+        if p.is_file():
+            out[single] = p
+    for folder in ("bot", "config", "scripts/vm_guest"):
+        d = base / folder
+        if not d.is_dir():
+            continue
+        for p in sorted(d.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(base).as_posix()
+            parts = set(p.relative_to(base).parts)
+            if "__pycache__" in parts or ".git" in parts or p.suffix.lower() in {".pyc", ".pyo"}:
+                continue
+            if p.name == ".env" or (p.name.startswith(".env.") and not p.name.endswith(".example")):
+                continue
+            out[rel] = p
+    return out
+
+
+def build_sync_manifest(root: Path | None = None) -> dict[str, str]:
+    files = _collect_sync_files(root)
+    return {
+        rel: hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+        for rel, p in files.items()
+    }
+
+
+def build_sync_bundle(paths: list[str] | None = None, root: Path | None = None) -> bytes:
+    allowed = _collect_sync_files(root)
+    chosen = [p for p in (paths or list(allowed.keys())) if p in allowed]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel in chosen:
+            zf.write(allowed[rel], arcname=rel)
+    return buf.getvalue()
+
+
 def _probe_port(port: int) -> bool:
     import socket
 
@@ -311,11 +357,30 @@ class GatewayHandler(BaseHTTPRequestHandler):
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
             return
+        if self.path.startswith("/sync/manifest"):
+            manifest = build_sync_manifest()
+            body = json.dumps({"ok": True, "count": len(manifest), "files": manifest}, ensure_ascii=False).encode("utf-8")
+            self._send(200, body, "application/json")
+            return
         self.send_error(404)
 
     def do_POST(self):
         if not _is_allowed_client(self.client_address[0]):
             self.send_error(403)
+            return
+        if self.path.startswith("/sync/bundle"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                req_paths = req_obj.get("paths") if isinstance(req_obj, dict) else None
+                zbytes = build_sync_bundle(req_paths if isinstance(req_paths, list) else None)
+                print(
+                    f"[host-gateway] /sync/bundle OK {len(req_paths) if isinstance(req_paths, list) else 'all'} files ({len(zbytes)}B)",
+                    flush=True,
+                )
+                self._send(200, zbytes, "application/zip")
+            except Exception as exc:
+                self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
             return
         if self.path.startswith("/v1/chat/completions") or self.path.startswith("/chat/completions"):
             try:

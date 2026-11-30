@@ -97,7 +97,7 @@ if ($vmEnabled -and $vmOnly) {
 }
 
 # 2. 按需拉起本机音频模型服务（复用 F:\zuoc\qq-bot 的 Breeze TTS 与 RVC，全程后台隐藏无弹窗）
-$qhStart = 2; $qhEnd = 7
+$qhStart = 1; $qhEnd = 8
 $vConfPath = Join-Path $Root 'config\voice_style.json'
 if (Test-Path $vConfPath) {
     try {

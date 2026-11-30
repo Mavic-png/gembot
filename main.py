@@ -44,7 +44,7 @@ def run_self_check(cfg: BotConfig) -> int:
     return 0
 
 
-async def run_bot(args: argparse.Namespace) -> None:
+async def run_bot(args: argparse.Namespace) -> int:
     cfg = load_config()
     if args.channel:
         cfg.channel = args.channel
@@ -67,6 +67,7 @@ async def run_bot(args: argparse.Namespace) -> None:
         await app.run()
     except KeyboardInterrupt:
         await app.stop()
+    return 42 if getattr(app, "restart_requested", False) else 0
 
 
 def main() -> int:
@@ -78,8 +79,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.check:
         return run_self_check(load_config())
-    asyncio.run(run_bot(args))
-    return 0
+    return asyncio.run(run_bot(args))
 
 
 if __name__ == "__main__":

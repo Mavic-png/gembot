@@ -76,13 +76,27 @@ def _is_watchdog_alive() -> bool:
     raw = pid_file.read_text(encoding="ascii", errors="ignore").strip().splitlines()
     if not raw or not raw[0].strip().isdigit():
         return False
-    pid = raw[0].strip()
+    pid_int = int(raw[0].strip())
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            handle = k32.OpenProcess(0x1000, False, pid_int)
+            if handle:
+                code = ctypes.c_ulong()
+                ok = bool(k32.GetExitCodeProcess(handle, ctypes.byref(code)))
+                k32.CloseHandle(handle)
+                if ok:
+                    return code.value == 259  # STILL_ACTIVE
+        except Exception:
+            pass
     try:
         proc = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-            capture_output=True, text=True, timeout=2.5, check=False,
+            ["tasklist", "/FI", f"PID eq {pid_int}", "/NH"],
+            capture_output=True, timeout=2.5, check=False,
         )
-        return pid in (proc.stdout or "")
+        return str(pid_int).encode("ascii") in (proc.stdout or b"")
     except Exception:
         return False
 
@@ -230,7 +244,7 @@ def chat_via_agy(req_obj: dict, llm=None) -> dict:
             user_message=user_msg,
         )
     )
-    return {
+    resp_obj: dict = {
         "id": f"chatcmpl-agy-{uuid.uuid4().hex[:10]}",
         "object": "chat.completion",
         "created": int(time.time()),
@@ -243,6 +257,17 @@ def chat_via_agy(req_obj: dict, llm=None) -> dict:
             }
         ],
     }
+    gen_paths = (res.raw_meta or {}).get("generated_images") or []
+    encoded_gen: list[dict[str, str]] = []
+    for raw_p in gen_paths[:2]:
+        gp = Path(str(raw_p))
+        if gp.is_file() and gp.stat().st_size <= 8 * 1024 * 1024:
+            ext = gp.suffix.lower().lstrip(".")
+            mime = f"image/{'jpeg' if ext == 'jpg' else (ext or 'png')}"
+            encoded_gen.append({"mime": mime, "data": base64.b64encode(gp.read_bytes()).decode("ascii")})
+    if encoded_gen:
+        resp_obj["generated_images"] = encoded_gen
+    return resp_obj
 
 
 def _find_ffmpeg() -> str:
@@ -303,6 +328,28 @@ def build_sync_bundle(paths: list[str] | None = None, root: Path | None = None) 
         for rel in chosen:
             zf.write(allowed[rel], arcname=rel)
     return buf.getvalue()
+
+
+def handle_host_control(action: str, root: Path | None = None) -> tuple[bool, str, bool]:
+    """处理来自私网/虚拟机的宿主机远程控制指令；返回 (ok, 提示文本, 是否需要退出以触发看门狗重启)。"""
+    act = (action or "").strip().lower()
+    data_dir = (root or ROOT_DIR) / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    flag = data_dir / "audio_override.flag"
+    if act == "restart":
+        return True, "宿主机网关正在重启，看门狗将在 15 秒内自动拉起最新版本~", True
+    if act == "audio_on":
+        expire = int(time.time() + 7200)
+        flag.write_text(f"on|{expire}\n", encoding="ascii")
+        return True, "已下发「临时开启音频」指令（有效期 2 小时），看门狗将在 15 秒内后台隐藏唤醒 Breeze + RVC~", False
+    if act == "audio_off":
+        expire = int(time.time() + 7200)
+        flag.write_text(f"off|{expire}\n", encoding="ascii")
+        return True, "已下发「临时关闭音频」指令（有效期 2 小时），看门狗将在 15 秒内关闭 Breeze + RVC 释放显存~", False
+    if act == "audio_auto":
+        flag.unlink(missing_ok=True)
+        return True, "已恢复音频自动作息计划（01:00–08:00 休眠省显存，08:00 自动唤醒）。", False
+    return False, f"未知控制指令：{act}（可选：restart / audio_on / audio_off / audio_auto）", False
 
 
 def _probe_port(port: int) -> bool:
@@ -420,6 +467,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not _is_allowed_client(self.client_address[0]):
             self.send_error(403)
+            return
+        if self.path.startswith("/host/control"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                ok, msg, should_exit = handle_host_control(str(req_obj.get("action") or ""))
+                body = json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8")
+                self._send(200 if ok else 400, body, "application/json")
+                if should_exit:
+                    print("[host-gateway] 收到远程 restart 指令，0.6s 后退出等待看门狗自动拉起...", flush=True)
+                    threading.Timer(0.6, lambda: os._exit(0)).start()
+            except Exception as exc:
+                self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
             return
         if self.path.startswith("/sync/bundle"):
             try:

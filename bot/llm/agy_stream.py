@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import subprocess
 import threading
 import time
 from collections import deque
 from pathlib import Path
+
+_IMG_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\r\n<>|]+?\.(?:png|jpg|jpeg|webp))", re.IGNORECASE)
 
 
 class AgyStreamWorker:
@@ -30,6 +33,7 @@ class AgyStreamWorker:
         self._out_q: queue.Queue[str | None] = queue.Queue()
         self._stderr_tail: deque[str] = deque(maxlen=15)
         self._closed = False
+        self.last_generated_images: list[str] = []
 
         args = [
             agy_bin,
@@ -76,6 +80,7 @@ class AgyStreamWorker:
     def ask(self, prompt: str, timeout: float) -> tuple[bool, str, str]:
         if not self.alive or self._proc.stdin is None:
             return False, "", "worker_not_alive"
+        self.last_generated_images = []
         payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
         try:
             self._proc.stdin.write(payload.encode("utf-8"))
@@ -108,10 +113,20 @@ class AgyStreamWorker:
                 ev = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if ev.get("event") == "step_update":
+                su = ev.get("step_update") or {}
+                if su.get("tool_name") == "generate_image" or "generate_image" in str(su.get("tool_info") or ""):
+                    for found in _IMG_PATH_RE.findall(line):
+                        if found not in self.last_generated_images and Path(found).is_file():
+                            self.last_generated_images.append(found)
+                continue
             if ev.get("event") != "result":
                 continue
             res = ev.get("result") or {}
             reply = str(res.get("response") or "").strip()
+            for found in _IMG_PATH_RE.findall(reply):
+                if found not in self.last_generated_images and Path(found).is_file():
+                    self.last_generated_images.append(found)
             status = str(res.get("status") or "").upper()
             err = str(res.get("error") or "").strip()
             if status == "SUCCESS" and reply:

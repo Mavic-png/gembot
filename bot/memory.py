@@ -122,6 +122,37 @@ class MemoryStore:
                     updated_at REAL NOT NULL DEFAULT 0,
                     PRIMARY KEY (session_id, subject)
                 );
+
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    sender_name TEXT NOT NULL DEFAULT '',
+                    is_group INTEGER NOT NULL DEFAULT 0,
+                    content TEXT NOT NULL,
+                    fire_at REAL NOT NULL,
+                    created_at REAL NOT NULL,
+                    fired INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_reminders_due
+                    ON reminders(fired, fire_at);
+
+                CREATE TABLE IF NOT EXISTS group_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    sender_name TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_group_log_session
+                    ON group_log(session_id, id);
+
+                CREATE TABLE IF NOT EXISTS daily_quota (
+                    session_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    day_str TEXT NOT NULL,
+                    used_count INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (session_id, kind, day_str)
+                );
                 """
             )
             # 无损迁移旧版 data/memory.db
@@ -548,3 +579,104 @@ class MemoryStore:
         if st["affinity"] >= 65 or st["affinity"] <= 35:
             return f"对「{st['subject']}」当前关系：好感度 {st['affinity']}/100（{st['label']}），自然体现出亲疏差别。"
         return ""
+
+    # ---- 定时提醒 ----
+    def add_reminder(
+        self, session_id: str, sender_name: str, is_group: bool, content: str, fire_at: float
+    ) -> int:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO reminders(session_id, sender_name, is_group, content, fire_at, created_at, fired)
+                VALUES (?, ?, ?, ?, ?, ?, 0)
+                """,
+                (session_id, sender_name or "", 1 if is_group else 0, content.strip(), float(fire_at), time.time()),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_reminders(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM reminders WHERE session_id = ? AND fired = 0 ORDER BY fire_at ASC LIMIT 20",
+                (session_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_reminder(self, session_id: str, rem_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM reminders WHERE id = ? AND session_id = ? AND fired = 0",
+                (int(rem_id), session_id),
+            )
+            return cur.rowcount > 0
+
+    def pop_due_reminders(self, now_ts: float | None = None) -> list[dict[str, Any]]:
+        now = now_ts if now_ts is not None else time.time()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM reminders WHERE fired = 0 AND fire_at <= ? ORDER BY fire_at ASC LIMIT 10",
+                (now,),
+            ).fetchall()
+            items = [dict(r) for r in rows]
+            if items:
+                ids = [(int(it["id"]),) for it in items]
+                conn.executemany("UPDATE reminders SET fired = 1 WHERE id = ?", ids)
+        return items
+
+    # ---- 群聊吃瓜日志（只记录不刷屏，供 /summary 总结）----
+    def add_group_log(self, session_id: str, sender_name: str, content: str, max_keep: int = 300) -> None:
+        text = (content or "").strip()
+        if not text:
+            return
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO group_log(session_id, sender_name, content, created_at) VALUES (?, ?, ?, ?)",
+                (session_id, sender_name or "群友", text[:240], time.time()),
+            )
+            conn.execute(
+                """
+                DELETE FROM group_log WHERE session_id = ? AND id NOT IN (
+                    SELECT id FROM group_log WHERE session_id = ? ORDER BY id DESC LIMIT ?
+                )
+                """,
+                (session_id, session_id, max_keep),
+            )
+
+    def get_group_log(self, session_id: str, limit: int = 60, since_ts: float = 0.0) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if since_ts > 0:
+                rows = conn.execute(
+                    "SELECT sender_name, content, created_at FROM group_log WHERE session_id = ? AND created_at >= ? ORDER BY id DESC LIMIT ?",
+                    (session_id, since_ts, max(5, min(limit, 150))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT sender_name, content, created_at FROM group_log WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                    (session_id, max(5, min(limit, 150))),
+                ).fetchall()
+        rows.reverse()
+        return [dict(r) for r in rows]
+
+    # ---- 每日配额统计（用于生图限额）----
+    def get_daily_quota_used(self, session_id: str, kind: str, day_str: str) -> int:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT used_count FROM daily_quota WHERE session_id = ? AND kind = ? AND day_str = ?",
+                (session_id, kind, day_str),
+            ).fetchone()
+        return int(row["used_count"]) if row else 0
+
+    def increment_daily_quota(self, session_id: str, kind: str, day_str: str) -> int:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO daily_quota(session_id, kind, day_str, used_count) VALUES (?, ?, ?, 1)
+                ON CONFLICT(session_id, kind, day_str) DO UPDATE SET used_count = used_count + 1
+                """,
+                (session_id, kind, day_str),
+            )
+            row = conn.execute(
+                "SELECT used_count FROM daily_quota WHERE session_id = ? AND kind = ? AND day_str = ?",
+                (session_id, kind, day_str),
+            ).fetchone()
+        return int(row["used_count"]) if row else 1

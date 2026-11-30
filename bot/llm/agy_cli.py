@@ -24,9 +24,19 @@ _WEB_SEARCH_HINTS = (
 )
 
 
+_IMAGE_GEN_HINTS = (
+    "发张自拍", "发个自拍", "拍张照", "自拍看看", "看看自拍", "画一张", "画个图", "帮我画", "给我画", "生成一张", "生图",
+)
+
+
 def needs_web_search(text: str) -> bool:
     low = (text or "").lower()
     return any(h in low for h in _WEB_SEARCH_HINTS)
+
+
+def needs_image_gen(text: str) -> bool:
+    low = (text or "").lower()
+    return "[allow_image_gen]" in low or any(h in low for h in _IMAGE_GEN_HINTS)
 
 
 def _split_persona_and_dynamic(system_prompt: str) -> tuple[str, str]:
@@ -58,6 +68,18 @@ class AgyCLILLM(BaseLLM):
         self._session_locks: dict[str, threading.Lock] = {}
         self._workers: OrderedDict[str, AgyStreamWorker] = OrderedDict()
         self.max_workers = 3
+        self.gen_dir = self.sandbox_dir / "generated_images"
+        self.gen_dir.mkdir(parents=True, exist_ok=True)
+
+    def _ensure_ref_portrait(self) -> str:
+        dst = self.sandbox_dir / "ref_portrait.png"
+        if dst.is_file():
+            return "ref_portrait.png"
+        src = self.config.resolve_path("config/氢基米_参考图.png")
+        if src.is_file():
+            shutil.copy2(src, dst)
+            return "ref_portrait.png"
+        return ""
 
     def _lock_for_session(self, session_key: str) -> threading.Lock:
         with self._pool_lock:
@@ -110,12 +132,16 @@ class AgyCLILLM(BaseLLM):
         staged_imgs = self._stage_images(user_message.image_paths)
         staged_auds = self._stage_images(user_message.audio_paths)
         has_media = bool(staged_imgs or staged_auds)
-        want_web = needs_web_search(user_message.content)
+        want_img_gen = "[ALLOW_IMAGE_GEN]" in (user_message.content or "")
+        clean_user_text = (user_message.content or "").replace("[ALLOW_IMAGE_GEN]", "").strip()
+        want_web = needs_web_search(clean_user_text)
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（仅用于查看/收听下方指定图片或音频）")
         if want_web:
             allowed.append("search_web（仅用于查询实时信息）")
+        if want_img_gen:
+            allowed.append("generate_image（仅用于生成 1 张图片）")
         tool_rule = (
             f"除按需调用 {' 和 '.join(allowed)} 外，不要调用任何其他工具"
             if allowed
@@ -135,9 +161,13 @@ class AgyCLILLM(BaseLLM):
                 lines.append(f"{label}：{msg.content}")
         lines.append("")
         lines.append("【用户最新消息（只回复这一条，绝不要回头回复历史里别人之前问过的旧消息）】")
-        lines.append(user_message.content)
+        lines.append(clean_user_text)
         if want_web:
             lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
+        if want_img_gen:
+            ref_p = self._ensure_ref_portrait()
+            ref_note = f"（画自己自拍时参考外貌：{ref_p}，蓝紫粉渐变长发、异色瞳粉紫+金黄、猫耳与四角星发饰）" if ref_p else ""
+            lines.append(f"【按需生图】请调用 generate_image 生成 1 张高质量二次元图{ref_note}，然后只用 1 句简短傲娇台词回复（不要在正文贴文件路径）。")
         if staged_imgs:
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
@@ -245,12 +275,16 @@ class AgyCLILLM(BaseLLM):
         staged_imgs = self._stage_images(user_message.image_paths)
         staged_auds = self._stage_images(user_message.audio_paths)
         has_media = bool(staged_imgs or staged_auds)
-        want_web = needs_web_search(user_message.content)
+        want_img_gen = "[ALLOW_IMAGE_GEN]" in (user_message.content or "")
+        clean_user_text = (user_message.content or "").replace("[ALLOW_IMAGE_GEN]", "").strip()
+        want_web = needs_web_search(clean_user_text)
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（查看/收听下方指定文件）")
         if want_web:
             allowed.append("search_web（查询实时信息）")
+        if want_img_gen:
+            allowed.append("generate_image（生成 1 张图片）")
         tool_rule = (
             f"除按需调用 {' 和 '.join(allowed)} 外，不要调用任何其他工具"
             if allowed
@@ -266,9 +300,13 @@ class AgyCLILLM(BaseLLM):
             for msg in history[-4:]:
                 label = "用户" if msg.role == "user" else "你"
                 lines.append(f"{label}：{msg.content}")
-        lines.extend(["", "【用户最新消息（只针对这一条回复，绝不回头搭理历史里别人之前的旧话）】", user_message.content])
+        lines.extend(["", "【用户最新消息（只针对这一条回复，绝不回头搭理历史里别人之前的旧话）】", clean_user_text])
         if want_web:
             lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
+        if want_img_gen:
+            ref_p = self._ensure_ref_portrait()
+            ref_note = f"（画自己自拍时参考外貌：{ref_p}，蓝紫粉渐变长发、异色瞳粉紫+金黄、猫耳与四角星发饰）" if ref_p else ""
+            lines.append(f"【按需生图】请调用 generate_image 生成 1 张高质量二次元图{ref_note}，然后只用 1 句简短傲娇台词回复（不要在正文贴文件路径）。")
         if staged_imgs:
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
@@ -336,13 +374,20 @@ class AgyCLILLM(BaseLLM):
                 if warm
                 else self._build_prompt(system_prompt, history, user_message)
             )
+            t_ask = time.time()
             ok, reply, err = worker.ask(prompt, timeout=float(self.timeout_sec))
+            gen_imgs: list[str] = list(worker.last_generated_images)
+            if ok and "[ALLOW_IMAGE_GEN]" in (user_message.content or ""):
+                for p in sorted(self.gen_dir.glob("*"), key=lambda x: x.stat().st_mtime, reverse=True):
+                    if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and p.stat().st_mtime >= t_ask - 1:
+                        if str(p) not in gen_imgs:
+                            gen_imgs.append(str(p))
             if not ok:
                 with self._pool_lock:
                     if self._workers.get(skey) is worker:
                         self._workers.pop(skey, None)
                 worker.close()
-            return ok, reply, err
+            return ok, reply, err, gen_imgs
 
     async def generate(
         self,
@@ -354,17 +399,19 @@ class AgyCLILLM(BaseLLM):
         is_utility = (system_prompt or "").lstrip().startswith("[UTILITY_TASK]")
         errors: list[str] = []
         for model in self._ordered_candidates():
+            gen_imgs: list[str] = []
             if is_utility:
                 prompt = f"{system_prompt}\n\n{user_message.content}"
                 ok, reply, err = await self._run_once(model, prompt)
             else:
-                ok, reply, err = await asyncio.to_thread(
+                ok, reply, err, gen_imgs = await asyncio.to_thread(
                     self._ask_stream_sync, model, system_prompt, history, user_message
                 )
             if ok:
                 if not is_utility:
                     self.last_used_model = model
-                return LLMResult(text=reply, provider=self.provider_name, model=model)
+                meta = {"generated_images": gen_imgs} if gen_imgs else {}
+                return LLMResult(text=reply, provider=self.provider_name, model=model, raw_meta=meta)
             errors.append(f"{model}: {err}")
             lower = err.lower()
             if any(k in lower for k in ("429", "quota", "resource_exhausted", "503", "unavailable")):
@@ -379,7 +426,7 @@ class AgyCLILLM(BaseLLM):
         base = (persona_text if persona_text is not None else self.config.load_persona()).strip()
         model = self._ordered_candidates()[0]
         t0 = time.time()
-        ok, _reply, err = self._ask_stream_sync(
+        ok, _reply, err, _imgs = self._ask_stream_sync(
             model,
             base,
             [],

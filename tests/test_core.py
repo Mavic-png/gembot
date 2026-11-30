@@ -755,6 +755,100 @@ class TestCore(unittest.TestCase):
         import time
         asyncio.run(_run())
 
+    def test_reminders_summary_ratelimit_hostctl_and_imagegen(self) -> None:
+        import datetime, time
+        from bot.humanize import GroupRateLimiter
+        from bot.reminders import parse_reminder_request
+        from bot.voice.gateway import chat_via_agy, handle_host_control
+
+        # #1 自然语言定时提醒解析
+        base_dt = datetime.datetime(2026, 12, 1, 2, 0, 0)
+        r1 = parse_reminder_request("20分钟后提醒我拿外卖", now_dt=base_dt)
+        self.assertIsNotNone(r1)
+        self.assertEqual(r1[1], "拿外卖")
+        self.assertEqual(r1[2], "12-01 02:20")
+        r2 = parse_reminder_request("明早8点半叫我起床", now_dt=base_dt)
+        self.assertIsNotNone(r2)
+        self.assertEqual(r2[1], "起床")
+        self.assertEqual(r2[2], "12-02 08:30")
+        r3 = parse_reminder_request("今晚8点喊我打瓦", now_dt=base_dt)
+        self.assertIsNotNone(r3)
+        self.assertEqual(r3[2], "12-01 20:00")
+
+        # #3 群友防刷屏限流器
+        rl = GroupRateLimiter(limit=2, window_sec=60.0, cooldown_sec=60.0)
+        self.assertEqual(rl.check("g1", "troll", now_ts=100.0), "allow")
+        self.assertEqual(rl.check("g1", "troll", now_ts=105.0), "allow")
+        self.assertEqual(rl.check("g1", "troll", now_ts=110.0), "warn")
+        self.assertEqual(rl.check("g1", "troll", now_ts=120.0), "drop")
+        self.assertEqual(rl.check("g1", "troll", now_ts=180.0), "allow")
+
+        # #4 宿主机远程控制 /host/control
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ok_on, _, ex_on = handle_host_control("audio_on", root)
+            self.assertTrue(ok_on and not ex_on)
+            self.assertTrue((root / "data/audio_override.flag").read_text(encoding="ascii").startswith("on|"))
+            ok_auto, _, _ = handle_host_control("audio_auto", root)
+            self.assertTrue(ok_auto)
+            self.assertFalse((root / "data/audio_override.flag").exists())
+            ok_rst, _, ex_rst = handle_host_control("restart", root)
+            self.assertTrue(ok_rst and ex_rst)
+
+        # #1 调度到期 + #2 /summary + #5 生图回传与每日配额守卫
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+            gen_png = root / "selfie.png"
+            gen_png.write_bytes(b"\x89PNG\r\n\x1a\nselfie")
+
+            class GenLLM(BaseLLM):
+                provider_name = "gen"
+
+                async def generate(self, *, system_prompt, history, user_message):
+                    if "[ALLOW_IMAGE_GEN]" in user_message.content:
+                        return LLMResult(text="勉为其难拍给你看一眼！", provider="gen", model="m1", raw_meta={"generated_images": [gen_png]})
+                    return LLMResult(text="1. 群友都在吹牛打瓦\n2. 没人干正事", provider="gen", model="m1")
+
+            # 验证网关 base64 编码回传 generated_images（同步调用在事件循环外）
+            gw_resp = chat_via_agy(
+                {"model": "agy", "messages": [{"role": "user", "content": "发张自拍\n[ALLOW_IMAGE_GEN]"}]},
+                llm=GenLLM(),
+            )
+            self.assertEqual(len(gw_resp.get("generated_images") or []), 1)
+
+            async def _run() -> None:
+                c = BotConfig(
+                    root_dir=root, db_path=root / "all6.db", debounce_seconds=0.0,
+                    min_reply_delay=0.0, max_reply_delay=0.0, admin_users=["xw"],
+                    image_gen_daily_limit=1,
+                )
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=GenLLM())
+
+                # 群聊日志 + /summary
+                app.memory.add_group_log("g1", "修勾勾", "今晚打瓦吗")
+                app.memory.add_group_log("g1", "憨憨", "我五连跪了")
+                await app.on_incoming(IncomingMessage("fake", "g1", "u1", "xw", "/summary", is_group=True))
+                self.assertIn("打瓦", ch.sent_texts[-1][1])
+
+                # 定时提醒落盘 + 到期触发
+                await app.on_incoming(IncomingMessage("fake", "u_xw", "u_xw", "xw", "10秒后提醒我喝水"))
+                self.assertIn("喝水", ch.sent_texts[-1][1])
+                fired = await app.reminders.check_once(now_ts=time.time() + 30)
+                self.assertEqual(fired, 1)
+                self.assertIn("喝水", "".join(t for _, t in ch.sent_texts[-2:]))
+
+                # 非管理员每日生图配额：第 1 张发出，第 2 张拦截
+                await app.on_incoming(IncomingMessage("fake", "g1", "u2", "修勾勾", "发张自拍看看", is_group=True))
+                self.assertEqual(len(ch.sent_images), 1)
+                await app.on_incoming(IncomingMessage("fake", "g1", "u2", "修勾勾", "再发张自拍看看", is_group=True))
+                self.assertIn("拍满 1 张", ch.sent_texts[-1][1])
+                await app.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

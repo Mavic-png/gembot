@@ -141,7 +141,25 @@ class OpenAICompatLLM(BaseLLM):
                     raise RuntimeError("OpenAI 兼容接口返回了空回复。")
                 used_model = str(data.get("model") or self.model)
                 self.last_used_model = used_model
-                return LLMResult(text=text, provider=self.provider_name, model=used_model)
+                gen_saved: list[Path] = []
+                raw_gen = data.get("generated_images") or []
+                if isinstance(raw_gen, list) and raw_gen:
+                    import uuid
+
+                    gdir = self.config.resolve_path("data/generated_images")
+                    gdir.mkdir(parents=True, exist_ok=True)
+                    for item in raw_gen[:2]:
+                        if not isinstance(item, dict) or not item.get("data"):
+                            continue
+                        mime = str(item.get("mime") or "image/png").lower()
+                        ext = ".jpg" if "jpeg" in mime or "jpg" in mime else (".webp" if "webp" in mime else ".png")
+                        out_p = gdir / f"gen_{uuid.uuid4().hex[:10]}{ext}"
+                        out_p.write_bytes(base64.b64decode(str(item["data"]), validate=False))
+                        gen_saved.append(out_p)
+                    for old in sorted((p for p in gdir.iterdir() if p.is_file()), key=lambda x: x.stat().st_mtime, reverse=True)[20:]:
+                        old.unlink(missing_ok=True)
+                meta = {"generated_images": gen_saved} if gen_saved else {}
+                return LLMResult(text=text, provider=self.provider_name, model=used_model, raw_meta=meta)
             except httpx.TransportError as exc:
                 last_exc = exc
                 if attempt == 0:

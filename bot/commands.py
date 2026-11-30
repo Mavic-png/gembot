@@ -67,7 +67,9 @@ def handle_command(
             "/ping - 立刻让基米找借口主动搭话一次（调试用）\n"
             "/voice on|off|<音色名|列表> - 开关语音或热切换 RVC 音色\n"
             "/mood - 查看氢大小姐当前对你的好感度与情绪\n"
-            "/host - 查看宿主机网关、显卡显存与看门狗体检（管理员）\n"
+            "/remind [list|del 序号|时间 事项] - 定时提醒（或直接说「20分钟后叫我...」）\n"
+            "/summary [条数] - 总结最近群聊吃瓜要点\n"
+            "/host [restart|audio on|audio off|audio auto] - 宿主机体检与远程遥控（管理员）\n"
             "/update [force] - 虚拟机一键同步最新代码并自动重启（管理员）"
         )
     if cmd == "/mood":

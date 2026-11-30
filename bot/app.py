@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ from .channels import BaseChannel, create_channel
 from .commands import handle_command, is_admin_user
 from .config import BotConfig
 from .humanize import (
+    GroupRateLimiter,
     MessageDebouncer,
     calc_typing_delay,
     clean_reply_text,
@@ -16,11 +18,13 @@ from .humanize import (
     split_reply_segments,
 )
 from .llm import BaseLLM, build_system_instruction, create_llm
+from .llm.agy_cli import needs_image_gen
 from .memes import MemeManager
 from .memory import MemoryStore, format_time_gap
 from .memory_extractor import AutoMemoryExtractor
 from .models import ChatMessage, IncomingMessage
 from .proactive import ProactiveScheduler
+from .reminders import ReminderScheduler, parse_reminder_request
 from .voice import VoicePipeline
 
 logger = logging.getLogger(__name__)
@@ -46,6 +50,11 @@ class BotApp:
         self.voice = voice or VoicePipeline(config)
         self.memes = memes or MemeManager(config)
         self.proactive = ProactiveScheduler(config, self.memory, self._send_proactive)
+        self.reminders = ReminderScheduler(self.memory, self._send_reminder_due)
+        self.rate_limiter = GroupRateLimiter(
+            config.group_rate_limit, config.group_rate_window, config.group_rate_cooldown
+        )
+        self.channel.set_group_logger(self.memory.add_group_log)
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._busy_sessions: set[str] = set()
         self._pending_inbox: dict[str, list[IncomingMessage]] = {}
@@ -122,12 +131,86 @@ class BotApp:
             f"- 显卡状态：{gpu_txt}"
         )
 
+    def _call_host_control_sync(self, action: str) -> str:
+        import json
+        import urllib.request
+        from .sync_client import derive_gateway_origin
+
+        origin = derive_gateway_origin(self.config.openai_api_base) or "http://127.0.0.1:8142"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(
+            f"{origin}/host/control",
+            data=json.dumps({"action": action}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with opener.open(req, timeout=5.0) as resp:
+                d = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return str(d.get("message") or "已执行")
+        except Exception as exc:
+            return f"远程控制宿主机失败 ({origin})：{exc}"
+
+    async def _handle_summary(self, msg: IncomingMessage, count: int = 60) -> None:
+        logs = self.memory.get_group_log(msg.session_id, limit=count)
+        if not logs:
+            recent = self.memory.get_recent_messages(msg.session_id, max_turns=15)
+            if not recent:
+                await self.channel.send_text(msg.session_id, "这儿安静得连只蚊子都没有，没啥可总结的 -_-")
+                return
+            lines = [f"{'用户' if m.role == 'user' else '氢基米'}：{m.content}" for m in recent]
+        else:
+            lines = [f"[{datetime.datetime.fromtimestamp(r['created_at']).strftime('%H:%M')}] {r['sender_name']}: {r['content']}" for r in logs]
+        sys_p = (
+            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请用简短毒舌、吃瓜有趣的口吻把下面的群聊记录总结成 3~5 条要点（每条不超过 28 字，带序号，不要客服腔）。"
+        )
+        try:
+            res = await self.llm.generate(
+                system_prompt=sys_p,
+                history=[],
+                user_message=ChatMessage(role="user", content="\n".join(lines[-80:])),
+            )
+            cleaned = clean_reply_text(res.text)
+            if cleaned:
+                await self.channel.send_text(msg.session_id, cleaned)
+        except Exception as exc:
+            logger.warning("[summary] 总结失败: %s", exc)
+            await self.channel.send_text(msg.session_id, "刚才吃瓜笔记卡壳了，过两秒再让我总结一遍？")
+
+    async def _handle_remind_cmd(self, msg: IncomingMessage, arg: str) -> None:
+        low = arg.strip().lower()
+        if not low or low in {"list", "列表"}:
+            items = self.memory.list_reminders(msg.session_id)
+            if not items:
+                await self.channel.send_text(msg.session_id, "目前没有待触发的提醒，直接说「20分钟后叫我拿外卖」就能设！")
+                return
+            lines = [
+                f"{it['id']}. {datetime.datetime.fromtimestamp(it['fire_at']).strftime('%m-%d %H:%M')} — {it['content']}"
+                for it in items
+            ]
+            await self.channel.send_text(msg.session_id, "待触发提醒：\n" + "\n".join(lines))
+            return
+        if low.startswith("del ") or low.startswith("删"):
+            num = "".join(ch for ch in low.split(maxsplit=1)[-1] if ch.isdigit())
+            if num and self.memory.delete_reminder(msg.session_id, int(num)):
+                await self.channel.send_text(msg.session_id, f"好啦，已取消第 {num} 号提醒。")
+            else:
+                await self.channel.send_text(msg.session_id, "没找到这条提醒（先发 `/remind list` 看编号）。")
+            return
+        parsed = parse_reminder_request(f"提醒我 {arg}")
+        if not parsed:
+            await self.channel.send_text(msg.session_id, "没听懂时间，试试：`/remind 20分钟后 拿外卖` 或直接说「明早8点半叫我起床」。")
+            return
+        fire_ts, body, readable = parsed
+        rid = self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
+        await self.channel.send_text(msg.session_id, f"行吧，本小姐记下了（#{rid}）：{readable} 准时叫你「{body}」！")
+
     async def _handle_one_turn(self, msg: IncomingMessage) -> None:
         cmd_low = msg.text.strip().lower()
         is_admin = is_admin_user(
             self.config, sender_name=msg.sender_name, sender_id=msg.sender_id, is_group=msg.is_group
         )
-        if cmd_low in {"/ping", "/host"} or cmd_low == "/update" or cmd_low.startswith("/update "):
+        if cmd_low == "/ping" or cmd_low == "/host" or cmd_low.startswith("/host ") or cmd_low == "/update" or cmd_low.startswith("/update "):
             if not is_admin:
                 await self.channel.send_text(msg.session_id, "哼，你谁啊也敢动本小姐的后台开关？一边玩去！💢")
                 return
@@ -135,9 +218,27 @@ class BotApp:
             excuse = self.proactive.pick_excuse(self.proactive.load_settings())
             await self._send_proactive_unlocked(msg.session_id, msg.sender_name, msg.is_group, excuse)
             return
-        if cmd_low == "/host":
-            report = await asyncio.to_thread(self._fetch_host_health_sync)
-            await self.channel.send_text(msg.session_id, report)
+        if cmd_low == "/host" or cmd_low.startswith("/host "):
+            sub = cmd_low[5:].strip()
+            if not sub or sub == "status":
+                report = await asyncio.to_thread(self._fetch_host_health_sync)
+                await self.channel.send_text(msg.session_id, report)
+                return
+            action_map = {"restart": "restart", "audio on": "audio_on", "audio off": "audio_off", "audio auto": "audio_auto"}
+            act = action_map.get(sub)
+            if not act:
+                await self.channel.send_text(msg.session_id, "用法：/host | /host restart | /host audio on|off|auto")
+                return
+            reply = await asyncio.to_thread(self._call_host_control_sync, act)
+            await self.channel.send_text(msg.session_id, reply)
+            return
+        if cmd_low == "/summary" or cmd_low.startswith("/summary "):
+            arg = cmd_low[8:].strip()
+            cnt = int(arg) if arg.isdigit() else 60
+            await self._handle_summary(msg, count=cnt)
+            return
+        if cmd_low == "/remind" or cmd_low.startswith("/remind "):
+            await self._handle_remind_cmd(msg, msg.text.strip()[7:].strip())
             return
         if cmd_low == "/update" or cmd_low.startswith("/update "):
             from .sync_client import derive_gateway_origin, sync_from_gateway
@@ -177,6 +278,32 @@ class BotApp:
         )
         if cmd_reply is not None:
             await self.channel.send_text(msg.session_id, cmd_reply)
+            return
+
+        # 群聊防恶意刷屏限流（管理员与私聊豁免）
+        if msg.is_group and not is_admin:
+            verdict = self.rate_limiter.check(msg.session_id, msg.sender_id or msg.sender_name)
+            if verdict == "drop":
+                logger.info("[ratelimit] 群友 %s 冷却中，静默忽略刷屏", msg.sender_name)
+                return
+            if verdict == "warn":
+                await self.channel.send_text(msg.session_id, f"{msg.sender_name} 刷刷刷手抽筋了？本小姐歇会儿不理你了 -_-")
+                return
+
+        # 自然语言吃瓜总结触发
+        if any(p in msg.text for p in ("刚才群里聊啥了", "总结一下群聊", "群里有什么瓜", "群里刚才聊什么")):
+            await self._handle_summary(msg, count=60)
+            return
+
+        # 自然语言定时提醒触发（如 "20分钟后提醒我拿外卖" / "明早8点半叫我起床"）
+        rem_parsed = parse_reminder_request(msg.text)
+        if rem_parsed is not None:
+            fire_ts, body, readable = rem_parsed
+            rid = self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
+            await self.channel.send_text(
+                msg.session_id,
+                f"真拿你没办法，记下了（#{rid}）：{readable} 准时喊你「{body}」，到时候别放本小姐鸽子！",
+            )
             return
 
         self.memory.touch_user_activity(
@@ -224,9 +351,24 @@ class BotApp:
             last_gap_hint=last_gap_hint,
             relationship_hint=rel_hint,
         )
+        # 按需生图配额守卫（走 Antigravity Ultra 内置 generate_image，限每日配额防滥用）
+        llm_user_content = stored_user_text
+        image_gen_requested = needs_image_gen(msg.text)
+        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+        if image_gen_requested:
+            used_today = self.memory.get_daily_quota_used(msg.session_id, "image_gen", today_str)
+            limit_today = self.config.image_gen_daily_limit
+            if limit_today <= 0 or (not is_admin and used_today >= limit_today):
+                await self.channel.send_text(
+                    msg.session_id,
+                    f"哼，今天本小姐已经画/拍满 {limit_today} 张啦，额度金贵着呢，明天再说！",
+                )
+                return
+            llm_user_content = f"{stored_user_text}\n[ALLOW_IMAGE_GEN]"
+
         current = ChatMessage(
             role="user",
-            content=stored_user_text,
+            content=llm_user_content,
             image_paths=msg.image_paths,
             audio_paths=msg.audio_paths,
             created_at=now_ts,
@@ -257,7 +399,11 @@ class BotApp:
         if not cleaned:
             return
 
-        logger.info("[%s/%s] 回复 (%d字): %s", result.provider, result.model, len(cleaned), cleaned[:80])
+        gen_images = [Path(str(p)) for p in ((result.raw_meta or {}).get("generated_images") or []) if Path(str(p)).is_file()]
+        if gen_images:
+            self.memory.increment_daily_quota(msg.session_id, "image_gen", today_str)
+
+        logger.info("[%s/%s] 回复 (%d字, 生图=%d): %s", result.provider, result.model, len(cleaned), len(gen_images), cleaned[:80])
         group_scrolled = msg.is_group and (
             self.channel.group_message_seq(msg.session_id) > start_seq
             or bool(self._pending_inbox.get(msg.session_id))
@@ -270,6 +416,7 @@ class BotApp:
             mood,
             user_sent_audio=bool(msg.audio_paths),
             quote_target=(msg.text if group_scrolled else ""),
+            extra_images=gen_images,
         )
         self.memory.add_message(msg.session_id, "user", stored_user_text)
         self.memory.add_message(msg.session_id, "assistant", cleaned)
@@ -290,6 +437,7 @@ class BotApp:
         *,
         user_sent_audio: bool = False,
         quote_target: str = "",
+        extra_images: list[Path] | None = None,
     ) -> None:
         vconf = self.config.load_voice_config()
         send_text_with_voice = bool(vconf.get("send_text_with_voice", True))
@@ -302,12 +450,16 @@ class BotApp:
         if user_sent_audio:
             synth_kwargs["user_sent_audio"] = True
         voice_task = asyncio.create_task(self.voice.synthesize(**synth_kwargs))
-        meme_path = self.memes.pick_meme(
-            session_id=session_id,
-            raw_reply=raw_reply,
-            user_text=user_text,
-            reply_text=reply_text,
-            mood_tag=mood,
+        meme_path = (
+            None
+            if extra_images
+            else self.memes.pick_meme(
+                session_id=session_id,
+                raw_reply=raw_reply,
+                user_text=user_text,
+                reply_text=reply_text,
+                mood_tag=mood,
+            )
         )
 
         has_newer = bool(self._pending_inbox.get(session_id))
@@ -340,6 +492,11 @@ class BotApp:
                     await self.channel.send_quoted_text(session_id, seg, quote_target)
                 else:
                     await self.channel.send_text(session_id, seg)
+
+        for g_img in extra_images or []:
+            if self.channel.channel_name != "cli":
+                await asyncio.sleep(0.35)
+            await self.channel.send_image(session_id, g_img)
 
         if meme_path is not None:
             if self.channel.channel_name != "cli" and not self._pending_inbox.get(session_id):
@@ -395,12 +552,25 @@ class BotApp:
         await self._deliver_reply(session_id, "", result.text, cleaned, mood)
         self.memory.add_message(session_id, "assistant", cleaned)
 
+    async def _send_reminder_due(self, item: dict) -> None:
+        sid = str(item["session_id"])
+        sender = str(item.get("sender_name") or "")
+        is_group = bool(item.get("is_group"))
+        content = str(item.get("content") or "时间到了")
+        prefix = f"@{sender} " if (is_group and sender) else ""
+        text = f"{prefix}喂！到点了，快去「{content}」！本小姐可不会喊你第二遍啊！💢"
+        async with self._lock_for(sid):
+            await self._deliver_reply(sid, "发语音" if False else content, text, text, "angry")
+            self.memory.add_message(sid, "assistant", text)
+
     async def run(self) -> None:
         if self.channel.channel_name != "cli":
             self.proactive.start()
+            self.reminders.start()
         await self.channel.start(self.on_incoming)
 
     async def stop(self) -> None:
+        await self.reminders.stop()
         await self.memory_extractor.stop()
         await self.proactive.stop()
         await self.debouncer.cancel_all()

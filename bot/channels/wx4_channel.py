@@ -120,6 +120,10 @@ class WX4DesktopChannel(BaseChannel):
         self._group_recent_media: dict[str, deque[tuple[float, str, str, Any, Any]]] = {}
         self._group_last_chime: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
+        self._group_logger: Any = None
+
+    def set_group_logger(self, fn: Any) -> None:
+        self._group_logger = fn
 
     def group_message_seq(self, session_id: str) -> int:
         return self._group_msg_seq.get(session_id, 0)
@@ -414,6 +418,12 @@ class WX4DesktopChannel(BaseChannel):
             )
             if final_group:
                 self._group_msg_seq[chat_name] = self._group_msg_seq.get(chat_name, 0) + 1
+                if self._group_logger is not None and (not self.listen_chats or chat_name in self.listen_chats):
+                    try:
+                        log_txt = f"[引用:{quoted_text}] {cleaned}" if quoted_text else cleaned
+                        self._group_logger(chat_name, sender, log_txt)
+                    except Exception:
+                        pass
             chime_triggered = False
             if not ok:
                 if final_group and (not self.listen_chats or chat_name in self.listen_chats):

@@ -74,6 +74,24 @@ function Is-QuietHours([string]$rootDir) {
     return ($h -ge $s -and $h -lt $e)
 }
 
+function Get-AudioOverride([string]$dataDir) {
+    $f = Join-Path $dataDir 'audio_override.flag'
+    if (-not (Test-Path $f)) { return '' }
+    $raw = (Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (-not $raw) { return '' }
+    $parts = $raw.Trim().Split('|')
+    $mode = $parts[0].ToLower()
+    if ($parts.Count -ge 2 -and $parts[1] -match '^\d+$') {
+        $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if ($nowUnix -gt [int64]$parts[1]) {
+            Remove-Item $f -Force -ErrorAction SilentlyContinue
+            return ''
+        }
+    }
+    if ($mode -in @('on', 'off')) { return $mode }
+    return ''
+}
+
 $hist = @{ gateway = @(); breeze = @(); rvc = @(); main = @() }
 $fails = @{ gateway = 0; breeze = 0; rvc = 0 }
 $graceUntil = @{ gateway = (Get-Date); breeze = (Get-Date); rvc = (Get-Date) }
@@ -178,9 +196,11 @@ while ($true) {
         }
     }
 
-    # 3. 守护 Breeze TTS (:8137) 与 RVC (:8141)（夜间 01:00-08:00 主动关闭省显存，08:00 自动唤醒）
+    # 3. 守护 Breeze TTS (:8137) 与 RVC (:8141)（夜间 01:00-08:00 主动关闭省显存，支持 /host audio 临时覆盖）
     if ($voiceOn -and $voiceAuto) {
-        if (Is-QuietHours $Root) {
+        $audOverride = Get-AudioOverride $DataDir
+        $wantAudioOff = if ($audOverride -eq 'on') { $false } elseif ($audOverride -eq 'off') { $true } else { Is-QuietHours $Root }
+        if ($wantAudioOff) {
             $qqAlive = (Port-Owner 6185) -gt 0
             $bFlag = Join-Path $DataDir 'breeze_started.flag'
             $rFlag = Join-Path $DataDir 'rvc_started.flag'

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import random
 import re
+import time
 from collections.abc import Awaitable, Callable
 
 from .models import IncomingMessage
@@ -178,3 +180,32 @@ class MessageDebouncer:
             task.cancel()
         self._tasks.clear()
         self._buffers.clear()
+
+
+class GroupRateLimiter:
+    """群聊单人防恶意刷屏限流器（管理员与私聊豁免，超限怼一句后静默冷却）。"""
+
+    def __init__(self, limit: int = 5, window_sec: float = 60.0, cooldown_sec: float = 60.0) -> None:
+        self.limit = max(1, limit)
+        self.window = max(5.0, window_sec)
+        self.cooldown = max(5.0, cooldown_sec)
+        self._hits: dict[tuple[str, str], deque[float]] = {}
+        self._cooldown_until: dict[tuple[str, str], float] = {}
+
+    def check(self, session_id: str, user_key: str, *, now_ts: float | None = None) -> str:
+        """返回 'allow' | 'warn'（首次超限提醒一次） | 'drop'（冷却中静默忽略）。"""
+        now = now_ts if now_ts is not None else time.time()
+        key = (session_id, (user_key or "unknown").strip().lower())
+        until = self._cooldown_until.get(key, 0.0)
+        if now < until:
+            return "drop"
+        buf = self._hits.setdefault(key, deque())
+        cutoff = now - self.window
+        while buf and buf[0] < cutoff:
+            buf.popleft()
+        if len(buf) >= self.limit:
+            self._cooldown_until[key] = now + self.cooldown
+            buf.clear()
+            return "warn"
+        buf.append(now)
+        return "allow"

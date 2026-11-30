@@ -34,6 +34,10 @@ class BaseChannel(ABC):
         """返回指定群聊最新消息序号，用于判断思考期间是否有新群聊刷屏。"""
         return 0
 
+    def set_group_logger(self, fn: Callable[[str, str, str], None] | None) -> None:
+        """可选：注册群聊全量旁听落库回调，供 /summary 吃瓜总结使用。"""
+        return None
+
     async def send_file(self, session_id: str, file_path: Path) -> bool:
         """发送文件/音频（不支持时返回 False）。"""
         return False

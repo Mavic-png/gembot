@@ -17,6 +17,16 @@ from .agy_stream import AgyStreamWorker
 from .base import BaseLLM
 
 logger = logging.getLogger(__name__)
+_WEB_SEARCH_HINTS = (
+    "天气", "赛程", "比分", "今天比赛", "明天比赛", "热搜", "新闻", "最新消息",
+    "查一下", "搜一下", "帮我查", "多少钱", "股价", "汇率", "什么时候出",
+    "几点开始", "大师赛", "冠军赛", "vct", "edg", "更新公告", "版本更新",
+)
+
+
+def needs_web_search(text: str) -> bool:
+    low = (text or "").lower()
+    return any(h in low for h in _WEB_SEARCH_HINTS)
 
 
 def _split_persona_and_dynamic(system_prompt: str) -> tuple[str, str]:
@@ -100,9 +110,15 @@ class AgyCLILLM(BaseLLM):
         staged_imgs = self._stage_images(user_message.image_paths)
         staged_auds = self._stage_images(user_message.audio_paths)
         has_media = bool(staged_imgs or staged_auds)
+        want_web = needs_web_search(user_message.content)
+        allowed: list[str] = []
+        if has_media:
+            allowed.append("view_file（仅用于查看/收听下方指定图片或音频）")
+        if want_web:
+            allowed.append("search_web（仅用于查询实时信息）")
         tool_rule = (
-            "除调用 view_file 查看/收听下方指定的本地图片或音频文件外，不要调用任何其他工具"
-            if has_media
+            f"除按需调用 {' 和 '.join(allowed)} 外，不要调用任何其他工具"
+            if allowed
             else "不要调用任何文件、终端或浏览器工具"
         )
         lines = [
@@ -120,6 +136,8 @@ class AgyCLILLM(BaseLLM):
         lines.append("")
         lines.append("【用户最新消息（只回复这一条，绝不要回头回复历史里别人之前问过的旧消息）】")
         lines.append(user_message.content)
+        if want_web:
+            lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if staged_imgs:
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
@@ -227,9 +245,15 @@ class AgyCLILLM(BaseLLM):
         staged_imgs = self._stage_images(user_message.image_paths)
         staged_auds = self._stage_images(user_message.audio_paths)
         has_media = bool(staged_imgs or staged_auds)
+        want_web = needs_web_search(user_message.content)
+        allowed: list[str] = []
+        if has_media:
+            allowed.append("view_file（查看/收听下方指定文件）")
+        if want_web:
+            allowed.append("search_web（查询实时信息）")
         tool_rule = (
-            "除调用 view_file 查看/收听下方指定的本地图片或音频文件外，不要调用任何其他工具"
-            if has_media
+            f"除按需调用 {' 和 '.join(allowed)} 外，不要调用任何其他工具"
+            if allowed
             else "不要调用任何工具"
         )
         lines = [
@@ -243,6 +267,8 @@ class AgyCLILLM(BaseLLM):
                 label = "用户" if msg.role == "user" else "你"
                 lines.append(f"{label}：{msg.content}")
         lines.extend(["", "【用户最新消息（只针对这一条回复，绝不回头搭理历史里别人之前的旧话）】", user_message.content])
+        if want_web:
+            lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if staged_imgs:
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:

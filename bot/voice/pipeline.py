@@ -68,13 +68,28 @@ class VoicePipeline:
         text = (user_text or "").strip().lower()
         if not text:
             return None
+        negs = ("别", "不要", "不用", "别用", "取消", "关掉", "不是", "不想", "讨厌", "换掉")
         profiles: dict[str, Any] = conf.get("timbre_profiles") or {}
         for name, spec in profiles.items():
             if not isinstance(spec, dict):
                 continue
+            negated = False
+            matched = False
             for kw in spec.get("keywords") or []:
-                if kw and str(kw).lower() in text:
-                    return name
+                k = str(kw or "").lower()
+                if not k:
+                    continue
+                idx = text.find(k)
+                if idx < 0:
+                    continue
+                clause_start = max((text.rfind(p, 0, idx) for p in "，,。！？!?；;"), default=-1) + 1
+                prefix = text[max(clause_start, idx - 6) : idx]
+                if any(neg in prefix for neg in negs):
+                    negated = True
+                    break
+                matched = True
+            if matched and not negated:
+                return name
         return None
 
     def _in_quiet_hours(self, conf: dict[str, Any]) -> bool:
@@ -95,6 +110,7 @@ class VoicePipeline:
         reply_text: str,
         conf: dict[str, Any],
         force: bool = False,
+        user_sent_audio: bool = False,
     ) -> bool:
         enabled = self._session_override.get(session_id, bool(conf.get("enabled", False)))
         if not enabled:
@@ -111,6 +127,8 @@ class VoicePipeline:
             logger.info("[voice] 当前处于静音时段 quiet_hours=%s，跳过随机语音（发「发语音」或音色词仍可强制触发）", conf.get("quiet_hours"))
             return False
         prob = float(conf.get("probability", 0.38))
+        if user_sent_audio:
+            prob = max(prob, float(conf.get("mirror_audio_probability", 0.75)))
         hit = random.random() < prob
         if not hit:
             logger.debug("[voice] 本轮随机概率(%.2f)未触发语音，改发文字", prob)
@@ -284,6 +302,7 @@ class VoicePipeline:
         user_text: str,
         reply_text: str,
         mood_tag: str | None = None,
+        user_sent_audio: bool = False,
     ) -> Path | None:
         conf = self._effective_voice_conf(self.config.load_voice_config())
         requested_timbre = self.detect_timbre_request(user_text, conf)
@@ -300,6 +319,7 @@ class VoicePipeline:
             reply_text=spoken,
             conf=conf,
             force=bool(requested_timbre),
+            user_sent_audio=user_sent_audio,
         ):
             return None
 

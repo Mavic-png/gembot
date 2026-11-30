@@ -13,6 +13,8 @@ from .models import ChatMessage
 
 _WORD_RE = re.compile(r"[a-z0-9_]{2,}")
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_INSULT_WORDS = ("傻猫", "闭嘴", "滚", "真蠢", "弱智", "垃圾", "菜狗", "破ai", "好丑", "烦死了", "废物", "有病", "脑残", "狗叫")
+_PRAISE_WORDS = ("对不起", "抱歉", "别生气", "消消气", "哄哄", "可爱", "超棒", "好厉害", "喜欢你", "辛苦啦", "摸摸", "最好了", "爱你", "对不住")
 
 
 def _extract_features(text: str) -> tuple[set[str], set[str]]:
@@ -108,6 +110,17 @@ class MemoryStore:
                     unreplied_proactive INTEGER NOT NULL DEFAULT 0,
                     daily_date TEXT NOT NULL DEFAULT '',
                     daily_count INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS relationship_state (
+                    session_id TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    affinity INTEGER NOT NULL DEFAULT 55,
+                    anger REAL NOT NULL DEFAULT 0.0,
+                    mood TEXT NOT NULL DEFAULT 'neutral',
+                    last_event TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (session_id, subject)
                 );
                 """
             )
@@ -418,3 +431,120 @@ class MemoryStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM session_meta").fetchall()
         return [dict(r) for r in rows]
+
+    @staticmethod
+    def _affinity_label(affinity: int) -> str:
+        if affinity >= 80:
+            return "极度偏爱/嘴硬心软"
+        if affinity >= 65:
+            return "熟络信任/暗戳戳黏人"
+        if affinity >= 45:
+            return "普通熟人/傲娇拌嘴"
+        if affinity >= 25:
+            return "略带嫌弃/高冷带刺"
+        return "拉黑边缘/毒舌不留情"
+
+    def get_relationship_state(
+        self, session_id: str, subject: str, *, now_ts: float | None = None
+    ) -> dict[str, Any]:
+        subj = (subject or session_id or "对方").strip()
+        now = now_ts if now_ts is not None else time.time()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM relationship_state WHERE session_id = ? AND subject = ?",
+                (session_id, subj),
+            ).fetchone()
+        if not row:
+            return {
+                "subject": subj,
+                "affinity": 55,
+                "anger": 0.0,
+                "mood": "neutral",
+                "last_event": "",
+                "label": self._affinity_label(55),
+            }
+        elapsed_h = max(0.0, (now - float(row["updated_at"] or now)) / 3600.0)
+        decayed_anger = max(0.0, round(float(row["anger"] or 0.0) - elapsed_h * 2.0, 2))
+        aff = int(row["affinity"] or 55)
+        mood = str(row["mood"] or "neutral")
+        if decayed_anger <= 0.5 and mood == "angry":
+            mood = "neutral"
+        return {
+            "subject": subj,
+            "affinity": aff,
+            "anger": decayed_anger,
+            "mood": mood,
+            "last_event": str(row["last_event"] or ""),
+            "label": self._affinity_label(aff),
+        }
+
+    def update_relationship_state(
+        self,
+        session_id: str,
+        subject: str,
+        *,
+        user_text: str,
+        reply_mood: str | None = None,
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        subj = (subject or session_id or "对方").strip()
+        now = now_ts if now_ts is not None else time.time()
+        st = self.get_relationship_state(session_id, subj, now_ts=now)
+        aff = int(st["affinity"])
+        anger = float(st["anger"])
+        mood = str(st["mood"])
+        last_event = str(st["last_event"])
+
+        low = (user_text or "").lower()
+        insulted = any(w in low for w in _INSULT_WORDS)
+        praised = any(w in low for w in _PRAISE_WORDS)
+        if insulted:
+            anger = min(10.0, anger + 3.5)
+            aff = max(0, aff - 3)
+            mood = "angry"
+            last_event = f"刚被挑衅/骂了（{user_text.strip()[:24]}）"
+        elif praised:
+            anger = max(0.0, anger - 3.5)
+            aff = min(100, aff + 3)
+            mood = "shy" if aff >= 65 else "happy"
+            last_event = "对方刚才哄了你或夸了你"
+        else:
+            anger = max(0.0, anger - 1.0)
+            aff = min(100, aff + 1)
+            if reply_mood in {"happy", "shy", "tender", "cold", "sad"}:
+                mood = reply_mood
+            elif anger <= 0.5:
+                mood = "neutral"
+        if reply_mood == "angry" and not praised:
+            anger = min(10.0, anger + 1.0)
+            mood = "angry"
+        elif reply_mood in {"shy", "tender", "happy"}:
+            anger = max(0.0, anger - 1.0)
+
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO relationship_state(session_id, subject, affinity, anger, mood, last_event, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, subject) DO UPDATE SET
+                    affinity = excluded.affinity,
+                    anger = excluded.anger,
+                    mood = excluded.mood,
+                    last_event = excluded.last_event,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, subj, aff, round(anger, 2), mood, last_event, now),
+            )
+        return self.get_relationship_state(session_id, subj, now_ts=now)
+
+    def format_relationship_hint(self, session_id: str, subject: str) -> str:
+        st = self.get_relationship_state(session_id, subject)
+        if st["anger"] >= 2.5:
+            return (
+                f"对「{st['subject']}」当前情绪：好感度 {st['affinity']}/100（{st['label']}），"
+                f"余怒未消（怒气 {st['anger']:.1f}/10，{st['last_event'] or '刚惹毛过你'}），"
+                "接下来 1~2 轮保持带刺记仇，对方道歉哄你才顺毛。"
+            )
+        if st["affinity"] >= 65 or st["affinity"] <= 35:
+            return f"对「{st['subject']}」当前关系：好感度 {st['affinity']}/100（{st['label']}），自然体现出亲疏差别。"
+        return ""

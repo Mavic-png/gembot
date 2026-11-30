@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from .channels import BaseChannel, create_channel
-from .commands import handle_command
+from .commands import handle_command, is_admin_user
 from .config import BotConfig
 from .humanize import (
     MessageDebouncer,
@@ -93,11 +93,51 @@ class BotApp:
             finally:
                 self._busy_sessions.discard(sid)
 
+    def _fetch_host_health_sync(self) -> str:
+        import json
+        import urllib.request
+        from .sync_client import derive_gateway_origin
+
+        origin = derive_gateway_origin(self.config.openai_api_base) or "http://127.0.0.1:8142"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"{origin}/health", timeout=3.5) as resp:
+                d = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception as exc:
+            return f"宿主机网关不可达 ({origin})：{exc}"
+        up = int(d.get("uptime_sec") or 0)
+        up_txt = f"{up // 3600}h{(up % 3600) // 60}m" if up >= 3600 else f"{up // 60}m{up % 60}s"
+        gpu = d.get("gpu") or {}
+        gpu_txt = (
+            f"{gpu.get('name', 'GPU')} | 显存 {gpu.get('vram_used_mb', 0)/1024:.1f}/{gpu.get('vram_total_mb', 0)/1024:.1f} GB | {gpu.get('temp_c', '?')}°C"
+            if gpu
+            else "未检测到 NVIDIA GPU 数据"
+        )
+        sessions = "、".join(d.get("active_sessions") or []) or "待预热"
+        return (
+            f"宿主机体检（{origin} | 运行 {up_txt}）\n"
+            f"- agy 引擎：{'在线' if d.get('agy_ready') else '离线'}（热会话：{sessions}）\n"
+            f"- 语音服务：Breeze {'在线' if d.get('breeze_8137') else '休眠/离线'} | RVC {'在线' if d.get('rvc_8141') else '休眠/离线'}\n"
+            f"- 宿主机看门狗：{'守护中' if d.get('watchdog_alive') else '未运行'}\n"
+            f"- 显卡状态：{gpu_txt}"
+        )
+
     async def _handle_one_turn(self, msg: IncomingMessage) -> None:
         cmd_low = msg.text.strip().lower()
+        is_admin = is_admin_user(
+            self.config, sender_name=msg.sender_name, sender_id=msg.sender_id, is_group=msg.is_group
+        )
+        if cmd_low in {"/ping", "/host"} or cmd_low == "/update" or cmd_low.startswith("/update "):
+            if not is_admin:
+                await self.channel.send_text(msg.session_id, "哼，你谁啊也敢动本小姐的后台开关？一边玩去！💢")
+                return
         if cmd_low == "/ping":
             excuse = self.proactive.pick_excuse(self.proactive.load_settings())
             await self._send_proactive_unlocked(msg.session_id, msg.sender_name, msg.is_group, excuse)
+            return
+        if cmd_low == "/host":
+            report = await asyncio.to_thread(self._fetch_host_health_sync)
+            await self.channel.send_text(msg.session_id, report)
             return
         if cmd_low == "/update" or cmd_low.startswith("/update "):
             from .sync_client import derive_gateway_origin, sync_from_gateway
@@ -131,6 +171,9 @@ class BotApp:
             memes=self.memes,
             proactive=self.proactive,
             memory_extractor=self.memory_extractor,
+            sender_name=msg.sender_name,
+            sender_id=msg.sender_id,
+            is_group=msg.is_group,
         )
         if cmd_reply is not None:
             await self.channel.send_text(msg.session_id, cmd_reply)
@@ -163,6 +206,8 @@ class BotApp:
                 prev_ts = hmsg.created_at
         last_gap_hint = format_time_gap(prev_ts, now_ts) if prev_ts > 0 else ""
 
+        rel_subject = msg.sender_name or msg.session_id
+        rel_hint = self.memory.format_relationship_hint(msg.session_id, rel_subject)
         memories = self.memory.recall_memories(
             msg.session_id,
             user_text,
@@ -177,6 +222,7 @@ class BotApp:
             extra_hint=self.memes.build_prompt_hint(msg.session_id),
             ambient_context=msg.ambient_context,
             last_gap_hint=last_gap_hint,
+            relationship_hint=rel_hint,
         )
         current = ChatMessage(
             role="user",
@@ -187,6 +233,7 @@ class BotApp:
             session_id=msg.session_id,
         )
 
+        start_seq = self.channel.group_message_seq(msg.session_id) if msg.is_group else 0
         await self.channel.send_typing(msg.session_id, True)
         try:
             result = await self.llm.generate(
@@ -211,9 +258,24 @@ class BotApp:
             return
 
         logger.info("[%s/%s] 回复 (%d字): %s", result.provider, result.model, len(cleaned), cleaned[:80])
-        await self._deliver_reply(msg.session_id, user_text, result.text, cleaned, mood)
+        group_scrolled = msg.is_group and (
+            self.channel.group_message_seq(msg.session_id) > start_seq
+            or bool(self._pending_inbox.get(msg.session_id))
+        )
+        await self._deliver_reply(
+            msg.session_id,
+            user_text,
+            result.text,
+            cleaned,
+            mood,
+            user_sent_audio=bool(msg.audio_paths),
+            quote_target=(msg.text if group_scrolled else ""),
+        )
         self.memory.add_message(msg.session_id, "user", stored_user_text)
         self.memory.add_message(msg.session_id, "assistant", cleaned)
+        self.memory.update_relationship_state(
+            msg.session_id, rel_subject, user_text=msg.text, reply_mood=mood
+        )
         self.memory_extractor.record_turn(
             msg.session_id, is_group=msg.is_group, sender_name=msg.sender_name
         )
@@ -225,17 +287,21 @@ class BotApp:
         raw_reply: str,
         reply_text: str,
         mood: str | None,
+        *,
+        user_sent_audio: bool = False,
+        quote_target: str = "",
     ) -> None:
         vconf = self.config.load_voice_config()
         send_text_with_voice = bool(vconf.get("send_text_with_voice", True))
-        voice_task = asyncio.create_task(
-            self.voice.synthesize(
-                session_id=session_id,
-                user_text=user_text,
-                reply_text=reply_text,
-                mood_tag=mood,
-            )
-        )
+        synth_kwargs: dict[str, object] = {
+            "session_id": session_id,
+            "user_text": user_text,
+            "reply_text": reply_text,
+            "mood_tag": mood,
+        }
+        if user_sent_audio:
+            synth_kwargs["user_sent_audio"] = True
+        voice_task = asyncio.create_task(self.voice.synthesize(**synth_kwargs))
         meme_path = self.memes.pick_meme(
             session_id=session_id,
             raw_reply=raw_reply,
@@ -270,7 +336,10 @@ class BotApp:
                         seg, self.config.min_reply_delay, self.config.max_reply_delay
                     )
                     await asyncio.sleep(delay)
-                await self.channel.send_text(session_id, seg)
+                if idx == 0 and quote_target:
+                    await self.channel.send_quoted_text(session_id, seg, quote_target)
+                else:
+                    await self.channel.send_text(session_id, seg)
 
         if meme_path is not None:
             if self.channel.channel_name != "cli" and not self._pending_inbox.get(session_id):
@@ -296,22 +365,27 @@ class BotApp:
         history = self.memory.get_recent_messages(
             session_id, max_turns=min(8, self.config.max_history_turns)
         )
-        memories = self.memory.recall_memories(session_id, excuse)
+        rel_subject = sender_name or session_id
+        memories = self.memory.recall_memories(
+            session_id, excuse, limit=8, sender_name=sender_name, is_group=is_group
+        )
+        rel_hint = self.memory.format_relationship_hint(session_id, rel_subject)
         system_prompt = build_system_instruction(
             self.config.load_persona(),
             memories,
             sender_name=sender_name,
             is_group=is_group,
             extra_hint=self.memes.build_prompt_hint(session_id),
+            relationship_hint=rel_hint,
         )
         trigger_prompt = (
-            f"（系统触发：距离用户上次发消息已经过了一段时间，请完全以你的人设性格，用类似「{excuse}」的蹩脚借口，"
-            "暗戳戳主动给对方发 1~2 句简短微信搭话；绝对不要承认自己在等对方或粘人。）"
+            f"（系统触发：距离用户上次发消息已经过了一段时间。请优先结合你对这位用户的已知记忆池和当前真实时间点，"
+            f"自然地找个傲娇蹩脚借口主动发 1~2 句简短微信搭话；若记忆池暂无可聊的近事，再参考「{excuse}」。绝对不要承认自己在等对方或粘人。）"
         )
         result = await self.llm.generate(
             system_prompt=system_prompt,
             history=history,
-            user_message=ChatMessage(role="user", content=trigger_prompt),
+            user_message=ChatMessage(role="user", content=trigger_prompt, session_id=session_id),
         )
         mood = extract_mood_tag(result.text)
         cleaned = clean_reply_text(result.text)

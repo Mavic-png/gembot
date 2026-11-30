@@ -39,6 +39,52 @@ RVC_HEALTH = "http://127.0.0.1:8141/health"
 
 _AGY_LOCK = threading.Lock()
 _AGY_LLM = None
+_STARTED_AT = time.time()
+_GPU_CACHE: tuple[float, dict] = (0.0, {})
+
+
+def _query_gpu_info() -> dict:
+    global _GPU_CACHE
+    now = time.time()
+    if now - _GPU_CACHE[0] < 10.0 and _GPU_CACHE[1]:
+        return _GPU_CACHE[1]
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2.5, check=False,
+        )
+        line = (proc.stdout or "").strip().splitlines()[0]
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) >= 4:
+            info = {
+                "name": parts[0],
+                "vram_used_mb": int(float(parts[1])),
+                "vram_total_mb": int(float(parts[2])),
+                "temp_c": int(float(parts[3])),
+            }
+            _GPU_CACHE = (now, info)
+            return info
+    except Exception:
+        pass
+    return {}
+
+
+def _is_watchdog_alive() -> bool:
+    pid_file = ROOT_DIR / "data" / "watchdog.pid"
+    if not pid_file.is_file():
+        return False
+    raw = pid_file.read_text(encoding="ascii", errors="ignore").strip().splitlines()
+    if not raw or not raw[0].strip().isdigit():
+        return False
+    pid = raw[0].strip()
+    try:
+        proc = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True, text=True, timeout=2.5, check=False,
+        )
+        return pid in (proc.stdout or "")
+    except Exception:
+        return False
 
 
 def _is_allowed_client(ip: str) -> bool:
@@ -342,18 +388,25 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/health"):
             agy_ok = False
             agy_models: list[str] = []
+            active_sessions: list[str] = []
             try:
                 llm = _get_agy_llm()
                 agy_ok = Path(llm.agy_bin).exists() or bool(shutil.which(llm.agy_bin))
                 agy_models = list(llm.models)
+                with llm._pool_lock:
+                    active_sessions = [k for k, w in llm._workers.items() if w.alive]
             except Exception:
                 pass
             payload = {
                 "ok": agy_ok or _probe_port(8137),
                 "agy_ready": agy_ok,
                 "agy_models": agy_models,
+                "active_sessions": active_sessions,
                 "breeze_8137": _probe_port(8137),
                 "rvc_8141": _probe_port(8141),
+                "watchdog_alive": _is_watchdog_alive(),
+                "uptime_sec": int(time.time() - _STARTED_AT),
+                "gpu": _query_gpu_info(),
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
             return

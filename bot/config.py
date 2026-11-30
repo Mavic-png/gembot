@@ -70,6 +70,10 @@ class BotConfig:
     split_reply: bool = True
     split_max_segments: int = 2
     auto_memory_enabled: bool = True
+    admin_users: list[str] = field(default_factory=list)
+    wx4_group_chime_in: bool = True
+    wx4_group_chime_prob: float = 0.16
+    wx4_group_chime_cooldown: int = 480
 
     voice_enabled: bool = False
     wx4_listen_chats: list[str] = field(default_factory=list)
@@ -138,6 +142,10 @@ def load_config(root_dir: Path | None = None) -> BotConfig:
         split_reply=_as_bool(env.get("SPLIT_REPLY"), True),
         split_max_segments=max(1, int(env.get("SPLIT_MAX_SEGMENTS", "2") or "2")),
         auto_memory_enabled=_as_bool(env.get("AUTO_MEMORY"), True),
+        admin_users=_as_csv(env.get("ADMIN_USERS")),
+        wx4_group_chime_in=_as_bool(env.get("WX4_GROUP_CHIME_IN"), True),
+        wx4_group_chime_prob=min(1.0, max(0.0, float(env.get("WX4_GROUP_CHIME_PROB", "0.16") or "0.16"))),
+        wx4_group_chime_cooldown=max(30, int(env.get("WX4_GROUP_CHIME_COOLDOWN", "480") or "480")),
         voice_enabled=_as_bool(env.get("VOICE_ENABLED"), False),
         wx4_listen_chats=_as_csv(env.get("WX4_LISTEN_CHATS")),
         wx4_group_at_only=_as_bool(env.get("WX4_GROUP_AT_ONLY"), True),

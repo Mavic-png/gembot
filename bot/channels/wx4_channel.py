@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 import html
 import logging
+import random
 import re
 import time
 import uuid
@@ -19,6 +20,7 @@ _GROUP_PREFIX_RE = re.compile(r"^wxid_[0-9a-zA-Z_]+:\s*\n")
 _GROUP_COUNT_TAIL_RE = re.compile(r"\s*[(\（]\d+[)\）]$")
 _UIA_QUOTE_RE = re.compile(r"^(.*?)\s*\n引用\s+(.+?)\s+的消息\s*:\s*(.*)$", re.DOTALL)
 _MEDIA_REF_HINTS = ("图", "截", "照片", "看", "评", "评价", "上面", "刚发", "这个", "这啥", "语音", "听", "声音", "说的啥")
+_CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康", "zmjjkk", "cxy", "基米", "氢基米", "克娘", "deepseek", "十连跪", "排位连跪")
 
 
 def _xml_tag(xml_text: str, tag: str) -> str:
@@ -102,6 +104,9 @@ class WX4DesktopChannel(BaseChannel):
         self.group_at_only = config.wx4_group_at_only
         self.self_name = config.wx4_self_name
         self.poll_interval = config.wx4_poll_interval
+        self.group_chime_in = config.wx4_group_chime_in
+        self.group_chime_prob = config.wx4_group_chime_prob
+        self.group_chime_cooldown = config.wx4_group_chime_cooldown
         self._stop_event = asyncio.Event()
         self._ui_lock = asyncio.Lock()
         self._backend_name = ""
@@ -113,6 +118,29 @@ class WX4DesktopChannel(BaseChannel):
         # 群聊旁听上下文缓冲（不回复不刷屏，被 @ 时提供前因后果）与近期群媒体关联缓存
         self._group_ambient: dict[str, deque[tuple[float, str, str]]] = {}
         self._group_recent_media: dict[str, deque[tuple[float, str, str, Any, Any]]] = {}
+        self._group_last_chime: dict[str, float] = {}
+        self._group_msg_seq: dict[str, int] = {}
+
+    def group_message_seq(self, session_id: str) -> int:
+        return self._group_msg_seq.get(session_id, 0)
+
+    def _should_group_chime_in(
+        self, chat_name: str, text: str, *, now_ts: float | None = None, roll: float | None = None
+    ) -> bool:
+        if not self.group_chime_in or not text or self.group_chime_prob <= 0:
+            return False
+        low = text.lower()
+        if not any(kw in low for kw in _CHIME_KEYWORDS):
+            return False
+        now = now_ts if now_ts is not None else time.time()
+        last = self._group_last_chime.get(chat_name, 0.0)
+        if now - last < self.group_chime_cooldown:
+            return False
+        r = roll if roll is not None else random.random()
+        if r >= self.group_chime_prob:
+            return False
+        self._group_last_chime[chat_name] = now
+        return True
 
     def _connect_backend(self) -> None:
         errors: list[str] = []
@@ -384,12 +412,24 @@ class WX4DesktopChannel(BaseChannel):
             ok, cleaned, final_group = self._should_accept(
                 chat_name, sender, content, is_group_hint=is_group, is_reply_to_self=is_reply_to_self
             )
+            if final_group:
+                self._group_msg_seq[chat_name] = self._group_msg_seq.get(chat_name, 0) + 1
+            chime_triggered = False
             if not ok:
                 if final_group and (not self.listen_chats or chat_name in self.listen_chats):
-                    self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
-                return
+                    if mtype == "text" and self._should_group_chime_in(chat_name, cleaned):
+                        ok = True
+                        chime_triggered = True
+                        logger.info("[wx4] 群聊窥屏命中感兴趣话题，触发低概率自然插嘴 (%s): %s", chat_name, cleaned[:40])
+                    else:
+                        self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
+                        return
+                else:
+                    return
 
             ambient_lines = self._pop_group_ambient(chat_name) if final_group else []
+            if chime_triggered:
+                ambient_lines.append("（系统提示：群里没人@你，但你潜水看到感兴趣的话题，简短顺嘴插一句吐槽即可）")
             recent_media = (
                 self._pick_recent_group_media(chat_name, sender, cleaned)
                 if (final_group and mtype not in {"image", "emotion", "voice"})
@@ -576,6 +616,38 @@ class WX4DesktopChannel(BaseChannel):
                 await loop.run_in_executor(
                     None, lambda: self._wx.chat_window.send_to(session_id, text)
                 )
+                return
+            res = await loop.run_in_executor(None, lambda: self._send_text_sync(session_id, text))
+            if res is not None and hasattr(res, "is_success") and not res.is_success:
+                logger.warning("[wx4] 发送文字失败 (%s): %s", session_id, getattr(res, "message", res))
+
+    def _send_quoted_text_sync(self, session_id: str, text: str, quote_target: str) -> bool:
+        if self._backend_name != "wechatauto":
+            return False
+        snippet = re.sub(r"\s+", "", (quote_target or "").split("\n")[0]).strip()[:20]
+        if len(snippet) < 2 or snippet.startswith("["):
+            return False
+        if not self._ensure_target_chat_sync(session_id):
+            return False
+        gui = getattr(self._wx, "_gui", None)
+        if gui is None or not hasattr(gui, "quote_msg"):
+            return False
+        try:
+            res = gui.quote_msg(text, who=None, target_text=snippet, verify=False)
+            if res is not None and hasattr(res, "is_success") and res.is_success:
+                logger.info("[wx4] 已使用微信引用回复群消息 (%s -> %s)", session_id, snippet[:12])
+                return True
+        except Exception as exc:
+            logger.debug("[wx4] quote_msg 异常，回退普通发送: %s", exc)
+        return False
+
+    async def send_quoted_text(self, session_id: str, text: str, quote_target: str) -> None:
+        loop = asyncio.get_running_loop()
+        async with self._ui_lock:
+            ok = await loop.run_in_executor(
+                None, lambda: self._send_quoted_text_sync(session_id, text, quote_target)
+            )
+            if ok:
                 return
             res = await loop.run_in_executor(None, lambda: self._send_text_sync(session_id, text))
             if res is not None and hasattr(res, "is_success") and not res.is_success:

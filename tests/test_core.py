@@ -666,6 +666,95 @@ class TestCore(unittest.TestCase):
             self.assertEqual(apply_sync_bundle(vm_dir, bad_buf.getvalue()), [])
             self.assertEqual((vm_dir / ".env").read_text(encoding="utf-8"), "WX4_SELF_NAME=hydrogen\n")
 
+    def test_eight_upgrades_suite(self) -> None:
+        from bot.commands import is_admin_user
+        from bot.llm.agy_cli import needs_web_search
+
+        # #1 管理员白名单
+        cfg_adm = BotConfig(root_dir=Path(__file__).resolve().parent.parent, admin_users=["xw"])
+        self.assertTrue(is_admin_user(cfg_adm, sender_name="xw", is_group=True))
+        self.assertFalse(is_admin_user(cfg_adm, sender_name="修勾勾", is_group=True))
+
+        # #3 音色否定词防误触 + 语音镜像概率提升
+        vconf = cfg_adm.load_voice_config()
+        self.assertIsNone(VoicePipeline.detect_timbre_request("别用温柔音了太肉麻", vconf))
+        self.assertIsNone(VoicePipeline.detect_timbre_request("不要高松灯企鹅了", vconf))
+        self.assertEqual(VoicePipeline.detect_timbre_request("换回温柔一点吧", vconf), "温柔")
+        vp = VoicePipeline(cfg_adm)
+        mirror_conf = {"enabled": True, "probability": 0.0, "mirror_audio_probability": 1.0, "quiet_hours": [], "max_chars": 200}
+        self.assertFalse(vp.should_synthesize(session_id="u1", user_text="hi", reply_text="你好呀", conf=mirror_conf, user_sent_audio=False))
+        self.assertTrue(vp.should_synthesize(session_id="u1", user_text="[语音]", reply_text="你好呀", conf=mirror_conf, user_sent_audio=True))
+
+        # #4 群聊窥屏自然插嘴与冷却
+        wx = WX4DesktopChannel(BotConfig(root_dir=cfg_adm.root_dir, wx4_group_chime_in=True, wx4_group_chime_prob=0.5, wx4_group_chime_cooldown=300))
+        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "今晚打瓦吗兄弟们", now_ts=1000.0, roll=0.1))
+        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "kskbl", now_ts=1050.0, roll=0.01))
+        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "kskbl", now_ts=1400.0, roll=0.1))
+        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "今天中午吃什么", now_ts=2000.0, roll=0.0))
+
+        # #6 按需联网 search_web
+        self.assertTrue(needs_web_search("帮我查一下今天EDG比赛赛程"))
+        self.assertTrue(needs_web_search("上海明天天气怎么样"))
+        self.assertFalse(needs_web_search("大晚上在干嘛呢"))
+        agy = AgyCLILLM(cfg_adm)
+        web_p = agy._build_followup_prompt("", [], ChatMessage(role="user", content="今天EDG比赛赛程几点"))
+        plain_p = agy._build_followup_prompt("", [], ChatMessage(role="user", content="在干嘛呢"))
+        self.assertIn("search_web", web_p)
+        self.assertNotIn("search_web", plain_p)
+
+        # #2 情绪好感度记仇/消气 + #1 群聊拦截 + #5 记忆主动搭话 + #7 群聊刷屏自动引用
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "config").mkdir()
+                (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+                c = BotConfig(root_dir=root, db_path=root / "e.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0, admin_users=["xw"])
+
+                class QuoteTrackChannel(FakeChannel):
+                    def __init__(self):
+                        super().__init__()
+                        self.quoted_sends: list[tuple[str, str, str]] = []
+                        self._seq = 0
+
+                    def group_message_seq(self, session_id: str) -> int:
+                        return self._seq
+
+                    async def send_quoted_text(self, session_id: str, text: str, quote_target: str) -> None:
+                        self.quoted_sends.append((session_id, text, quote_target))
+
+                ch = QuoteTrackChannel()
+
+                class BumpSeqLLM(BaseLLM):
+                    provider_name = "bump"
+
+                    async def generate(self, *, system_prompt, history, user_message):
+                        ch._seq += 1
+                        return LLMResult(text="&&angry&& 哼，别惹本小姐！", provider="bump", model="m1")
+
+                app = BotApp(c, channel=ch, llm=BumpSeqLLM())
+                # 群友发 /forget 被管理员白名单拦截
+                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "修勾勾", "/forget", is_group=True))
+                self.assertIn("谁啊", ch.sent_texts[-1][1])
+
+                # 群里被骂触发记仇 + 群刷屏自动走 send_quoted_text
+                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "修勾勾", "傻猫闭嘴", is_group=True))
+                self.assertEqual(len(ch.quoted_sends), 1)
+                self.assertEqual(ch.quoted_sends[0][2], "傻猫闭嘴")
+                st = app.memory.get_relationship_state("顶级被杀者", "修勾勾")
+                self.assertGreaterEqual(st["anger"], 3.5)
+                self.assertIn("余怒未消", app.memory.format_relationship_hint("顶级被杀者", "修勾勾"))
+
+                # 3 小时后怒气自然衰减 + /mood 可查
+                decayed = app.memory.get_relationship_state("顶级被杀者", "修勾勾", now_ts=time.time() + 10800)
+                self.assertLess(decayed["anger"], st["anger"])
+                ch.sent_texts.clear()
+                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "修勾勾", "/mood", is_group=True))
+                self.assertIn("好感度", ch.sent_texts[-1][1])
+                await app.stop()
+
+        import time
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

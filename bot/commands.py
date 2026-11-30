@@ -7,6 +7,20 @@ from .memory import MemoryStore
 from .voice import VoicePipeline
 
 
+_ADMIN_ONLY_CMDS = {"/clear", "/forget", "/model", "/meme", "/proactive", "/memory", "/ping", "/update", "/host"}
+
+
+def is_admin_user(
+    config: BotConfig, *, sender_name: str = "", sender_id: str = "", is_group: bool = False
+) -> bool:
+    """管理员权限校验：私聊默认允许（若设了 ADMIN_USERS 仍核验），群聊管理指令严防损友乱点。"""
+    admins = {u.strip().lower() for u in (config.admin_users or []) if u and u.strip()}
+    if not admins:
+        return not is_group
+    candidates = {x.strip().lower() for x in (sender_name, sender_id) if x and x.strip()}
+    return bool(candidates & admins)
+
+
 def handle_command(
     *,
     session_id: str,
@@ -20,6 +34,9 @@ def handle_command(
     memes: Any = None,
     proactive: Any = None,
     memory_extractor: Any = None,
+    sender_name: str = "",
+    sender_id: str = "",
+    is_group: bool = False,
 ) -> str | None:
     """处理内置斜杠指令；非指令返回 None。"""
     stripped = (text or "").strip()
@@ -28,6 +45,11 @@ def handle_command(
     parts = stripped.split(maxsplit=1)
     cmd = parts[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in _ADMIN_ONLY_CMDS and not is_admin_user(
+        config, sender_name=sender_name, sender_id=sender_id, is_group=is_group
+    ):
+        return "哼，你谁啊也敢动本小姐的后台开关？一边玩去！💢"
 
     if cmd in {"/help", "/菜单"}:
         return (
@@ -44,8 +66,15 @@ def handle_command(
             "/proactive on|off - 开启或关闭暗戳戳主动搭话\n"
             "/ping - 立刻让基米找借口主动搭话一次（调试用）\n"
             "/voice on|off|<音色名|列表> - 开关语音或热切换 RVC 音色\n"
-            "/update [force] - 虚拟机一键从宿主机同步最新代码并自动重启"
+            "/mood - 查看氢大小姐当前对你的好感度与情绪\n"
+            "/host - 查看宿主机网关、显卡显存与看门狗体检（管理员）\n"
+            "/update [force] - 虚拟机一键同步最新代码并自动重启（管理员）"
         )
+    if cmd == "/mood":
+        subj = sender_name or session_id
+        st = memory.get_relationship_state(session_id, subj)
+        anger_txt = f"余怒未消 ({st['anger']:.1f}/10)" if st["anger"] >= 2.0 else "心情平稳"
+        return f"当前对「{st['subject']}」的态度：{st['label']}\n好感度：{st['affinity']}/100 | 情绪：{anger_txt}"
     if cmd == "/clear":
         n = memory.clear_history(session_id)
         return f"已清空当前会话上下文（共清理 {n} 条消息）。"

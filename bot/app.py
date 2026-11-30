@@ -233,6 +233,10 @@ class BotApp:
                 await self.channel.send_text(msg.session_id, "用法：/host | /host restart | /host audio on|off|auto")
                 return
             reply = await asyncio.to_thread(self._call_host_control_sync, act)
+            if act == "audio_on":
+                self.voice.set_quiet_bypass(7200)
+            elif act in {"audio_off", "audio_auto"}:
+                self.voice.set_quiet_bypass(0)
             await self.channel.send_text(msg.session_id, reply)
             return
         if cmd_low == "/summary" or cmd_low.startswith("/summary "):
@@ -355,8 +359,9 @@ class BotApp:
             relationship_hint=rel_hint,
         )
         # 按需生图配额守卫（走 Antigravity Ultra 内置 generate_image，限每日配额防滥用）
-        llm_user_content = stored_user_text
-        image_gen_requested = needs_image_gen(msg.text)
+        safe_raw_text = (msg.text or "").replace("[ALLOW_IMAGE_GEN]", "").replace("[allow_image_gen]", "")
+        llm_user_content = stored_user_text.replace("[ALLOW_IMAGE_GEN]", "").replace("[allow_image_gen]", "")
+        image_gen_requested = needs_image_gen(safe_raw_text)
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
         if image_gen_requested:
             used_today = self.memory.get_daily_quota_used(msg.session_id, "image_gen", today_str)
@@ -367,7 +372,7 @@ class BotApp:
                     f"哼，今天本小姐已经画/拍满 {limit_today} 张啦，额度金贵着呢，明天再说！",
                 )
                 return
-            llm_user_content = f"{stored_user_text}\n[ALLOW_IMAGE_GEN]"
+            llm_user_content = f"{llm_user_content}\n[ALLOW_IMAGE_GEN]"
 
         current = ChatMessage(
             role="user",
@@ -411,7 +416,7 @@ class BotApp:
             self.channel.group_message_seq(msg.session_id) > start_seq
             or bool(self._pending_inbox.get(msg.session_id))
         )
-        await self._deliver_reply(
+        delivered_record = await self._deliver_reply(
             msg.session_id,
             user_text,
             result.text,
@@ -422,7 +427,7 @@ class BotApp:
             extra_images=gen_images,
         )
         self.memory.add_message(msg.session_id, "user", stored_user_text)
-        self.memory.add_message(msg.session_id, "assistant", cleaned)
+        self.memory.add_message(msg.session_id, "assistant", delivered_record)
         self.memory.update_relationship_state(
             msg.session_id, rel_subject, user_text=msg.text, reply_mood=mood
         )
@@ -441,7 +446,8 @@ class BotApp:
         user_sent_audio: bool = False,
         quote_target: str = "",
         extra_images: list[Path] | None = None,
-    ) -> None:
+        allow_casual_quirks: bool = True,
+    ) -> str:
         vconf = self.config.load_voice_config()
         send_text_with_voice = bool(vconf.get("send_text_with_voice", True))
         synth_kwargs: dict[str, object] = {
@@ -481,15 +487,18 @@ class BotApp:
                     voice_sent = await self.channel.send_voice(session_id, audio_path)
                     should_send_text = not voice_sent
 
-        # 斗图或极短调侃时小概率「只甩一张表情包不打字」
+        # 斗图或极短调侃时小概率「只甩一张表情包不打字」（到点提醒等严肃场景禁用）
+        sticker_only = False
         if (
-            should_send_text
+            allow_casual_quirks
+            and should_send_text
             and meme_path is not None
             and not extra_images
             and self.channel.channel_name != "cli"
             and should_send_sticker_only(user_text, self.memes.load_settings())
         ):
             should_send_text = False
+            sticker_only = True
             logger.info("[meme] 触发克制发言：本轮仅回发透明表情包 %s", meme_path.name)
 
         if should_send_text:
@@ -501,7 +510,8 @@ class BotApp:
             delay_scale = 1.7 if sleepy else 1.0
             typo_fix: str | None = None
             if (
-                self.channel.channel_name != "cli"
+                allow_casual_quirks
+                and self.channel.channel_name != "cli"
                 and not has_newer
                 and not extra_images
                 and segments
@@ -538,6 +548,7 @@ class BotApp:
                 voice_sent = await self.channel.send_voice(session_id, audio_path)
         if audio_path is not None and not voice_sent:
             logger.info("[voice] 当前通道不支持发语音，音频已保存至 %s", audio_path)
+        return "[发送了一个表情包]" if sticker_only else reply_text
 
     async def _send_proactive(
         self, session_id: str, sender_name: str, is_group: bool, excuse: str
@@ -589,7 +600,7 @@ class BotApp:
         prefix = f"@{sender} " if (is_group and sender) else ""
         text = f"{prefix}喂！到点了，快去「{content}」！本小姐可不会喊你第二遍啊！💢"
         async with self._lock_for(sid):
-            await self._deliver_reply(sid, "发语音" if False else content, text, text, "angry")
+            await self._deliver_reply(sid, content, text, text, "angry", allow_casual_quirks=False)
             self.memory.add_message(sid, "assistant", text)
 
     async def run(self) -> None:

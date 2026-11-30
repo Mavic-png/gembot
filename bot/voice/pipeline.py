@@ -49,6 +49,13 @@ class VoicePipeline:
         self.config = config
         self._session_override: dict[str, bool] = {}
         self._session_timbre: dict[str, str] = {}
+        self._quiet_bypass_until: float = 0.0
+
+    def set_quiet_bypass(self, duration_sec: float) -> None:
+        """联动 /host audio on|off|auto：临时绕过本地夜间静音时段（<=0 表示立即取消）。"""
+        import time
+
+        self._quiet_bypass_until = (time.time() + duration_sec) if duration_sec > 0 else 0.0
 
     def set_session_enabled(self, session_id: str, enabled: bool) -> None:
         self._session_override[session_id] = enabled
@@ -93,6 +100,10 @@ class VoicePipeline:
         return None
 
     def _in_quiet_hours(self, conf: dict[str, Any]) -> bool:
+        import time
+
+        if self._quiet_bypass_until > time.time():
+            return False
         hours = conf.get("quiet_hours")
         if not isinstance(hours, list) or len(hours) != 2:
             return False

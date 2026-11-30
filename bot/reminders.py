@@ -42,12 +42,18 @@ def _to_float_num(token: str) -> float:
     return 0.0
 
 
+_PAST_CUES = ("昨晚", "昨天", "前天", "刚才", "刚刚", "上次", "之前", "没响", "忘了叫", "没叫我")
+_NEG_REMIND_RE = re.compile(r"(?:别|不要|不用|别再|千万别)\s*(?:提醒|叫我|喊我|通知我)")
+
+
 def parse_reminder_request(
     text: str, *, now_dt: datetime.datetime | None = None
 ) -> tuple[float, str, str] | None:
     """解析自然语言定时提醒，返回 (fire_at_ts, 提醒事项, 可读时间字符串)；非提醒请求返回 None。"""
     raw = (text or "").strip()
     if not raw or not any(k in raw for k in ("提醒", "叫我", "喊我", "通知我", "闹钟")):
+        return None
+    if any(p in raw for p in _PAST_CUES) or _NEG_REMIND_RE.search(raw):
         return None
     now = now_dt or datetime.datetime.now()
     m_act = _ACTION_RE.search(raw)

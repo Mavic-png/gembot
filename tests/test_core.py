@@ -1,0 +1,625 @@
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+
+from bot.app import BotApp
+from bot.channels.base import BaseChannel, MessageHandler
+from bot.channels.wx4_channel import WX4DesktopChannel
+from bot.config import BotConfig, load_config
+from bot.humanize import (
+    MessageDebouncer,
+    clean_reply_text,
+    extract_mood_tag,
+    split_reply_segments,
+)
+from bot.llm import AgyCLILLM, BaseLLM, FallbackLLM
+from bot.memory import MemoryStore
+from bot.models import ChatMessage, IncomingMessage, LLMResult
+from bot.voice import VoicePipeline, clean_text_for_tts
+
+
+class FakeChannel(BaseChannel):
+    channel_name = "fake"
+
+    def __init__(self) -> None:
+        self.sent_texts: list[tuple[str, str]] = []
+        self.sent_files: list[tuple[str, Path]] = []
+        self.sent_images: list[tuple[str, Path]] = []
+        self.typing_events: list[tuple[str, bool]] = []
+
+    async def start(self, on_message: MessageHandler) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def send_text(self, session_id: str, text: str) -> None:
+        self.sent_texts.append((session_id, text))
+
+    async def send_file(self, session_id: str, file_path: Path) -> bool:
+        self.sent_files.append((session_id, file_path))
+        return True
+
+    async def send_image(self, session_id: str, image_path: Path) -> bool:
+        self.sent_images.append((session_id, image_path))
+        return True
+
+    async def send_typing(self, session_id: str, active: bool) -> None:
+        self.typing_events.append((session_id, active))
+
+
+class FakeLLM(BaseLLM):
+    provider_name = "fake_llm"
+
+    def __init__(self, reply: str = "&&happy&& 收到啦！今天天气真不错~", fail: bool = False) -> None:
+        self.reply = reply
+        self.fail = fail
+        self.seen_system_prompts: list[str] = []
+
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        history: list[ChatMessage],
+        user_message: ChatMessage,
+    ) -> LLMResult:
+        self.seen_system_prompts.append(system_prompt)
+        if self.fail:
+            raise RuntimeError("simulated error")
+        return LLMResult(text=self.reply, provider=self.provider_name, model="mock-1")
+
+
+class TestCore(unittest.TestCase):
+    def test_clean_mood_and_split(self) -> None:
+        raw = "&&happy&& 你好呀！<system_reminder>secret</system_reminder>今天想聊什么呢？我随时都在~"
+        self.assertEqual(extract_mood_tag(raw), "happy")
+        cleaned = clean_reply_text(raw)
+        self.assertNotIn("system_reminder", cleaned)
+        self.assertNotIn("&&happy&&", cleaned)
+        segs = split_reply_segments(cleaned, max_segments=3)
+        self.assertGreaterEqual(len(segs), 2)
+        long_chat = (
+            "本小姐刚才不是才夸过你吗，怎么还缠着要听第二遍，你这个人真是的……"
+            "行、行吧，就再破例一次：你今天超棒的，辛苦啦，快去好好休息吧！"
+        )
+        chat_segs = split_reply_segments(long_chat, max_segments=5)
+        self.assertGreaterEqual(len(chat_segs), 2)
+        self.assertLessEqual(len(chat_segs), 3)
+        self.assertTrue(all(not s.endswith("，") for s in chat_segs))
+        burst = "哈？！谁是傻猫啊！\n还有修勾勾问什么kskbl？\nwkzkbl……\n大晚上的别挑衅本小姐！\n小心送你坐牢！"
+        self.assertLessEqual(len(split_reply_segments(burst, max_segments=2)), 2)
+        self.assertLessEqual(len(split_reply_segments(burst, max_segments=5)), 3)
+
+    def test_memory_store(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mem = MemoryStore(Path(td) / "test.db")
+            mem.add_message("u1", "user", "我喜欢喝拿铁")
+            mem.add_message("u1", "assistant", "拿铁很香")
+            self.assertEqual(len(mem.get_recent_messages("u1")), 2)
+            self.assertTrue(mem.add_memory("u1", "用户喜欢喝冰拿铁"))
+            self.assertFalse(mem.add_memory("u1", "用户喜欢喝冰拿铁"))
+            recalled = mem.recall_memories("u1", "推荐个冰拿铁")
+            self.assertEqual(recalled, ["用户喜欢喝冰拿铁"])
+            self.assertEqual(mem.clear_history("u1"), 2)
+
+    def test_debouncer_and_fallback_and_app(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "config").mkdir()
+                (root / "config/persona.md").write_text("你是小镜。", encoding="utf-8")
+                cfg = BotConfig(
+                    root_dir=root,
+                    db_path=root / "memory.db",
+                    debounce_seconds=0.05,
+                    min_reply_delay=0.0,
+                    max_reply_delay=0.0,
+                    split_reply=True,
+                )
+                ch = FakeChannel()
+                llm = FallbackLLM(FakeLLM(fail=True), FakeLLM())
+                app = BotApp(cfg, channel=ch, llm=llm)
+
+                await app.on_incoming(IncomingMessage("fake", "u1", "u1", "小明", "/remember 爱喝美式"))
+                self.assertIn("记住啦", ch.sent_texts[-1][1])
+
+                ch.sent_texts.clear()
+                await app.on_incoming(IncomingMessage("fake", "u1", "u1", "小明", "在吗"))
+                await app.on_incoming(IncomingMessage("fake", "u1", "u1", "小明", "推荐咖啡"))
+                await asyncio.sleep(0.15)
+                joined = "".join(t for _, t in ch.sent_texts)
+                self.assertIn("收到啦", joined)
+                self.assertEqual(len(app.memory.get_recent_messages("u1")), 2)
+                self.assertIn("爱喝美式", llm.fallback.seen_system_prompts[-1])
+                await app.stop()
+
+        asyncio.run(_run())
+
+    def test_agy_json_parse_and_voice_tone(self) -> None:
+        from bot.llm.agy_cli import _split_persona_and_dynamic
+
+        parsed = AgyCLILLM._parse_json_output('warn line\n{"status":"SUCCESS","response":"你好"}')
+        self.assertEqual(parsed["response"], "你好")
+        base, dyn = _split_persona_and_dynamic("你是氢基米\n\n## 长期记忆\n- 喜欢打瓦")
+        self.assertEqual(base, "你是氢基米")
+        self.assertIn("长期记忆", dyn)
+        cfg = load_config(Path(__file__).resolve().parent.parent)
+        vconf = cfg.load_voice_config()
+        tone = VoicePipeline.pick_tone_instruction("happy", vconf)
+        self.assertIn("轻快", tone)
+
+    def test_meme_context_trigger(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                angry_dir = root / "config/memes/angry"
+                angry_dir.mkdir(parents=True)
+                img = angry_dir / "boom.png"
+                img.write_bytes(b"\x89PNG\r\n\x1a\n")
+                (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+                (root / "config/memes_config.json").write_text(
+                    '{"enabled": true, "memes_dir": "config/memes", "tag_probability": 1.0, "cooldown_turns": 1}',
+                    encoding="utf-8",
+                )
+                cfg = BotConfig(
+                    root_dir=root,
+                    db_path=root / "memory.db",
+                    debounce_seconds=0.0,
+                    min_reply_delay=0.0,
+                    max_reply_delay=0.0,
+                )
+                ch = FakeChannel()
+                llm = FakeLLM(reply="不准叫小基基！[meme:angry]")
+                app = BotApp(cfg, channel=ch, llm=llm)
+                await app.on_incoming(IncomingMessage("fake", "u1", "u1", "小明", "小基基在干嘛"))
+                self.assertEqual(len(ch.sent_images), 1)
+                self.assertEqual(ch.sent_images[0][1].name, "boom.png")
+                self.assertNotIn("[meme:angry]", "".join(t for _, t in ch.sent_texts))
+                self.assertIn("angry", llm.seen_system_prompts[-1])
+
+                # 验证专属瓦圈精准热梗表情包优先于普通 mood 标签并绕过冷却
+                ksk_dir = root / "config/memes/val_kskbl"
+                ksk_dir.mkdir(parents=True)
+                (ksk_dir / "ksk.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                (root / "config/memes_config.json").write_text(
+                    '{"enabled": true, "memes_dir": "config/memes", "tag_probability": 1.0, '
+                    '"cooldown_turns": 2, "mood_to_category": {"happy": "angry"}, '
+                    '"exact_keyword_to_category": {"kskbl": "val_kskbl"}}',
+                    encoding="utf-8",
+                )
+                picked = app.memes.pick_meme(
+                    session_id="u1",
+                    raw_reply="&&happy&& zdjd？wkzkbl",
+                    user_text="KSKBL",
+                    reply_text="zdjd？wkzkbl",
+                    mood_tag="happy",
+                )
+                self.assertIsNotNone(picked)
+                self.assertEqual(picked.name, "ksk.png")
+                await app.stop()
+
+        asyncio.run(_run())
+
+    def test_wx4_group_at_and_speaker_context(self) -> None:
+        cfg = BotConfig(
+            root_dir=Path(__file__).resolve().parent.parent,
+            wx4_listen_chats=["测试群"],
+            wx4_group_at_only=True,
+            wx4_self_name="氢基米",
+        )
+        wx = WX4DesktopChannel(cfg)
+        ok_skip, _, _ = wx._should_accept("测试群", "张三", "普通群聊消息")
+        self.assertFalse(ok_skip)
+        ok_hit, text, is_group = wx._should_accept("测试群", "张三", "@氢基米\u2005小基基在干嘛")
+        self.assertTrue(ok_hit)
+        self.assertTrue(is_group)
+        self.assertEqual(text, "小基基在干嘛")
+        ok_pref, text_pref, _ = wx._should_accept("测试群", "张三", "wxid_abc123:\n@氢基米\u2005kskbl", is_group_hint=True)
+        self.assertTrue(ok_pref)
+        self.assertEqual(text_pref, "kskbl")
+
+        from bot.channels.wx4_channel import _chat_name_matches
+        self.assertTrue(_chat_name_matches("开黑群 (5)", "开黑群"))
+        self.assertTrue(_chat_name_matches("大号", "大号"))
+        self.assertFalse(_chat_name_matches("大号和小号群", "大号"))
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "config").mkdir()
+                (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+                c2 = BotConfig(root_dir=root, db_path=root / "m.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                llm = FakeLLM(reply="不准叫小基基！")
+                app = BotApp(c2, channel=ch, llm=llm)
+                await app.on_incoming(IncomingMessage("wx4", "测试群", "u_zs", "张三", "小基基在干嘛", is_group=True))
+                hist = app.memory.get_recent_messages("测试群")
+                self.assertIn("[群友 张三]: 小基基在干嘛", hist[0].content)
+                self.assertIn("张三", llm.seen_system_prompts[-1])
+                await app.stop()
+
+        asyncio.run(_run())
+
+    def test_voice_cleaning_and_parallel_delivery(self) -> None:
+        cleaned = clean_text_for_tts("不准叫小基基！💢 E6 88 91 E7 88 B1 行了吧笨蛋 >< https://a.com **哼**")
+        self.assertNotIn("💢", cleaned)
+        self.assertNotIn("><", cleaned)
+        self.assertNotIn("E6", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertIn("不准叫小基基", cleaned)
+
+        cfg = load_config(Path(__file__).resolve().parent.parent)
+        vconf = cfg.load_voice_config()
+        self.assertIn("炸毛", VoicePipeline.pick_tone_instruction("angry", vconf))
+        self.assertEqual(VoicePipeline.detect_timbre_request("能不能温柔一点说话", vconf), "温柔")
+        self.assertEqual(VoicePipeline.detect_timbre_request("换个御姐音听听", vconf), "御姐")
+        self.assertEqual(VoicePipeline.detect_timbre_request("换回原来声音", vconf), "甜美")
+        self.assertIn("温柔平和", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔"))
+        vm_vp = VoicePipeline(BotConfig(root_dir=cfg.root_dir, openai_api_base="http://192.168.48.1:8142/v1"))
+        eff = vm_vp._effective_voice_conf({"provider": "openai_tts", "tts_url": "http://127.0.0.1:8137/v1/audio/speech"})
+        self.assertEqual(eff["provider"], "voice_gateway")
+        self.assertEqual(eff["tts_url"], "http://192.168.48.1:8142/synthesize")
+
+        class StubVoice(VoicePipeline):
+            async def synthesize(self, *, session_id, user_text, reply_text, mood_tag=None):
+                out = self.config.resolve_path("data/voice_out/test_stub.mp3")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(b"ID3stub")
+                return out
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "config").mkdir()
+                (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+                (root / "config/voice_style.json").write_text(
+                    '{"enabled": true, "send_text_with_voice": true}', encoding="utf-8"
+                )
+                c = BotConfig(root_dir=root, db_path=root / "v.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=FakeLLM(reply="&&angry&& 哼，才没有生气！"), voice=StubVoice(c))
+                await app.on_incoming(IncomingMessage("fake", "u1", "u1", "小明", "发语音"))
+                self.assertEqual(len(ch.sent_texts), 1)
+                self.assertEqual(len(ch.sent_files), 1)
+                self.assertEqual(ch.sent_files[0][1].name, "test_stub.mp3")
+
+                # send_text_with_voice=false 时只发语音，不重复发文字
+                ch.sent_texts.clear()
+                ch.sent_files.clear()
+                (root / "config/voice_style.json").write_text(
+                    '{"enabled": true, "send_text_with_voice": false}', encoding="utf-8"
+                )
+                await app.on_incoming(IncomingMessage("fake", "u1", "u1", "小明", "发语音"))
+                self.assertEqual(len(ch.sent_texts), 0)
+                self.assertEqual(len(ch.sent_files), 1)
+                await app.stop()
+
+        asyncio.run(_run())
+
+    def test_proactive_scheduler_and_ping(self) -> None:
+        import datetime, time
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "config").mkdir()
+                (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+                (root / "config/proactive.json").write_text(
+                    '{"enabled": true, "idle_min_minutes": 10, "idle_max_minutes": 10, '
+                    '"max_consecutive_unreplied": 1, "max_daily_per_session": 2, '
+                    '"quiet_hours": [23, 8], "allow_groups": false}',
+                    encoding="utf-8",
+                )
+                c = BotConfig(root_dir=root, db_path=root / "p.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=FakeLLM(reply="哼，才不是特意找你，晚饭吃了没？"))
+
+                app.memory.touch_user_activity("u_priv", is_group=False, sender_name="小明")
+                app.memory.touch_user_activity("g_room", is_group=True, sender_name="张三")
+
+                day_dt = datetime.datetime(2026, 11, 30, 15, 0, 0)
+                night_dt = datetime.datetime(2026, 11, 30, 2, 0, 0)
+                future_ts = time.time() + 1200
+
+                # 夜间不触发
+                self.assertEqual(app.proactive.evaluate_due_sessions(now_ts=future_ts, now_dt=night_dt), [])
+                # 白天仅触发私聊，绝不骚扰群
+                due = app.proactive.evaluate_due_sessions(now_ts=future_ts, now_dt=day_dt)
+                self.assertEqual([d["session_id"] for d in due], ["u_priv"])
+
+                # 记录已发 1 次未回 -> 防刷屏不再触发
+                app.memory.record_proactive_sent("u_priv", "2026-11-30")
+                self.assertEqual(app.proactive.evaluate_due_sessions(now_ts=future_ts + 3600, now_dt=day_dt), [])
+
+                # /ping 立即试发一次
+                await app.on_incoming(IncomingMessage("fake", "u_priv", "u_priv", "小明", "/ping"))
+                self.assertIn("晚饭吃了没", ch.sent_texts[-1][1])
+                await app.stop()
+
+        asyncio.run(_run())
+
+    def test_gateway_agy_chat_bridge_and_lan_url(self) -> None:
+        from bot.llm.openai_compat import is_local_or_lan_url
+        from bot.voice.gateway import _is_allowed_client, chat_via_agy
+
+        self.assertTrue(is_local_or_lan_url("http://192.168.48.1:8142/v1"))
+        self.assertTrue(is_local_or_lan_url("http://127.0.0.1:8142/v1"))
+        self.assertFalse(is_local_or_lan_url("https://api.openai.com/v1"))
+        self.assertTrue(_is_allowed_client("192.168.48.128"))
+        self.assertFalse(_is_allowed_client("8.8.8.8"))
+
+        fake_llm = FakeLLM(reply="zdjd？wkzkbl desuwa！")
+        resp = chat_via_agy(
+            {
+                "model": "agy",
+                "messages": [
+                    {"role": "system", "content": "你是氢基米。"},
+                    {"role": "user", "content": "在吗"},
+                    {"role": "assistant", "content": "干嘛"},
+                    {"role": "user", "content": "kskbl"},
+                ],
+            },
+            llm=fake_llm,
+        )
+        self.assertEqual(resp["choices"][0]["message"]["content"], "zdjd？wkzkbl desuwa！")
+        self.assertEqual(resp["model"], "mock-1")
+        self.assertIn("你是氢基米", fake_llm.seen_system_prompts[-1])
+
+    def test_multimodal_image_bridge_and_agy_vision_prompt(self) -> None:
+        from bot.llm.openai_compat import OpenAICompatLLM
+        from bot.voice.gateway import chat_via_agy
+
+        captured_msgs: list[ChatMessage] = []
+
+        class CaptureLLM(BaseLLM):
+            provider_name = "capture"
+
+            async def generate(self, *, system_prompt, history, user_message):
+                captured_msgs.append(user_message)
+                return LLMResult(text="看到啦，黄色小怪兽问号！", provider="capture", model="gemini-4-hydrogen-low")
+
+        with tempfile.TemporaryDirectory() as td:
+            img_path = Path(td) / "sample.png"
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            img_path.write_bytes(png_bytes)
+
+            encoded = OpenAICompatLLM._encode_user_content(
+                ChatMessage(role="user", content="[发送了一张图片]", image_paths=[img_path])
+            )
+            self.assertIsInstance(encoded, list)
+            self.assertEqual(encoded[1]["type"], "image_url")
+            self.assertTrue(encoded[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+
+            resp = chat_via_agy(
+                {
+                    "model": "agy",
+                    "messages": [
+                        {"role": "system", "content": "你是氢基米。"},
+                        {"role": "user", "content": encoded},
+                    ],
+                },
+                llm=CaptureLLM(),
+            )
+            self.assertIn("问号", resp["choices"][0]["message"]["content"])
+            self.assertEqual(len(captured_msgs), 1)
+            self.assertEqual(len(captured_msgs[0].image_paths), 1)
+            saved_img = captured_msgs[0].image_paths[0]
+            try:
+                self.assertTrue(saved_img.exists())
+                self.assertEqual(saved_img.read_bytes(), png_bytes)
+
+                cfg = BotConfig(root_dir=Path(td))
+                agy = AgyCLILLM(cfg)
+                p1 = agy._build_prompt("你是氢基米", [], captured_msgs[0])
+                p2 = agy._build_followup_prompt("", [], captured_msgs[0])
+                self.assertIn("view_file", p1)
+                self.assertIn("incoming_images/", p1)
+                self.assertIn("view_file", p2)
+            finally:
+                saved_img.unlink(missing_ok=True)
+
+            aud_path = Path(td) / "hello.wav"
+            wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 20
+            aud_path.write_bytes(wav_bytes)
+            enc_aud = OpenAICompatLLM._encode_user_content(
+                ChatMessage(role="user", content="[发送了一条语音消息]", audio_paths=[aud_path])
+            )
+            self.assertIsInstance(enc_aud, list)
+            self.assertEqual(enc_aud[1]["type"], "input_audio")
+            self.assertEqual(enc_aud[1]["input_audio"]["format"], "wav")
+            captured_msgs.clear()
+            chat_via_agy(
+                {
+                    "model": "agy",
+                    "messages": [
+                        {"role": "system", "content": "你是氢基米。"},
+                        {"role": "user", "content": enc_aud},
+                    ],
+                },
+                llm=CaptureLLM(),
+            )
+            self.assertEqual(len(captured_msgs[0].audio_paths), 1)
+            saved_aud = captured_msgs[0].audio_paths[0]
+            try:
+                self.assertTrue(saved_aud.exists())
+                self.assertEqual(saved_aud.read_bytes(), wav_bytes)
+                pa = agy._build_followup_prompt("", [], captured_msgs[0])
+                self.assertIn("收听下方最新语音文件", pa)
+                self.assertIn("incoming_images/", pa)
+            finally:
+                saved_aud.unlink(missing_ok=True)
+
+    def test_busy_coalescing_no_backlog(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "config").mkdir()
+                (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+                img1 = root / "1.png"
+                img2 = root / "2.png"
+                img1.write_bytes(b"\x89PNG\r\n\x1a\n1")
+                img2.write_bytes(b"\x89PNG\r\n\x1a\n2")
+
+                seen: list[ChatMessage] = []
+
+                class SlowFirstLLM(BaseLLM):
+                    provider_name = "slow"
+
+                    async def generate(self, *, system_prompt, history, user_message):
+                        seen.append(user_message)
+                        if len(seen) == 1:
+                            await asyncio.sleep(0.18)
+                        return LLMResult(text=f"回复第{len(seen)}轮", provider="slow", model="m1")
+
+                cfg = BotConfig(
+                    root_dir=root,
+                    db_path=root / "c.db",
+                    debounce_seconds=0.0,
+                    min_reply_delay=0.0,
+                    max_reply_delay=0.0,
+                )
+                ch = FakeChannel()
+                app = BotApp(cfg, channel=ch, llm=SlowFirstLLM())
+                t1 = asyncio.create_task(app.on_incoming(IncomingMessage("fake", "g1", "u1", "甲", "上一句")))
+                await asyncio.sleep(0.03)
+                await app.on_incoming(IncomingMessage("fake", "g1", "u1", "甲", "图1", image_paths=[img1]))
+                await app.on_incoming(IncomingMessage("fake", "g1", "u2", "乙", "图2", image_paths=[img2]))
+                await t1
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(len(seen[1].image_paths), 2)
+                self.assertIn("图1", seen[1].content)
+                self.assertIn("图2", seen[1].content)
+                await app.stop()
+
+        asyncio.run(_run())
+
+    def test_tiered_memory_pool_privacy_and_auto_extractor(self) -> None:
+        from bot.memory_extractor import AutoMemoryExtractor
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                mem = MemoryStore(root / "pool.db")
+                mem.touch_user_activity("顶级被杀者", is_group=True, sender_name="xw")
+                mem.touch_user_activity("xw", is_group=False, sender_name="xw")
+
+                # 私聊秘密记忆绝不可泄露给群聊
+                mem.upsert_memory("xw", "其实很怕黑不敢一个人看恐怖片", scope="session", category="trait", importance=5)
+                # 群里学到的公开画像与群梗
+                mem.upsert_memory("顶级被杀者", "目前打瓦在黄金段位", scope="user", subject="xw", category="fact", importance=3)
+                mem.upsert_memory("顶级被杀者", "经常在群里问 kskbl", scope="user", subject="修勾勾", category="trait", importance=3)
+                mem.upsert_memory("顶级被杀者", "昨晚开黑五连跪全员红温", scope="group", category="event", importance=4)
+
+                # 群里召回：绝不含私聊秘密，且优先命中当前发言人 xw
+                grp_recalled = mem.recall_memories("顶级被杀者", "今晚还打瓦吗", sender_name="xw", is_group=True)
+                self.assertFalse(any("恐怖片" in x for x in grp_recalled))
+                self.assertTrue(any("黄金段位" in x for x in grp_recalled))
+
+                # 私聊召回：可同时参考私聊记忆与群里学到的本人公开画像
+                priv_recalled = mem.recall_memories("xw", "打瓦和恐怖片", sender_name="xw", is_group=False)
+                self.assertTrue(any("恐怖片" in x for x in priv_recalled))
+                self.assertTrue(any("黄金段位" in x for x in priv_recalled))
+
+                # 冲突覆盖与后台自动提炼
+                mem.add_message("顶级被杀者", "user", "[群友 xw]: 我今天终于从黄金打上超凡段位啦！晚上请你喝冰美式")
+                mem.add_message("顶级被杀者", "assistant", "哟，总算脱离黄金坑了，冰美式本小姐记下了！")
+
+                extract_json = (
+                    '[{"scope":"user","subject":"xw","category":"fact","fact":"打瓦已经打上超凡段位","importance":4,"replaces":"黄金段位"},'
+                    '{"scope":"user","subject":"xw","category":"preference","fact":"爱喝冰美式","importance":4,"replaces":""}]'
+                )
+                cfg = BotConfig(root_dir=root, db_path=root / "pool.db")
+                extractor = AutoMemoryExtractor(cfg, mem, FakeLLM(reply=extract_json), batch_turns=1)
+                extractor._last_ctx["顶级被杀者"] = (True, "xw")
+                extractor._pending_turns["顶级被杀者"] = 2
+                changed = await extractor.extract_now("顶级被杀者")
+                self.assertEqual(changed, 2)
+                all_grp = mem.list_memories("顶级被杀者", limit=20)
+                self.assertTrue(any("超凡段位" in x for x in all_grp))
+                self.assertFalse(any("黄金段位" in x for x in all_grp))
+                self.assertTrue(any("冰美式" in x for x in all_grp))
+
+                # 按关键词精准删单条
+                deleted = mem.delete_memory("顶级被杀者", "冰美式")
+                self.assertEqual(deleted, 1)
+                await extractor.stop()
+
+        asyncio.run(_run())
+
+    def test_quote_ambient_time_gap_and_session_isolation(self) -> None:
+        import datetime
+        from bot.channels.wx4_channel import parse_quote_and_card
+        from bot.llm.base import build_system_instruction, format_now_context
+        from bot.memory import format_time_gap
+        from bot.voice.gateway import chat_via_agy
+
+        # 1. DB XML 引用解析 & 引用回复自己自动触发
+        xml_quote = (
+            "<msg><appmsg><title>傻猫</title>"
+            "<refermsg><displayname>hydrogen</displayname><content>猫猫维护中</content></refermsg>"
+            "</appmsg></msg>"
+        )
+        txt, qtxt, is_self = parse_quote_and_card(object(), xml_quote, self_name="hydrogen")
+        self.assertEqual(txt, "傻猫")
+        self.assertEqual(qtxt, "hydrogen: 猫猫维护中")
+        self.assertTrue(is_self)
+
+        card_txt, _, card_self = parse_quote_and_card(object(), "<msg><appmsg><title>无畏契约大师赛集锦</title></appmsg></msg>")
+        self.assertIn("分享卡片: 无畏契约大师赛集锦", card_txt)
+        self.assertFalse(card_self)
+
+        # 2. 群聊旁听缓冲 + 近期群图关联 + 引用自己无需 @ 放行
+        cfg = BotConfig(
+            root_dir=Path(__file__).resolve().parent.parent,
+            wx4_listen_chats=["顶级被杀者"],
+            wx4_group_at_only=True,
+            wx4_self_name="hydrogen",
+        )
+        wx = WX4DesktopChannel(cfg)
+        ok_q, cleaned_q, _ = wx._should_accept("顶级被杀者", "修勾勾", "傻猫", is_group_hint=True, is_reply_to_self=True)
+        self.assertTrue(ok_q)
+        self.assertEqual(cleaned_q, "傻猫")
+
+        wx._record_group_ambient("顶级被杀者", "修勾勾", "刚打了一把 0-18", "", "text", object(), object())
+        wx._record_group_ambient("顶级被杀者", "憨憨", "[发送了一张图片]", "", "image", "fake_img_msg", "fake_chat")
+        amb = wx._pop_group_ambient("顶级被杀者")
+        self.assertEqual(len(amb), 2)
+        self.assertIn("0-18", amb[0])
+        picked_m = wx._pick_recent_group_media("顶级被杀者", "xw", "看看上面那张图")
+        self.assertIsNotNone(picked_m)
+        self.assertEqual(picked_m[0], "image")
+
+        # 3. 实时时间感 & 对话断层标注
+        self.assertIn("凌晨深夜", format_now_context(datetime.datetime(2026, 12, 1, 1, 15)))
+        self.assertEqual(format_time_gap(1000.0, 1500.0), "")
+        self.assertEqual(format_time_gap(1000.0, 1000.0 + 3600 * 6), "6 小时")
+        sp = build_system_instruction(
+            "你是氢基米", [], sender_name="xw", is_group=True, ambient_context=amb, last_gap_hint="6 小时",
+            now_dt=datetime.datetime(2026, 12, 1, 1, 15),
+        )
+        self.assertIn("2026-12-01 周二 凌晨深夜 01:15", sp)
+        self.assertIn("隔了 6 小时", sp)
+        self.assertIn("刚才群里旁听到的前情", sp)
+
+        # 4. 网关按 user 字段透传 session_id 给宿主机隔离进程池
+        seen_sids: list[str] = []
+
+        class SidCaptureLLM(BaseLLM):
+            provider_name = "sid"
+
+            async def generate(self, *, system_prompt, history, user_message):
+                seen_sids.append(user_message.session_id)
+                return LLMResult(text="ok", provider="sid", model="m1")
+
+        chat_via_agy(
+            {"model": "agy", "user": "顶级被杀者", "messages": [{"role": "user", "content": "hi"}]},
+            llm=SidCaptureLLM(),
+        )
+        self.assertEqual(seen_sids, ["顶级被杀者"])
+
+
+if __name__ == "__main__":
+    unittest.main()

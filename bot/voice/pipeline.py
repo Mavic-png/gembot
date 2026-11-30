@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+import asyncio
+import datetime
+import logging
+import random
+import re
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from ..config import BotConfig
+
+logger = logging.getLogger(__name__)
+
+_URL_RE = re.compile(r"https?://\S+")
+_HEX_SEQ_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}\s+){3,}[0-9A-Fa-f]{2}\b")
+_KAOMOJI_RE = re.compile(r"(?:><|-_-|T_T|\^_\^|\^o\^|QAQ|Orz|o_o|O_O|>_<)", re.IGNORECASE)
+_EMOJI_RE = re.compile(r"[\U00010000-\U0010ffff\u2600-\u27bf]")
+_MD_RE = re.compile(r"[`*_#>]+")
+
+
+def clean_text_for_tts(text: str) -> str:
+    """清洗待朗读文本：去掉颜文字、emoji、网址、十六进制串与 Markdown 符号。"""
+    s = _URL_RE.sub("", text or "")
+    s = _HEX_SEQ_RE.sub("", s)
+    s = _KAOMOJI_RE.sub("", s)
+    s = _EMOJI_RE.sub("", s)
+    s = _MD_RE.sub("", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _find_ffmpeg() -> str | None:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    cand = Path(r"C:\Users\74005\ffmpeg\bin\ffmpeg.exe")
+    return str(cand) if cand.exists() else None
+
+
+class VoicePipeline:
+    """音频模型管线：情绪选语气 -> 本地/自定义 TTS（如 Breeze :8137）-> 可选 RVC 换声（:8141）。"""
+
+    def __init__(self, config: BotConfig) -> None:
+        self.config = config
+        self._session_override: dict[str, bool] = {}
+        self._session_timbre: dict[str, str] = {}
+
+    def set_session_enabled(self, session_id: str, enabled: bool) -> None:
+        self._session_override[session_id] = enabled
+
+    def set_session_timbre(self, session_id: str, timbre_name: str) -> None:
+        if timbre_name:
+            self._session_timbre[session_id] = timbre_name
+        else:
+            self._session_timbre.pop(session_id, None)
+
+    def get_session_timbre(self, session_id: str, conf: dict[str, Any] | None = None) -> str:
+        cfg = conf if conf is not None else self.config.load_voice_config()
+        return self._session_timbre.get(session_id, str(cfg.get("default_timbre") or ""))
+
+    @staticmethod
+    def detect_timbre_request(user_text: str, conf: dict[str, Any]) -> str | None:
+        text = (user_text or "").strip().lower()
+        if not text:
+            return None
+        profiles: dict[str, Any] = conf.get("timbre_profiles") or {}
+        for name, spec in profiles.items():
+            if not isinstance(spec, dict):
+                continue
+            for kw in spec.get("keywords") or []:
+                if kw and str(kw).lower() in text:
+                    return name
+        return None
+
+    def _in_quiet_hours(self, conf: dict[str, Any]) -> bool:
+        hours = conf.get("quiet_hours")
+        if not isinstance(hours, list) or len(hours) != 2:
+            return False
+        start_h, end_h = int(hours[0]), int(hours[1])
+        now_h = datetime.datetime.now().hour
+        if start_h > end_h:
+            return now_h >= start_h or now_h < end_h
+        return start_h <= now_h < end_h
+
+    def should_synthesize(
+        self,
+        *,
+        session_id: str,
+        user_text: str,
+        reply_text: str,
+        conf: dict[str, Any],
+        force: bool = False,
+    ) -> bool:
+        enabled = self._session_override.get(session_id, bool(conf.get("enabled", False)))
+        if not enabled:
+            return False
+        if not reply_text or "```" in reply_text:
+            return False
+        max_chars = int(conf.get("max_chars", 120))
+        if len(reply_text) > max_chars:
+            return False
+        force_kws = conf.get("force_keywords") or []
+        if force or any(kw in (user_text or "") for kw in force_kws):
+            return True
+        if self._in_quiet_hours(conf):
+            logger.info("[voice] 当前处于静音时段 quiet_hours=%s，跳过随机语音（发「发语音」或音色词仍可强制触发）", conf.get("quiet_hours"))
+            return False
+        prob = float(conf.get("probability", 0.38))
+        hit = random.random() < prob
+        if not hit:
+            logger.debug("[voice] 本轮随机概率(%.2f)未触发语音，改发文字", prob)
+        return hit
+
+    def _effective_voice_conf(self, conf: dict[str, Any]) -> dict[str, Any]:
+        """若在 VM 里误拷了宿主机 127.0.0.1:8137 配置，自动切换到 OPENAI_API_BASE 同源的宿主机语音网关。"""
+        provider = str(conf.get("provider") or "openai_tts").lower()
+        tts_url = str(conf.get("tts_url") or "")
+        api_base = (self.config.openai_api_base or "").strip()
+        if provider == "voice_gateway" or not api_base:
+            return conf
+        if not any(h in tts_url for h in ("127.0.0.1", "localhost")):
+            return conf
+        from urllib.parse import urlparse
+
+        parsed = urlparse(api_base)
+        host = (parsed.hostname or "").lower()
+        if host and host not in {"127.0.0.1", "localhost", "::1"} and parsed.scheme in {"http", "https"}:
+            gw_url = f"{parsed.scheme}://{parsed.netloc}/synthesize"
+            patched = dict(conf)
+            patched["provider"] = "voice_gateway"
+            patched["tts_url"] = gw_url
+            patched["convert_to_mp3"] = False
+            logger.info("[voice] 检测到跨网网关环境，自动将语音请求路由至宿主机 %s", gw_url)
+            return patched
+        return conf
+
+    @staticmethod
+    def pick_tone_instruction(
+        mood_tag: str | None, conf: dict[str, Any], preferred_tone: str = ""
+    ) -> str:
+        tones: dict[str, str] = conf.get("tones") or {}
+        mood_map: dict[str, str] = conf.get("mood_map") or {}
+        if preferred_tone and preferred_tone in tones:
+            return tones[preferred_tone]
+        tone_name = str(conf.get("default_tone") or "温柔")
+        if mood_tag:
+            mapped = mood_map.get(mood_tag.lower()) or mood_map.get(mood_tag)
+            if mapped and mapped in tones:
+                tone_name = mapped
+        return tones.get(tone_name, "")
+
+    async def _call_tts(
+        self,
+        text: str,
+        instruction: str,
+        conf: dict[str, Any],
+        *,
+        rvc_model: str = "",
+        rvc_pitch: int | None = None,
+    ) -> bytes:
+        provider = str(conf.get("provider") or "openai_tts").lower()
+        url = str(conf.get("tts_url") or "http://127.0.0.1:8137/v1/audio/speech")
+        headers = {"Content-Type": "application/json"}
+        api_key = str(conf.get("tts_api_key") or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        if provider == "voice_gateway":
+            gw_payload = {
+                "text": text,
+                "instruction": instruction,
+                "voice": str(conf.get("voice") or "dafeiyu"),
+                "tts_model": str(conf.get("tts_model") or "tts-1"),
+                "rvc_enabled": bool(conf.get("rvc_enabled", True)),
+                "rvc_pitch": int(conf.get("rvc_pitch", 0) if rvc_pitch is None else rvc_pitch),
+                "rvc_model": rvc_model,
+                "convert_to_mp3": bool(conf.get("convert_to_mp3", True)),
+            }
+            async with httpx.AsyncClient(timeout=150.0, trust_env=False) as client:
+                resp = await client.post(url, json=gw_payload, headers=headers)
+                resp.raise_for_status()
+                return resp.content
+
+        if provider == "gpt_sovits":
+            payload: dict[str, Any] = {
+                "text": text,
+                "text_lang": str(conf.get("text_lang") or "zh"),
+                "ref_audio_path": str(conf.get("ref_audio_path") or ""),
+                "prompt_text": str(conf.get("prompt_text") or ""),
+                "prompt_lang": str(conf.get("prompt_lang") or "zh"),
+                "media_type": "wav",
+            }
+        else:
+            payload = {
+                "model": str(conf.get("tts_model") or "tts-1"),
+                "input": text,
+                "voice": str(conf.get("voice") or "dafeiyu"),
+                "response_format": str(conf.get("response_format") or "wav"),
+                "instructions": instruction,
+            }
+
+        async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
+            for attempt in range(4):
+                resp = await client.post(url, json=payload, headers=headers)
+                if resp.status_code == 409 and attempt < 3:
+                    await asyncio.sleep(2.0)
+                    continue
+                resp.raise_for_status()
+                return resp.content
+        raise RuntimeError("TTS 服务持续繁忙（409）。")
+
+    async def _call_rvc(
+        self,
+        wav_bytes: bytes,
+        conf: dict[str, Any],
+        *,
+        rvc_model: str = "",
+        rvc_pitch: int | None = None,
+    ) -> bytes:
+        if not conf.get("rvc_enabled", True):
+            return wav_bytes
+        url = str(conf.get("rvc_url") or "").strip()
+        if not url:
+            return wav_bytes
+        pitch = int(conf.get("rvc_pitch", 0) if rvc_pitch is None else rvc_pitch)
+        sep = "&" if "?" in url else "?"
+        target = f"{url}{sep}pitch={pitch}"
+        if rvc_model:
+            from urllib.parse import quote
+
+            target += f"&model={quote(rvc_model)}"
+        try:
+            async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
+                resp = await client.post(
+                    target,
+                    content=wav_bytes,
+                    headers={"Content-Type": "audio/wav"},
+                )
+                resp.raise_for_status()
+                return resp.content
+        except Exception as exc:
+            logger.warning("[voice] RVC 换声服务不可用，保留原 TTS 音频: %s", exc)
+            return wav_bytes
+
+    async def _maybe_to_mp3(self, wav_path: Path, conf: dict[str, Any]) -> Path:
+        if not conf.get("convert_to_mp3", True):
+            return wav_path
+        ffmpeg = _find_ffmpeg()
+        if not ffmpeg:
+            return wav_path
+        mp3_path = wav_path.with_suffix(".mp3")
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-y", "-i", str(wav_path), "-b:a", "96k", str(mp3_path),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+        if proc.returncode == 0 and mp3_path.exists():
+            wav_path.unlink(missing_ok=True)
+            return mp3_path
+        return wav_path
+
+    @staticmethod
+    def _prune_old_files(out_dir: Path, max_keep: int) -> None:
+        if max_keep <= 0:
+            return
+        files = sorted(
+            (p for p in out_dir.iterdir() if p.is_file() and p.suffix.lower() in {".wav", ".mp3"}),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old in files[max_keep:]:
+            old.unlink(missing_ok=True)
+
+    async def synthesize(
+        self,
+        *,
+        session_id: str,
+        user_text: str,
+        reply_text: str,
+        mood_tag: str | None = None,
+    ) -> Path | None:
+        conf = self._effective_voice_conf(self.config.load_voice_config())
+        requested_timbre = self.detect_timbre_request(user_text, conf)
+        if requested_timbre:
+            self._session_timbre[session_id] = requested_timbre
+            logger.info("[voice] 触发自然音色切换 session=%s -> %s", session_id, requested_timbre)
+
+        spoken = clean_text_for_tts(reply_text)
+        if len(spoken) < 2:
+            return None
+        if not self.should_synthesize(
+            session_id=session_id,
+            user_text=user_text,
+            reply_text=spoken,
+            conf=conf,
+            force=bool(requested_timbre),
+        ):
+            return None
+
+        timbre_name = self.get_session_timbre(session_id, conf)
+        profiles = conf.get("timbre_profiles") or {}
+        profile = profiles.get(timbre_name) if isinstance(profiles.get(timbre_name), dict) else {}
+        rvc_model = str(profile.get("rvc_model") or "").strip()
+        rvc_pitch = int(profile.get("pitch", conf.get("rvc_pitch", 0)))
+        preferred_tone = str(profile.get("tone") or "") if (requested_timbre or timbre_name != conf.get("default_timbre")) else ""
+        instruction = self.pick_tone_instruction(mood_tag, conf, preferred_tone=preferred_tone)
+        provider = str(conf.get("provider") or "openai_tts").lower()
+        logger.info("[voice] 开始合成语音 (provider=%s, 音色=%s, 字数=%d)", provider, timbre_name or "默认", len(spoken))
+        try:
+            raw_audio = await self._call_tts(
+                spoken, instruction, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch
+            )
+            out_dir = self.config.resolve_path(conf.get("output_dir") or "data/voice_out")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            if provider == "voice_gateway":
+                ext = ".mp3" if raw_audio[:3] == b"ID3" or raw_audio[:2] == b"\xff\xfb" else ".wav"
+                out_path = out_dir / f"voice_{uuid.uuid4().hex[:10]}{ext}"
+                out_path.write_bytes(raw_audio)
+            else:
+                final_audio = await self._call_rvc(
+                    raw_audio, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch
+                )
+                wav_path = out_dir / f"voice_{uuid.uuid4().hex[:10]}.wav"
+                wav_path.write_bytes(final_audio)
+                out_path = await self._maybe_to_mp3(wav_path, conf)
+            self._prune_old_files(out_dir, int(conf.get("max_cached_files", 50)))
+            return out_path
+        except Exception as exc:
+            logger.warning("[voice] 音频合成跳过（不影响文字回复）: %s", exc)
+            return None

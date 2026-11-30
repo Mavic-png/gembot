@@ -1,0 +1,50 @@
+{
+  "enabled": true,
+  "provider": "voice_gateway",
+  "tts_url": "http://192.168.48.1:8142/synthesize",
+  "tts_api_key": "",
+  "tts_model": "tts-1",
+  "voice": "dafeiyu",
+  "response_format": "wav",
+  "send_text_with_voice": false,
+  "voice_send_mode": "auto",
+  "voice_hotkey": "ralt",
+  "probability": 0.38,
+  "quiet_hours": [2, 7],
+  "max_chars": 300,
+  "default_tone": "活泼",
+  "tones": {
+    "活泼": "语气活泼一点，语速稍快，尾音上扬，带一点傲娇笑意，但别太吵",
+    "炸毛": "气鼓鼓炸毛傲娇，语速偏快，带一点急躁和虚张声势的可爱感，不要太凶",
+    "撒娇": "害羞撒娇一点，尾音上扬，语速稍快，气声多一点",
+    "温柔": "嘴硬心软，温柔平和，语速偏慢，声音贴耳",
+    "开心": "语气轻快得意，带明显笑意",
+    "疲惫": "刚睡醒很困慵懒，声音低、语速慢、气息弱",
+    "冷淡": "语气嫌弃克制，语速偏慢，平淡吐槽"
+  },
+  "mood_map": {
+    "sad": "疲惫", "委屈": "疲惫", "tired": "疲惫", "lazy": "疲惫",
+    "happy": "开心", "joy": "开心", "laugh": "开心", "smug": "活泼",
+    "angry": "炸毛", "annoyed": "炸毛", "crisis": "炸毛",
+    "cold": "冷淡", "disdain": "冷淡",
+    "shy": "撒娇", "love": "撒娇", "cute": "撒娇",
+    "tender": "温柔", "gentle": "温柔", "comfort": "温柔"
+  },
+  "rvc_enabled": true,
+  "rvc_url": "",
+  "rvc_pitch": 0,
+  "convert_to_mp3": false,
+  "output_dir": "data/voice_out",
+  "max_cached_files": 50,
+  "default_timbre": "甜美",
+  "timbre_profiles": {
+    "甜美": {"rvc_model": "tianmei", "tone": "活泼", "pitch": 0, "keywords": ["甜美一点", "甜美音", "默认音色", "换回原来", "恢复音色"]},
+    "温柔": {"rvc_model": "wenrou_shaonv14", "tone": "温柔", "pitch": 0, "keywords": ["温柔一点", "温柔点", "温柔音", "轻声说", "哄哄我", "换温柔"]},
+    "御姐": {"rvc_model": "yujie2", "tone": "冷淡", "pitch": -1, "keywords": ["御姐音", "御姐一点", "姐姐音", "成熟一点", "高冷一点"]},
+    "少萝": {"rvc_model": "shaoluo", "tone": "撒娇", "pitch": 1, "keywords": ["萝莉音", "少萝", "奶一点", "可爱一点", "撒娇音"]},
+    "少女": {"rvc_model": "shaonvyin", "tone": "开心", "pitch": 0, "keywords": ["少女音", "元气一点"]},
+    "低音": {"rvc_model": "diyin", "tone": "疲惫", "pitch": 0, "keywords": ["低音", "慵懒一点", "低沉一点"]},
+    "高松灯": {"rvc_model": "tomorin", "tone": "温柔", "pitch": 0, "keywords": ["高松灯", "灯宝", "tomorin", "企鹅", "丑企鹅", "凑企鹅", "臭企鹅"]}
+  },
+  "force_keywords": ["发语音", "说给我听", "语音回复", "读出来", "念给我听"]
+}

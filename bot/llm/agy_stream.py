@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import json
+import queue
+import subprocess
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+
+class AgyStreamWorker:
+    """常驻 agy --input-format stream-json 守护进程：免重复冷启动并吃满 Prompt Cache。"""
+
+    def __init__(
+        self,
+        *,
+        agy_bin: str,
+        model: str,
+        settings_file: Path,
+        cwd: Path,
+        env: dict[str, str],
+        persona_sig: str,
+        max_turns: int = 16,
+    ) -> None:
+        self.model = model
+        self.persona_sig = persona_sig
+        self.max_turns = max_turns
+        self.turns = 0
+        self._out_q: queue.Queue[str | None] = queue.Queue()
+        self._stderr_tail: deque[str] = deque(maxlen=15)
+        self._closed = False
+
+        args = [
+            agy_bin,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+            "--settings",
+            str(settings_file),
+            "--disable-slash-commands",
+        ]
+        self._proc = subprocess.Popen(
+            args,
+            cwd=str(cwd),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        threading.Thread(target=self._pump_stdout, daemon=True).start()
+        threading.Thread(target=self._pump_stderr, daemon=True).start()
+
+    def _pump_stdout(self) -> None:
+        assert self._proc.stdout is not None
+        try:
+            for raw in self._proc.stdout:
+                self._out_q.put(raw.decode("utf-8", errors="replace").strip())
+        finally:
+            self._out_q.put(None)
+
+    def _pump_stderr(self) -> None:
+        assert self._proc.stderr is not None
+        for raw in self._proc.stderr:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line:
+                self._stderr_tail.append(line)
+
+    @property
+    def alive(self) -> bool:
+        return not self._closed and self._proc.poll() is None and self.turns < self.max_turns
+
+    def ask(self, prompt: str, timeout: float) -> tuple[bool, str, str]:
+        if not self.alive or self._proc.stdin is None:
+            return False, "", "worker_not_alive"
+        payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+        try:
+            self._proc.stdin.write(payload.encode("utf-8"))
+            self._proc.stdin.flush()
+        except Exception as exc:
+            self.close()
+            return False, "", f"stdin_write_error: {exc}"
+
+        deadline = time.monotonic() + timeout
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                self.close()
+                return False, "", f"timeout({int(timeout)}s)"
+            try:
+                line = self._out_q.get(timeout=min(rem, 1.0))
+            except queue.Empty:
+                if self._proc.poll() is not None:
+                    err = " | ".join(self._stderr_tail) or f"exit({self._proc.returncode})"
+                    self.close()
+                    return False, "", err[:300]
+                continue
+            if line is None:
+                err = " | ".join(self._stderr_tail) or "stream_eof"
+                self.close()
+                return False, "", err[:300]
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("event") != "result":
+                continue
+            res = ev.get("result") or {}
+            reply = str(res.get("response") or "").strip()
+            status = str(res.get("status") or "").upper()
+            err = str(res.get("error") or "").strip()
+            if status == "SUCCESS" and reply:
+                self.turns += 1
+                return True, reply, ""
+            self.close()
+            return False, reply, (err or status or "empty_response")[:300]
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                self._proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                self._proc.kill()
+            except Exception:
+                pass

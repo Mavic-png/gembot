@@ -1,0 +1,51 @@
+{
+  "enabled": true,
+  "memes_dir": "config/memes",
+  "tag_probability": 0.88,
+  "fallback_probability": 0.25,
+  "cooldown_turns": 1,
+  "avoid_repeat": 12,
+  "exact_keyword_to_category": {
+    "为什么瞄着不中": "val_aim",
+    "瞄着不中": "val_aim",
+    "马枪": "val_aim",
+    "kskbl": "val_kskbl",
+    "zdjd": "val_kskbl",
+    "wkzkbl": "val_kskbl",
+    "康神开播": "val_kskbl",
+    "b通压了": "val_brush",
+    "b通": "val_brush",
+    "rush b": "val_brush",
+    "康哥闪": "val_flash",
+    "闪来了": "val_flash",
+    "晃得本小姐": "val_flash",
+    "老子是冠军": "val_champ",
+    "冠军级": "val_champ",
+    "他是什么": "val_champ",
+    "她是什么": "val_champ",
+    "赢一把就睡": "val_sleep",
+    "再赢一把": "val_sleep",
+    "熬夜排位": "val_sleep"
+  },
+  "mood_to_category": {
+    "angry": "angry",
+    "cold": "disdain",
+    "shy": "shy",
+    "happy": "happy",
+    "tender": "comfort",
+    "sad": "lazy"
+  },
+  "keyword_to_category": {
+    "小基基": "angry",
+    "极其极其危机": "angry",
+    "💢": "angry",
+    "笨蛋": "shy",
+    "><": "shy",
+    "desuwa": "smug",
+    "躺平": "lazy",
+    "困": "lazy",
+    "代码": "coding",
+    "克娘": "coding",
+    "蓝鲸": "coding"
+  }
+}

@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+import datetime
+
+from ..models import ChatMessage, LLMResult
+
+_WEEKDAYS_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def format_now_context(now_dt: datetime.datetime | None = None) -> str:
+    dt = now_dt or datetime.datetime.now()
+    wd = _WEEKDAYS_ZH[dt.weekday()]
+    h = dt.hour
+    if 0 <= h < 5:
+        period = "凌晨深夜"
+    elif 5 <= h < 9:
+        period = "早晨"
+    elif 9 <= h < 12:
+        period = "上午"
+    elif 12 <= h < 14:
+        period = "中午饭点"
+    elif 14 <= h < 18:
+        period = "下午"
+    elif 18 <= h < 23:
+        period = "晚上"
+    else:
+        period = "深夜"
+    return f"{dt.strftime('%Y-%m-%d')} {wd} {period} {dt.strftime('%H:%M')}"
+
+
+def build_system_instruction(
+    persona: str,
+    memories: list[str],
+    *,
+    sender_name: str = "",
+    is_group: bool = False,
+    extra_hint: str = "",
+    ambient_context: list[str] | None = None,
+    last_gap_hint: str = "",
+    now_dt: datetime.datetime | None = None,
+) -> str:
+    """将人设、长期记忆、旁听上下文与实时时间感组装为统一系统提示词。"""
+    sections = [persona.strip()]
+    if memories:
+        mem_lines = "\n".join(f"- {m}" for m in memories)
+        title = (
+            "## 已知记忆池（自然参考，绝不把私聊隐私泄露给群友）"
+            if is_group
+            else "## 关于这位用户的已知长期记忆（自然参考即可，不要生硬复述）"
+        )
+        sections.append(f"{title}\n{mem_lines}")
+    if ambient_context:
+        amb_lines = "\n".join(ambient_context[-8:])
+        sections.append(
+            "## 刚才群里旁听到的前情（未@你时的群友铺垫，仅供参考理解语境与指代，只针对当前最新消息回复）\n"
+            f"{amb_lines}"
+        )
+    if extra_hint:
+        sections.append(extra_hint.strip())
+    scene = "微信群聊" if is_group else "微信私聊"
+    who = f"，当前对你说话的是：{sender_name}" if sender_name else ""
+    now_txt = format_now_context(now_dt)
+    gap_txt = f"距离上一轮对话已隔了 {last_gap_hint}。" if last_gap_hint else ""
+    group_note = (
+        "群聊消息里会用 `[群友 昵称]: 内容` 标注发言人，你据此分辨是谁在说话即可，回复正文不要带任何 `[群友 ...]:` 前缀。"
+        if is_group
+        else ""
+    )
+    sections.append(
+        f"## 当前场景\n当前时间：{now_txt}。{gap_txt}你正在{scene}中回复消息{who}。{group_note}直接给出回复正文，不要解释你的思考过程。"
+    )
+    return "\n\n".join(s for s in sections if s)
+
+
+class BaseLLM(ABC):
+    """模型后端抽象基类。"""
+
+    provider_name: str = "base"
+
+    @abstractmethod
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        history: list[ChatMessage],
+        user_message: ChatMessage,
+    ) -> LLMResult:
+        """根据系统提示词、历史记录与当前消息生成回复。"""
+
+    async def close(self) -> None:
+        """可选释放底层连接资源。"""
+        return None

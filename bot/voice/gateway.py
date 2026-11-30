@@ -1,0 +1,375 @@
+"""宿主机跨网桥接网关（绑定 0.0.0.0:8142，供 VMware 虚拟机调用本机 agy 额度与 Breeze+RVC）。
+
+不修改 F:\\zuoc\\qq-bot 任何文件；仅限本机与私网/VMware 网段访问。
+接口：
+    GET  /health               -> 检查本机 agy CLI、Breeze(:8137) 与 RVC(:8141) 在线状态
+    POST /v1/chat/completions  -> OpenAI 兼容聊天桥接，转发到宿主机官方 agy CLI 多模型池
+    POST /synthesize           -> JSON {text, instruction, voice, rvc_enabled, rvc_pitch, convert_to_mp3}
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+BREEZE_URL = "http://127.0.0.1:8137/v1/audio/speech"
+RVC_URL = "http://127.0.0.1:8141/convert"
+RVC_HEALTH = "http://127.0.0.1:8141/health"
+
+_AGY_LOCK = threading.Lock()
+_AGY_LLM = None
+
+
+def _is_allowed_client(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        return False
+
+
+def _get_agy_llm():
+    global _AGY_LLM
+    with _AGY_LOCK:
+        if _AGY_LLM is None:
+            import atexit
+            from bot.config import load_config
+            from bot.llm.agy_cli import AgyCLILLM
+
+            _AGY_LLM = AgyCLILLM(load_config(ROOT_DIR))
+            atexit.register(_AGY_LLM.close_sync)
+        return _AGY_LLM
+
+
+_DATA_URL_RE = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
+
+
+def _save_data_url_image(url: str) -> Path | None:
+    m = _DATA_URL_RE.match((url or "").strip())
+    if not m:
+        return None
+    subtype = m.group(1).lower()
+    ext = {"jpeg": ".jpg", "jpg": ".jpg", "png": ".png", "gif": ".gif", "webp": ".webp"}.get(subtype, ".png")
+    try:
+        raw = base64.b64decode(m.group(2), validate=False)
+    except Exception:
+        return None
+    if not raw or len(raw) > 10 * 1024 * 1024:
+        return None
+    img_dir = ROOT_DIR / "data" / "agy_sandbox" / "incoming_images"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    out = img_dir / f"img_{uuid.uuid4().hex[:10]}{ext}"
+    out.write_bytes(raw)
+    files = sorted((p for p in img_dir.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in files[40:]:
+        old.unlink(missing_ok=True)
+    return out
+
+
+def _save_input_audio(aud_obj: dict) -> Path | None:
+    if not isinstance(aud_obj, dict):
+        return None
+    b64 = str(aud_obj.get("data") or "").strip()
+    fmt = str(aud_obj.get("format") or "wav").strip().lower()
+    ext = {"wav": ".wav", "mp3": ".mp3", "ogg": ".ogg", "m4a": ".m4a", "flac": ".flac"}.get(fmt, ".wav")
+    if not b64:
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=False)
+    except Exception:
+        return None
+    if not raw or len(raw) > 12 * 1024 * 1024:
+        return None
+    media_dir = ROOT_DIR / "data" / "agy_sandbox" / "incoming_images"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    out = media_dir / f"aud_{uuid.uuid4().hex[:10]}{ext}"
+    out.write_bytes(raw)
+    files = sorted((p for p in media_dir.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in files[40:]:
+        old.unlink(missing_ok=True)
+    return out
+
+
+def chat_via_agy(req_obj: dict, llm=None) -> dict:
+    from bot.models import ChatMessage
+
+    messages = req_obj.get("messages") or []
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages must be a non-empty list")
+
+    sys_parts: list[str] = []
+    conv: list[ChatMessage] = []
+    for item in messages:
+        role = str(item.get("role") or "user").strip().lower()
+        raw_c = item.get("content")
+        img_paths: list[Path] = []
+        aud_paths: list[Path] = []
+        if isinstance(raw_c, list):
+            txt_parts: list[str] = []
+            for p in raw_c:
+                if not isinstance(p, dict):
+                    continue
+                ptype = str(p.get("type") or "").lower()
+                if ptype == "image_url":
+                    u = p.get("image_url")
+                    url_str = u.get("url", "") if isinstance(u, dict) else str(u or "")
+                    saved = _save_data_url_image(url_str)
+                    if saved is not None:
+                        img_paths.append(saved)
+                elif ptype == "input_audio":
+                    saved = _save_input_audio(p.get("input_audio") or {})
+                    if saved is not None:
+                        aud_paths.append(saved)
+                else:
+                    t = str(p.get("text") or "").strip()
+                    if t:
+                        txt_parts.append(t)
+            content = "\n".join(txt_parts).strip()
+        else:
+            content = str(raw_c or "").strip()
+        if not content and not img_paths and not aud_paths:
+            continue
+        if role == "system":
+            if content:
+                sys_parts.append(content)
+        else:
+            fallback = "[发送了一条语音消息]" if aud_paths and not img_paths else "[发送了一张图片]"
+            conv.append(
+                ChatMessage(
+                    role="assistant" if role == "assistant" else "user",
+                    content=content or fallback,
+                    image_paths=img_paths,
+                    audio_paths=aud_paths,
+                )
+            )
+
+    if not conv:
+        raise ValueError("no user/assistant messages provided")
+    user_msg = conv[-1]
+    req_session = str(req_obj.get("user") or "").strip()
+    if req_session:
+        user_msg.session_id = req_session
+    history = conv[:-1]
+
+    engine = llm or _get_agy_llm()
+    req_model = str(req_obj.get("model") or "").strip()
+    if req_model and req_model.lower() not in {"agy", "auto", "default"} and hasattr(engine, "set_primary_model"):
+        engine.set_primary_model(req_model)
+
+    res = asyncio.run(
+        engine.generate(
+            system_prompt="\n\n".join(sys_parts),
+            history=history,
+            user_message=user_msg,
+        )
+    )
+    return {
+        "id": f"chatcmpl-agy-{uuid.uuid4().hex[:10]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": res.model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": res.text},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+
+
+def _find_ffmpeg() -> str:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    cand = Path(r"C:\Users\74005\ffmpeg\bin\ffmpeg.exe")
+    return str(cand) if cand.exists() else ""
+
+
+def _http_post(url: str, data: bytes, content_type: str, timeout: int = 120) -> bytes:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": content_type}, method="POST"
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _probe_port(port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def synthesize_audio(req_obj: dict) -> tuple[bytes, str]:
+    text = str(req_obj.get("text") or "").strip()
+    if not text:
+        raise ValueError("empty text")
+    breeze_body = json.dumps(
+        {
+            "model": str(req_obj.get("tts_model") or "tts-1"),
+            "input": text,
+            "voice": str(req_obj.get("voice") or "dafeiyu"),
+            "response_format": "wav",
+            "instructions": str(req_obj.get("instruction") or ""),
+        }
+    ).encode("utf-8")
+
+    wav = b""
+    for attempt in range(4):
+        try:
+            wav = _http_post(BREEZE_URL, breeze_body, "application/json")
+            break
+        except Exception as exc:
+            if "409" in str(exc) and attempt < 3:
+                time.sleep(2.0)
+                continue
+            raise
+
+    if req_obj.get("rvc_enabled", True) and _probe_port(8141):
+        pitch = int(req_obj.get("rvc_pitch") or 0)
+        rvc_model = str(req_obj.get("rvc_model") or "").strip()
+        rvc_url = f"{RVC_URL}?pitch={pitch}"
+        if rvc_model:
+            from urllib.parse import quote
+
+            rvc_url += f"&model={quote(rvc_model)}"
+        try:
+            wav = _http_post(rvc_url, wav, "application/octet-stream")
+        except Exception:
+            pass
+
+    if req_obj.get("convert_to_mp3", True):
+        ffmpeg = _find_ffmpeg()
+        if ffmpeg:
+            with tempfile.TemporaryDirectory() as td:
+                w_in = Path(td) / "in.wav"
+                m_out = Path(td) / "out.mp3"
+                w_in.write_bytes(wav)
+                proc = subprocess.run(
+                    [ffmpeg, "-y", "-i", str(w_in), "-b:a", "96k", str(m_out)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if proc.returncode == 0 and m_out.exists():
+                    return m_out.read_bytes(), "audio/mpeg"
+    return wav, "audio/wav"
+
+
+class GatewayHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        return None
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not _is_allowed_client(self.client_address[0]):
+            self.send_error(403)
+            return
+        if self.path.startswith("/health"):
+            agy_ok = False
+            agy_models: list[str] = []
+            try:
+                llm = _get_agy_llm()
+                agy_ok = Path(llm.agy_bin).exists() or bool(shutil.which(llm.agy_bin))
+                agy_models = list(llm.models)
+            except Exception:
+                pass
+            payload = {
+                "ok": agy_ok or _probe_port(8137),
+                "agy_ready": agy_ok,
+                "agy_models": agy_models,
+                "breeze_8137": _probe_port(8137),
+                "rvc_8141": _probe_port(8141),
+            }
+            self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
+        self.send_error(404)
+
+    def do_POST(self):
+        if not _is_allowed_client(self.client_address[0]):
+            self.send_error(403)
+            return
+        if self.path.startswith("/v1/chat/completions") or self.path.startswith("/chat/completions"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8"))
+                t0 = time.time()
+                result = chat_via_agy(req_obj)
+                print(
+                    f"[host-gateway] /chat OK model={result.get('model')} ({time.time()-t0:.1f}s)",
+                    flush=True,
+                )
+                self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"), "application/json")
+            except Exception as exc:
+                print(f"[host-gateway] /chat ERR: {exc}", flush=True)
+                err_body = json.dumps({"error": {"message": str(exc)}}, ensure_ascii=False).encode("utf-8")
+                self._send(500, err_body, "application/json")
+            return
+        if not self.path.startswith("/synthesize"):
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            req_obj = json.loads(self.rfile.read(length).decode("utf-8"))
+            t0 = time.time()
+            audio, ctype = synthesize_audio(req_obj)
+            print(f"[host-gateway] /synthesize OK {ctype} {len(audio)}B ({time.time()-t0:.1f}s)", flush=True)
+            self._send(200, audio, ctype)
+        except Exception as exc:
+            print(f"[host-gateway] /synthesize ERR: {exc}", flush=True)
+            self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+
+
+def _bg_warmup() -> None:
+    try:
+        llm = _get_agy_llm()
+        ok, info, cost = llm.warmup()
+        if ok:
+            print(f"[host-gateway] agy 预热完成 model={info} ({cost:.1f}s)，首条消息免冷启动", flush=True)
+        else:
+            print(f"[host-gateway] agy 预热未完成: {info} ({cost:.1f}s)", flush=True)
+    except Exception as exc:
+        print(f"[host-gateway] agy 预热跳过: {exc}", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Host Unified Gateway (agy CLI + Breeze/RVC)")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8142)
+    args = parser.parse_args()
+    os.environ.setdefault("PYTHONUTF8", "1")
+    print(f"[host-gateway] 监听 {args.host}:{args.port} -> agy CLI + Breeze(:8137) + RVC(:8141)", flush=True)
+    threading.Thread(target=_bg_warmup, daemon=True).start()
+    ThreadingHTTPServer((args.host, args.port), GatewayHandler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

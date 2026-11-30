@@ -1,0 +1,18 @@
+{
+  "enabled": true,
+  "check_interval_sec": 300,
+  "idle_min_minutes": 90,
+  "idle_max_minutes": 210,
+  "max_consecutive_unreplied": 1,
+  "max_daily_per_session": 3,
+  "quiet_hours": [23, 8],
+  "allow_groups": false,
+  "target_sessions": [],
+  "excuses": [
+    "刚好刷手机不小心点错对话框，顺便看看你有没有在偷懒",
+    "今天网太卡打不了排位，本小姐顺手来视察一下你吃饭了没",
+    "刚才差点把一条吐槽发错人，绝对不是特意来找你聊天的",
+    "半天没动静，本小姐只是怕你笨到忙晕过去了顺嘴问一句",
+    "在电竞椅上躺太久无聊了，勉为其难赏脸听你汇报一下近况"
+  ]
+}

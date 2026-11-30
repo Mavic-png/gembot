@@ -1,0 +1,376 @@
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+import hashlib
+import json
+import logging
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from ..config import BotConfig
+from ..models import ChatMessage, LLMResult
+from .agy_stream import AgyStreamWorker
+from .base import BaseLLM
+
+logger = logging.getLogger(__name__)
+
+
+def _split_persona_and_dynamic(system_prompt: str) -> tuple[str, str]:
+    idx = (system_prompt or "").find("\n## ")
+    if idx < 0:
+        return (system_prompt or "").strip(), ""
+    return system_prompt[:idx].strip(), system_prompt[idx:].strip()
+
+
+class AgyCLILLM(BaseLLM):
+    """通过官方 Antigravity CLI (`agy`) 常驻 stream-json 守护进程调用反重力 Ultra 额度。"""
+
+    provider_name = "agy_cli"
+
+    def __init__(self, config: BotConfig) -> None:
+        self.config = config
+        self.models = list(config.agy_models)
+        self.timeout_sec = config.agy_timeout_sec
+        self.cooldown_sec = config.agy_cooldown_sec
+        self._cooldown_until: dict[str, float] = {}
+        self.last_used_model: str = self.models[0] if self.models else ""
+        self.sandbox_dir = config.resolve_path("data/agy_sandbox")
+        self.sandbox_dir.mkdir(parents=True, exist_ok=True)
+        self.settings_file = self.sandbox_dir / "agy_settings.json"
+        if not self.settings_file.exists():
+            self.settings_file.write_text('{"modelProvider": ""}\n', encoding="utf-8")
+        self.agy_bin = self._resolve_bin(config.agy_bin)
+        self._pool_lock = threading.Lock()
+        self._session_locks: dict[str, threading.Lock] = {}
+        self._workers: OrderedDict[str, AgyStreamWorker] = OrderedDict()
+        self.max_workers = 3
+
+    def _lock_for_session(self, session_key: str) -> threading.Lock:
+        with self._pool_lock:
+            lock = self._session_locks.get(session_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_key] = lock
+            return lock
+
+    @staticmethod
+    def _resolve_bin(configured: str) -> str:
+        if configured and Path(configured).exists():
+            return configured
+        found = shutil.which("agy") or shutil.which("agy.exe")
+        if found:
+            return found
+        fallback = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+        if fallback.exists():
+            return str(fallback)
+        return configured or "agy"
+
+    def _stage_images(self, image_paths: list[Path]) -> list[str]:
+        """将待识别图片归集到 sandbox 目录内，返回相对路径供 agy 无弹窗调用 view_file 查看。"""
+        staged: list[str] = []
+        img_dir = self.sandbox_dir / "incoming_images"
+        img_dir.mkdir(parents=True, exist_ok=True)
+        sandbox_resolved = self.sandbox_dir.resolve()
+        for idx, raw_p in enumerate((image_paths or [])[:3]):
+            p = Path(raw_p)
+            if not p.exists() or not p.is_file():
+                continue
+            try:
+                rel = p.resolve().relative_to(sandbox_resolved)
+                staged.append(rel.as_posix())
+                continue
+            except ValueError:
+                pass
+            ext = p.suffix.lower() if p.suffix else ".png"
+            dst = img_dir / f"stage_{int(time.time() * 1000)}_{idx}{ext}"
+            shutil.copy2(p, dst)
+            staged.append(dst.relative_to(self.sandbox_dir).as_posix())
+        return staged
+
+    def _build_prompt(
+        self,
+        system_prompt: str,
+        history: list[ChatMessage],
+        user_message: ChatMessage,
+    ) -> str:
+        staged_imgs = self._stage_images(user_message.image_paths)
+        staged_auds = self._stage_images(user_message.audio_paths)
+        has_media = bool(staged_imgs or staged_auds)
+        tool_rule = (
+            "除调用 view_file 查看/收听下方指定的本地图片或音频文件外，不要调用任何其他工具"
+            if has_media
+            else "不要调用任何文件、终端或浏览器工具"
+        )
+        lines = [
+            f"请严格按照以下角色设定进行纯聊天回复。{tool_rule}，只输出要发给对方的自然对话正文。",
+            "",
+            "【角色与背景】",
+            system_prompt,
+        ]
+        if history:
+            lines.append("")
+            lines.append("【历史背景（仅供参考，均已处理完毕，严禁回头重复回复里面的旧问题）】")
+            for msg in history[-6:]:
+                label = "用户" if msg.role == "user" else "你"
+                lines.append(f"{label}：{msg.content}")
+        lines.append("")
+        lines.append("【用户最新消息（只回复这一条，绝不要回头回复历史里别人之前问过的旧消息）】")
+        lines.append(user_message.content)
+        if staged_imgs:
+            lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
+            for rel in staged_imgs:
+                lines.append(f"- {rel}")
+        elif "[发送了一张图片]" in user_message.content or "[发送了一个表情包]" in user_message.content:
+            lines.append("（注意：对方刚发的新图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来，绝不要拿之前聊过的旧图片来充数！）")
+        if staged_auds:
+            lines.append("【用户刚刚发了新语音】务必调用 view_file 收听下方最新语音文件，听清内容和语气后再按人设自然回复（严禁提及工具名或路径）：")
+            for rel in staged_auds:
+                lines.append(f"- {rel}")
+        lines.append("")
+        lines.append("请用 1~2 句简短微信口语（总字数尽量 12~35 字，最多 2 行）直接回复正文：")
+        return "\n".join(lines)
+
+    def _ordered_candidates(self) -> list[str]:
+        now = time.time()
+        ready = [m for m in self.models if self._cooldown_until.get(m, 0) <= now]
+        cooling = [m for m in self.models if self._cooldown_until.get(m, 0) > now]
+        return ready + cooling
+
+    def set_primary_model(self, model_name: str) -> str:
+        name = model_name.strip()
+        if name in {"low", "medium", "high", "xhigh"} and self.models:
+            base = self.models[0].rsplit("-", 1)[0]
+            name = f"{base}-{name}"
+        self.models = [name] + [m for m in self.models if m != name]
+        self._cooldown_until.pop(name, None)
+        return name
+
+    def _build_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        # 避免继承宿主嵌套会话变量与外部 GEMINI_API_KEY，确保走官方 Antigravity 账号额度
+        for key in list(env):
+            if key.startswith("ANTIGRAVITY_") or key in {"GEMINI_API_KEY", "GOOGLE_API_KEY"}:
+                env.pop(key, None)
+        if self.config.http_proxy:
+            env["HTTP_PROXY"] = self.config.http_proxy
+        if self.config.https_proxy:
+            env["HTTPS_PROXY"] = self.config.https_proxy
+        return env
+
+    @staticmethod
+    def _parse_json_output(raw: str) -> dict:
+        for line in reversed((raw or "").splitlines()):
+            text = line.strip()
+            if not text.startswith("{"):
+                continue
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and ("response" in data or "status" in data):
+                return data
+        return {}
+
+    async def _run_once(self, model: str, prompt: str) -> tuple[bool, str, str]:
+        args = [
+            self.agy_bin,
+            "-p",
+            prompt,
+            "--model",
+            model,
+            "--settings",
+            str(self.settings_file),
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{self.timeout_sec}s",
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=str(self.sandbox_dir),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=self._build_env(),
+        )
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=self.timeout_sec + 15,
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return False, "", f"timeout({self.timeout_sec}s)"
+
+        stdout = stdout_b.decode("utf-8", errors="replace")
+        stderr = stderr_b.decode("utf-8", errors="replace")
+        payload = self._parse_json_output(stdout)
+        reply = str(payload.get("response", "") or "").strip()
+        status = str(payload.get("status", "") or "").upper()
+        err = str(payload.get("error", "") or stderr.strip())
+        if proc.returncode == 0 and reply and status != "ERROR":
+            return True, reply, ""
+        return False, reply, err[:300]
+
+    def _build_followup_prompt(
+        self,
+        dynamic_ctx: str,
+        history: list[ChatMessage],
+        user_message: ChatMessage,
+    ) -> str:
+        staged_imgs = self._stage_images(user_message.image_paths)
+        staged_auds = self._stage_images(user_message.audio_paths)
+        has_media = bool(staged_imgs or staged_auds)
+        tool_rule = (
+            "除调用 view_file 查看/收听下方指定的本地图片或音频文件外，不要调用任何其他工具"
+            if has_media
+            else "不要调用任何工具"
+        )
+        lines = [
+            f"（继续严格按已加载的角色人设与微信短句规范回复，{tool_rule}，仅针对下方本次对话上下文与最新消息输出自然回复正文。）",
+        ]
+        if dynamic_ctx:
+            lines.extend(["", dynamic_ctx])
+        if history:
+            lines.extend(["", "【历史背景（仅供参考，均已处理完毕，严禁回头重复回复里面的旧问题）】"])
+            for msg in history[-4:]:
+                label = "用户" if msg.role == "user" else "你"
+                lines.append(f"{label}：{msg.content}")
+        lines.extend(["", "【用户最新消息（只针对这一条回复，绝不回头搭理历史里别人之前的旧话）】", user_message.content])
+        if staged_imgs:
+            lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
+            for rel in staged_imgs:
+                lines.append(f"- {rel}")
+        elif "[发送了一张图片]" in user_message.content or "[发送了一个表情包]" in user_message.content:
+            lines.append("（注意：对方刚发的新图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来，绝不要拿之前聊过的旧图片来充数！）")
+        if staged_auds:
+            lines.append("【用户刚刚发了新语音】务必调用 view_file 收听下方最新语音文件，听清内容和语气后再按人设自然回复（严禁提及工具名或路径）：")
+            for rel in staged_auds:
+                lines.append(f"- {rel}")
+        lines.extend(["", "请用 1~2 句简短微信口语（总字数 12~35 字，最多 2 行）直接回复正文："])
+        return "\n".join(lines)
+
+    def _ask_stream_sync(
+        self,
+        model: str,
+        system_prompt: str,
+        history: list[ChatMessage],
+        user_message: ChatMessage,
+    ) -> tuple[bool, str, str]:
+        base_persona, dynamic_ctx = _split_persona_and_dynamic(system_prompt)
+        sig = hashlib.sha1(base_persona.encode("utf-8")).hexdigest()[:12]
+        skey = (user_message.session_id or "default").strip() or "default"
+
+        with self._lock_for_session(skey):
+            with self._pool_lock:
+                worker = self._workers.get(skey)
+                if worker is None and skey != "__warmup__" and "__warmup__" in self._workers:
+                    cand = self._workers["__warmup__"]
+                    if cand.alive and cand.model == model and cand.persona_sig == sig:
+                        worker = self._workers.pop("__warmup__")
+                        self._workers[skey] = worker
+                warm = (
+                    worker is not None
+                    and worker.alive
+                    and worker.model == model
+                    and worker.persona_sig == sig
+                )
+                if warm:
+                    self._workers.move_to_end(skey)
+                else:
+                    if worker is not None:
+                        worker.close()
+                        self._workers.pop(skey, None)
+                    while len(self._workers) >= self.max_workers:
+                        evict_k = next(
+                            (k for k in self._workers if k != skey and not (self._session_locks.get(k) and self._session_locks[k].locked())),
+                            None,
+                        )
+                        if evict_k is None:
+                            break
+                        self._workers.pop(evict_k).close()
+                    worker = AgyStreamWorker(
+                        agy_bin=self.agy_bin,
+                        model=model,
+                        settings_file=self.settings_file,
+                        cwd=self.sandbox_dir,
+                        env=self._build_env(),
+                        persona_sig=sig,
+                    )
+                    self._workers[skey] = worker
+
+            prompt = (
+                self._build_followup_prompt(dynamic_ctx, history, user_message)
+                if warm
+                else self._build_prompt(system_prompt, history, user_message)
+            )
+            ok, reply, err = worker.ask(prompt, timeout=float(self.timeout_sec))
+            if not ok:
+                with self._pool_lock:
+                    if self._workers.get(skey) is worker:
+                        self._workers.pop(skey, None)
+                worker.close()
+            return ok, reply, err
+
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        history: list[ChatMessage],
+        user_message: ChatMessage,
+    ) -> LLMResult:
+        is_utility = (system_prompt or "").lstrip().startswith("[UTILITY_TASK]")
+        errors: list[str] = []
+        for model in self._ordered_candidates():
+            if is_utility:
+                prompt = f"{system_prompt}\n\n{user_message.content}"
+                ok, reply, err = await self._run_once(model, prompt)
+            else:
+                ok, reply, err = await asyncio.to_thread(
+                    self._ask_stream_sync, model, system_prompt, history, user_message
+                )
+            if ok:
+                if not is_utility:
+                    self.last_used_model = model
+                return LLMResult(text=reply, provider=self.provider_name, model=model)
+            errors.append(f"{model}: {err}")
+            lower = err.lower()
+            if any(k in lower for k in ("429", "quota", "resource_exhausted", "503", "unavailable")):
+                self._cooldown_until[model] = time.time() + self.cooldown_sec
+            logger.warning("[agy_cli] 模型 %s 调用失败，尝试回退下一个: %s", model, err)
+        raise RuntimeError("反重力 agy CLI 所有候选模型均失败: " + " | ".join(errors[:3]))
+
+    def warmup(self, persona_text: str | None = None) -> tuple[bool, str, float]:
+        """后台预热常驻 agy 进程并缓存基础人设，消除重启后首条消息 14s 冷启动。"""
+        if not self.models:
+            return False, "no_models", 0.0
+        base = (persona_text if persona_text is not None else self.config.load_persona()).strip()
+        model = self._ordered_candidates()[0]
+        t0 = time.time()
+        ok, _reply, err = self._ask_stream_sync(
+            model,
+            base,
+            [],
+            ChatMessage(
+                role="user",
+                content="（系统启动预热：请记住以上角色设定，不要调用任何工具，仅回复 OK 二字即可。）",
+                session_id="__warmup__",
+            ),
+        )
+        return ok, (model if ok else err), time.time() - t0
+
+    def close_sync(self) -> None:
+        with self._pool_lock:
+            workers = list(self._workers.values())
+            self._workers.clear()
+        for w in workers:
+            w.close()
+
+    async def close(self) -> None:
+        self.close_sync()

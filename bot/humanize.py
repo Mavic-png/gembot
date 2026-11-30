@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import asyncio
+import random
+import re
+from collections.abc import Awaitable, Callable
+
+from .models import IncomingMessage
+
+# 借鉴「大肥鱼」输出清洗：去掉偶发漏出的内部标签/工具标记/情绪标签
+_INTERNAL_TAG_RE = re.compile(
+    r"<(?:system_reminder|thought|thinking|analysis)[^>]*>.*?</(?:system_reminder|thought|thinking|analysis)>",
+    re.DOTALL | re.IGNORECASE,
+)
+_DSML_RE = re.compile(r"</?[|｜]DSML[|｜][^>]*>", re.IGNORECASE)
+_MOOD_TAG_RE = re.compile(r"&&\s*([A-Za-z\u4e00-\u9fa5]+)\s*&&")
+_MEME_TAG_RE = re.compile(r"\[\s*meme\s*:\s*([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*\]", re.IGNORECASE)
+_SPLIT_PAT = re.compile(r"(?:(?<=[。！？!?~～\n])|(?<=……)|(?<=\.\.\.))\s*")
+_CLAUSE_PAT = re.compile(r"(?<=[，；：,;])\s*")
+
+
+def extract_mood_tag(text: str) -> str | None:
+    """提取模型回复中的隐藏情绪标签（如 &&happy&&），用于驱动语音语气与表情包。"""
+    match = _MOOD_TAG_RE.search(text or "")
+    return match.group(1).strip().lower() if match else None
+
+
+def clean_reply_text(text: str) -> str:
+    """清洗模型回复：剥离内部思考标签、情绪标签与 [meme:xxx] 标记。"""
+    cleaned = _INTERNAL_TAG_RE.sub("", text or "")
+    cleaned = _DSML_RE.sub("", cleaned)
+    cleaned = _MOOD_TAG_RE.sub("", cleaned)
+    cleaned = _MEME_TAG_RE.sub("", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _split_long_clause(seg: str, target_len: int = 38) -> list[str]:
+    """仅当单句确实很长(>38字)时按逗号/冒号拆成 2 段，避免把短回复切得太碎刷屏。"""
+    if len(seg) <= target_len or "http://" in seg or "https://" in seg:
+        return [seg]
+    clauses = [c.strip() for c in _CLAUSE_PAT.split(seg) if c.strip()]
+    if len(clauses) <= 1:
+        return [seg]
+    out: list[str] = []
+    cur = ""
+    for c in clauses:
+        if cur and len(cur) + len(c) > target_len and len(cur) >= 12:
+            out.append(cur.rstrip("，,;；"))
+            cur = c
+        else:
+            cur = f"{cur}{c}"
+    if cur:
+        out.append(cur)
+    return [x for x in out if x]
+
+
+def split_reply_segments(text: str, max_segments: int = 3) -> list[str]:
+    """像真人微信打字一样自然拆成 1~3 条短气泡，不把短词拆成刷屏碎片。"""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return []
+    cap = min(max(1, max_segments), 3)
+    if "```" in cleaned or len(cleaned) <= 16 or cap <= 1:
+        return [cleaned]
+
+    strong_parts = [p.strip() for p in _SPLIT_PAT.split(cleaned) if p.strip()]
+    expanded: list[str] = []
+    for part in strong_parts:
+        expanded.extend(_split_long_clause(part, target_len=38))
+
+    if len(expanded) <= 1:
+        return [cleaned]
+
+    merged: list[str] = []
+    for part in expanded:
+        if merged and (len(merged[-1]) < 8 or len(part) < 6) and len(merged[-1]) + len(part) <= 28:
+            joiner = " " if (merged[-1][-1].isascii() and merged[-1][-1].isalnum() and part[0].isascii() and part[0].isalnum()) else ""
+            merged[-1] = f"{merged[-1]}{joiner}{part}"
+        else:
+            merged.append(part)
+
+    if len(merged) <= cap:
+        return merged
+
+    head = merged[: cap - 1]
+    tail = "".join(merged[cap - 1 :])
+    return [*head, tail]
+
+
+def calc_typing_delay(text: str, min_delay: float, max_delay: float) -> float:
+    """按字数估算真人打字停顿间隔。"""
+    if max_delay <= 0:
+        return 0.0
+    base = min(max_delay, min_delay + len(text) * 0.085)
+    return max(min_delay, base) * random.uniform(0.85, 1.2)
+
+
+class MessageDebouncer:
+    """借鉴大肥鱼 merge_debounce：短时间内连发多条微信消息合并成一条再请求模型。"""
+
+    def __init__(
+        self,
+        window_seconds: float,
+        handler: Callable[[IncomingMessage], Awaitable[None]],
+        max_merged_chars: int = 1200,
+    ) -> None:
+        self.window = max(0.0, window_seconds)
+        self.handler = handler
+        self.max_merged_chars = max_merged_chars
+        self._buffers: dict[str, list[IncomingMessage]] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    async def submit(self, msg: IncomingMessage) -> None:
+        text = (msg.text or "").strip()
+        # 斜杠指令或关闭防抖时立即处理
+        if self.window <= 0 or text.startswith("/"):
+            await self.handler(msg)
+            return
+
+        sid = msg.session_id
+        self._buffers.setdefault(sid, []).append(msg)
+        old = self._tasks.get(sid)
+        if old and not old.done():
+            old.cancel()
+        self._tasks[sid] = asyncio.create_task(self._flush_later(sid))
+
+    async def _flush_later(self, sid: str) -> None:
+        try:
+            await asyncio.sleep(self.window)
+        except asyncio.CancelledError:
+            return
+        batch = self._buffers.pop(sid, [])
+        self._tasks.pop(sid, None)
+        if not batch:
+            return
+        merged = self._merge_batch(batch)
+        await self.handler(merged)
+
+    def _merge_batch(self, batch: list[IncomingMessage]) -> IncomingMessage:
+        if len(batch) == 1:
+            return batch[0]
+        last = batch[-1]
+        multi_sender = last.is_group and len({m.sender_name for m in batch if m.sender_name}) > 1
+        texts = [
+            f"[{m.sender_name}]: {m.text.strip()}" if multi_sender and m.sender_name else m.text.strip()
+            for m in batch
+            if (m.text or "").strip()
+        ]
+        merged_text = "\n".join(texts)[-self.max_merged_chars :]
+        images = [p for m in batch for p in m.image_paths]
+        audios = [p for m in batch for p in m.audio_paths]
+        files = [p for m in batch for p in m.file_paths]
+        quotes = [m.quoted_text for m in batch if m.quoted_text]
+        ambient: list[str] = []
+        for m in batch:
+            for line in m.ambient_context:
+                if line not in ambient:
+                    ambient.append(line)
+        return IncomingMessage(
+            channel=last.channel,
+            session_id=last.session_id,
+            sender_id=last.sender_id,
+            sender_name=last.sender_name,
+            text=merged_text,
+            is_group=last.is_group,
+            message_id=last.message_id,
+            image_paths=images,
+            audio_paths=audios,
+            file_paths=files,
+            quoted_text=quotes[-1] if quotes else "",
+            ambient_context=ambient[-10:],
+            raw=last.raw,
+        )
+
+    async def cancel_all(self) -> None:
+        for task in list(self._tasks.values()):
+            task.cancel()
+        self._tasks.clear()
+        self._buffers.clear()

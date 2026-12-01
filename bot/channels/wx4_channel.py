@@ -24,7 +24,17 @@ _GROUP_COUNT_TAIL_RE = re.compile(r"\s*[(\（]\d+[)\）]$")
 _UIA_QUOTE_RE = re.compile(r"^(.*?)\s*\n引用\s+(.+?)\s+的消息\s*:\s*(.*)$", re.DOTALL)
 _RECALL_ACTOR_RE = re.compile(r'^[“"「]?(.+?)[”"」]?\s*撤回了一条消息')
 _PAT_ACTOR_RE = re.compile(r'^[“"「]?(.+?)[”"」]?\s*拍了拍\s*[“"「]?(.+?)[”"」]?(?:的.*)?$')
-_MEDIA_REF_HINTS = ("图", "截", "照片", "看", "评", "评价", "上面", "刚发", "这个", "这啥", "语音", "听", "声音", "说的啥")
+_MEDIA_REF_HINTS = (
+    "图", "截", "照片", "看", "评", "评价", "上面", "刚发", "这个", "这啥",
+    "语音", "听", "声音", "说的啥", "排轴", "配队", "阵容", "面板", "含金量",
+)
+_FOLLOWUP_MEDIA_TYPES = frozenset({"image", "emotion", "voice"})
+_FOLLOWUP_MEDIA_WINDOW_SEC = 20.0
+_FOLLOWUP_DEBOUNCE_GRACE_SEC = 4.9
+_FOLLOWUP_PLACEHOLDERS = frozenset({
+    "（在群里@了你一下）", "（引用回复了你）",
+    "[发送了一张图片]", "[发送了一个表情包]", "[发送了一条语音消息]", "[发送了一段视频]",
+})
 _CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康", "zmjjkk", "cxy", "基米", "氢基米", "克娘", "deepseek", "十连跪", "排位连跪")
 
 
@@ -197,6 +207,7 @@ class WX4DesktopChannel(BaseChannel):
         # 群聊旁听上下文缓冲（不回复不刷屏，被 @ 时提供前因后果）与近期媒体/引用媒体索引
         self._group_ambient: dict[str, deque[tuple[float, str, str]]] = {}
         self._group_recent_media: dict[str, deque[tuple[float, str, str, Any, Any]]] = {}
+        self._recent_at_speakers: dict[tuple[str, str], tuple[float, str]] = {}
         self._chat_media_index: dict[str, deque[tuple[float, str, str, str, Any, Any]]] = {}
         self._chat_recent_msgs: dict[str, deque[tuple[float, str, str, str]]] = {}
         self._recall_mode: str = config.recall_catch_mode
@@ -633,6 +644,58 @@ class WX4DesktopChannel(BaseChannel):
         mbuf.clear()
         return mt, m, c
 
+    def _record_active_speaker(
+        self, chat_name: str, sender: str, text: str, *, now_ts: float | None = None
+    ) -> None:
+        """记录群里刚刚主动 @/引用 机器人的发言者，20s 内补发图片/语音/卡片可免 @ 自动放行。"""
+        if not chat_name or not sender:
+            return
+        txt = (text or "").strip()
+        if txt.startswith("/"):
+            return
+        now = now_ts if now_ts is not None else time.time()
+        key = (chat_name, sender)
+        if txt in _FOLLOWUP_PLACEHOLDERS:
+            prev = self._recent_at_speakers.get(key)
+            prev_txt = prev[1] if (prev and now - prev[0] <= _FOLLOWUP_MEDIA_WINDOW_SEC) else ""
+            self._recent_at_speakers[key] = (now, prev_txt)
+        else:
+            self._recent_at_speakers[key] = (now, txt[:120])
+        if len(self._recent_at_speakers) > 64:
+            cutoff = now - max(60.0, _FOLLOWUP_MEDIA_WINDOW_SEC * 3)
+            self._recent_at_speakers = {
+                k: v for k, v in self._recent_at_speakers.items() if v[0] >= cutoff
+            }
+
+    def _match_followup_media(
+        self,
+        chat_name: str,
+        sender: str,
+        mtype: str,
+        content: str,
+        *,
+        now_ts: float | None = None,
+    ) -> tuple[bool, str, float]:
+        """检查群友是否在刚 @ 机器人后的 20s 内补发了图片/表情/语音/分享卡片。"""
+        if not chat_name or not sender:
+            return False, "", 0.0
+        body = (content or "").strip()
+        is_media = (
+            mtype in _FOLLOWUP_MEDIA_TYPES
+            or body.startswith(("[分享卡片:", "[微信视频号"))
+        )
+        if not is_media:
+            return False, "", 0.0
+        rec = self._recent_at_speakers.get((chat_name, sender))
+        if rec is None:
+            return False, "", 0.0
+        now = now_ts if now_ts is not None else time.time()
+        prev_ts, prev_text = rec
+        age = now - prev_ts
+        if 0.0 <= age <= _FOLLOWUP_MEDIA_WINDOW_SEC:
+            return True, prev_text, age
+        return False, "", age
+
     def _record_chat_media(
         self, chat_name: str, sender: str, mtype: str, msg: Any, chat: Any
     ) -> None:
@@ -832,9 +895,25 @@ class WX4DesktopChannel(BaseChannel):
                 except Exception:
                     pass
         chime_triggered = False
+        if ok and final_group:
+            self._record_active_speaker(chat_name, sender, cleaned)
         if not ok:
             if final_group and (not self.listen_chats or chat_name in self.listen_chats):
-                if mtype == "text" and self._should_group_chime_in(chat_name, cleaned):
+                matched_fu, prev_text, fu_age = self._match_followup_media(
+                    chat_name, sender, mtype, cleaned
+                )
+                if matched_fu:
+                    ok = True
+                    if prev_text and fu_age >= _FOLLOWUP_DEBOUNCE_GRACE_SEC:
+                        cleaned = f"（接刚才说的「{prev_text[:60]}」，补发了）{cleaned}"
+                    logger.info(
+                        "[wx4] 检测到 %s 在 %.1fs 内补发 %s，自动免@放行 (%s)",
+                        sender,
+                        fu_age,
+                        mtype,
+                        chat_name,
+                    )
+                elif mtype == "text" and self._should_group_chime_in(chat_name, cleaned):
                     ok = True
                     chime_triggered = True
                     logger.info("[wx4] 群聊窥屏命中感兴趣话题，触发低概率自然插嘴 (%s): %s", chat_name, cleaned[:40])

@@ -23,6 +23,11 @@ _MEME_TAG_RE = re.compile(r"\[\s*meme\s*:\s*([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*\]"
 _SPLIT_PAT = re.compile(r"(?:(?<=[。！？!?~～\n])|(?<=……)|(?<=\.\.\.))\s*")
 _CLAUSE_PAT = re.compile(r"(?<=[，；：,;])\s*")
 _END_PUNCT = ("。", "！", "？", "!", "?", "……", "...")
+_EXPECTS_MEDIA_HINTS = (
+    "排轴", "配队", "阵容", "面板", "评价", "帮我看", "看看这", "帮我选",
+    "这张", "这个图", "看图", "截图", "哪个强", "哪个高", "含金量",
+    "怎么打", "选哪个", "对比一下", "配字", "这是什么", "这啥", "这是谁",
+)
 _COMMON_TYPOS: tuple[tuple[str, str], ...] = (
     ("知道", "纸道"), ("什么", "神马"), ("本来", "本赖"), ("无语", "五语"),
     ("睡觉", "水觉"), ("刚才", "刚彩"), ("厉害", "力害"), ("怎么", "怎莫"),
@@ -59,12 +64,14 @@ def maybe_inject_typo(
 
 
 def calc_dynamic_debounce(msg: IncomingMessage, base_window: float, buffered_count: int = 1) -> float:
-    """动态防抖：短碎句没标点多等 2.5~3.5 秒攒齐连发；完整长句/媒体快速响应。"""
+    """动态防抖：疑似紧跟截图的文本多等 ~4.5s；短碎句多等 2.5~3.5s；媒体到达后快速响应。"""
     if base_window <= 0 or base_window < 0.2:
         return max(0.0, base_window)
     text = (msg.text or "").strip()
     if msg.image_paths or msg.audio_paths or msg.file_paths:
         return min(max(base_window, 0.7), 1.2)
+    if buffered_count < 3 and not msg.quoted_text and any(h in text for h in _EXPECTS_MEDIA_HINTS):
+        return min(4.8, max(base_window * 5.0, 4.5))
     if buffered_count >= 3:
         return min(max(base_window, 1.0), 1.4)
     has_end = text.endswith(_END_PUNCT)

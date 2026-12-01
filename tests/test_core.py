@@ -1343,6 +1343,80 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_followup_media_extended_debounce_and_game_guide_routing(self) -> None:
+        from bot.channels.wx4_channel import WX4DesktopChannel
+        from bot.humanize import calc_dynamic_debounce
+        from bot.llm.agy_cli import needs_detailed_reply, needs_web_search
+
+        root = Path(__file__).resolve().parent.parent
+        cfg = BotConfig(
+            root_dir=root,
+            wx4_listen_chats=["顶级被杀者"],
+            wx4_group_at_only=True,
+            wx4_self_name="hydrogen",
+        )
+        # 1. 疑似紧跟截图的文本自动延长防抖至 ~4.5s；带图到达后立即缩回 <= 1.2s；普通“看看电影”不误延长
+        m_ask = IncomingMessage("wx4", "顶级被杀者", "u1", "颜千穹", "我要伤害最大的轴，快给我排轴", is_group=True)
+        self.assertGreaterEqual(calc_dynamic_debounce(m_ask, 0.8), 4.5)
+        m_with_img = IncomingMessage(
+            "wx4", "顶级被杀者", "u1", "颜千穹", "[发送了一张图片]", is_group=True, image_paths=[Path("a.png")]
+        )
+        self.assertLessEqual(calc_dynamic_debounce(m_with_img, 0.8), 1.2)
+        m_normal = IncomingMessage("wx4", "顶级被杀者", "u1", "颜千穹", "晚上去看看电影吧，挺想去的。", is_group=True)
+        self.assertLessEqual(calc_dynamic_debounce(m_normal, 0.8), 1.5)
+
+        # 2. 群里刚 @ 后 20s 内补发截图/语音/分享卡片免 @ 自动放行；超时或换人不误放行
+        wx = WX4DesktopChannel(cfg)
+        wx._record_active_speaker("顶级被杀者", "颜千穹", "我要伤害最大的轴，快给我排轴", now_ts=1000.0)
+        ok_fast, prev_fast, age_fast = wx._match_followup_media(
+            "顶级被杀者", "颜千穹", "image", "[发送了一张图片]", now_ts=1003.0
+        )
+        self.assertTrue(ok_fast)
+        self.assertEqual(prev_fast, "我要伤害最大的轴，快给我排轴")
+        self.assertAlmostEqual(age_fast, 3.0)
+        ok_late, prev_late, age_late = wx._match_followup_media(
+            "顶级被杀者", "颜千穹", "image", "[发送了一张图片]", now_ts=1012.0
+        )
+        self.assertTrue(ok_late)
+        self.assertGreater(age_late, 4.9)
+        self.assertEqual(prev_late, "我要伤害最大的轴，快给我排轴")
+        self.assertFalse(wx._match_followup_media("顶级被杀者", "颜千穹", "image", "[发送了一张图片]", now_ts=1025.0)[0])
+        self.assertFalse(wx._match_followup_media("顶级被杀者", "别人", "image", "[发送了一张图片]", now_ts=1003.0)[0])
+        self.assertFalse(wx._match_followup_media("顶级被杀者", "颜千穹", "text", "普通闲聊", now_ts=1003.0)[0])
+        self.assertTrue(
+            wx._match_followup_media("顶级被杀者", "颜千穹", "text", "[分享卡片: 终末地排轴攻略]", now_ts=1004.0)[0]
+        )
+
+        # 3. 游戏攻略/排轴允许按需联网并解除 35 字上限，同时跳过随机语音（显式“发语音”仍尊重）
+        self.assertTrue(needs_web_search("我要伤害最大的轴，快给我排轴"))
+        self.assertTrue(needs_web_search("终末地这队怎么配"))
+        self.assertTrue(needs_detailed_reply("我要伤害最大的轴，快给我排轴"))
+        agy = AgyCLILLM(cfg)
+        guide_prompt = agy._build_followup_prompt(
+            "", [], ChatMessage(role="user", content="我要伤害最大的轴，快给我排轴")
+        )
+        self.assertIn("search_web", guide_prompt)
+        self.assertIn("80~240 字", guide_prompt)
+
+        vp = VoicePipeline(cfg)
+        vconf = {"enabled": True, "probability": 1.0, "max_chars": 120, "force_keywords": ["发语音"]}
+        self.assertFalse(
+            vp.should_synthesize(
+                session_id="顶级被杀者",
+                user_text="我要伤害最大的轴，快给我排轴",
+                reply_text="1. 艾维文娜战技起手 2. 佩丽卡挂电磁",
+                conf=vconf,
+            )
+        )
+        self.assertTrue(
+            vp.should_synthesize(
+                session_id="顶级被杀者",
+                user_text="帮我排轴 发语音",
+                reply_text="1. 艾维文娜战技起手 2. 佩丽卡挂电磁",
+                conf=vconf,
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

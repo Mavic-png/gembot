@@ -22,6 +22,12 @@ _WEB_SEARCH_HINTS = (
     "查一下", "搜一下", "帮我查", "多少钱", "股价", "汇率", "什么时候出",
     "几点开始", "大师赛", "冠军赛", "vct", "edg", "xlg", "zmjjkk", "康康",
     "转会", "官宣", "更新公告", "版本更新",
+    "排轴", "配队", "手法", "攻略", "词条", "圣遗物", "技能机制", "伤害最大",
+    "终末地", "鸣潮", "星铁", "原神",
+)
+_DETAILED_GUIDE_HINTS = (
+    "排轴", "配队", "手法", "攻略", "教程", "词条", "圣遗物", "技能机制",
+    "伤害最大", "怎么配", "代码", "报错",
 )
 
 
@@ -33,6 +39,11 @@ _IMAGE_GEN_HINTS = (
 def needs_web_search(text: str) -> bool:
     low = (text or "").lower()
     return "[allow_web_search]" in low or any(h in low for h in _WEB_SEARCH_HINTS)
+
+
+def needs_detailed_reply(text: str) -> bool:
+    low = (text or "").lower()
+    return any(h in low for h in _DETAILED_GUIDE_HINTS)
 
 
 def needs_image_gen(text: str) -> bool:
@@ -141,11 +152,12 @@ class AgyCLILLM(BaseLLM):
             .strip()
         )
         want_web = needs_web_search(user_message.content or "")
+        want_guide = needs_detailed_reply(clean_user_text)
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（仅用于查看/收听下方指定图片或音频）")
         if want_web:
-            allowed.append("search_web（仅用于查询实时信息）")
+            allowed.append("search_web（仅用于查询实时信息或游戏攻略机制）")
         if want_img_gen:
             allowed.append("generate_image（仅用于生成 1 张图片）")
         tool_rule = (
@@ -169,7 +181,10 @@ class AgyCLILLM(BaseLLM):
         lines.append("【用户最新消息（只回复这一条，绝不要回头回复历史里别人之前问过的旧消息）】")
         lines.append(clean_user_text)
         if want_web:
-            lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
+            if want_guide:
+                lines.append("【按需联网】对方在问游戏排轴/配队/攻略，允许调用 search_web 核对最新角色技能机制与手法后再回答，不要贴长网址。")
+            else:
+                lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if want_img_gen:
             ref_p = self._ensure_ref_portrait()
             ref_note = f"（画自己自拍时参考外貌：{ref_p}，蓝紫粉渐变长发、异色瞳粉紫+金黄、猫耳与四角星发饰）" if ref_p else ""
@@ -185,7 +200,10 @@ class AgyCLILLM(BaseLLM):
             for rel in staged_auds:
                 lines.append(f"- {rel}")
         lines.append("")
-        lines.append("请用 1~2 句简短微信口语（总字数尽量 12~35 字，最多 2 行）直接回复正文：")
+        if want_guide:
+            lines.append("请保留人设语气，给出清晰精炼的分步攻略/排轴要点（约 80~240 字，不要贴网址，不编造没看到的画面）：")
+        else:
+            lines.append("请用 1~2 句简短微信口语（总字数尽量 12~35 字，最多 2 行）直接回复正文：")
         return "\n".join(lines)
 
     def _ordered_candidates(self) -> list[str]:
@@ -289,11 +307,12 @@ class AgyCLILLM(BaseLLM):
             .strip()
         )
         want_web = needs_web_search(user_message.content or "")
+        want_guide = needs_detailed_reply(clean_user_text)
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（查看/收听下方指定文件）")
         if want_web:
-            allowed.append("search_web（查询实时信息）")
+            allowed.append("search_web（查询实时信息或游戏攻略机制）")
         if want_img_gen:
             allowed.append("generate_image（生成 1 张图片）")
         tool_rule = (
@@ -313,7 +332,10 @@ class AgyCLILLM(BaseLLM):
                 lines.append(f"{label}：{msg.content}")
         lines.extend(["", "【用户最新消息（只针对这一条回复，绝不回头搭理历史里别人之前的旧话）】", clean_user_text])
         if want_web:
-            lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
+            if want_guide:
+                lines.append("【按需联网】对方在问游戏排轴/配队/攻略，允许调用 search_web 核对最新角色技能机制与手法后再回答，不要贴长网址。")
+            else:
+                lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if want_img_gen:
             ref_p = self._ensure_ref_portrait()
             ref_note = f"（画自己自拍时参考外貌：{ref_p}，蓝紫粉渐变长发、异色瞳粉紫+金黄、猫耳与四角星发饰）" if ref_p else ""
@@ -328,7 +350,10 @@ class AgyCLILLM(BaseLLM):
             lines.append("【用户刚刚发了新语音】务必调用 view_file 收听下方最新语音文件，听清内容和语气后再按人设自然回复（严禁提及工具名或路径）：")
             for rel in staged_auds:
                 lines.append(f"- {rel}")
-        lines.extend(["", "请用 1~2 句简短微信口语（总字数 12~35 字，最多 2 行）直接回复正文："])
+        if want_guide:
+            lines.extend(["", "请保留人设语气，给出清晰精炼的分步攻略/排轴要点（约 80~240 字，不要贴网址，不编造没看到的画面）："])
+        else:
+            lines.extend(["", "请用 1~2 句简短微信口语（总字数 12~35 字，最多 2 行）直接回复正文："])
         return "\n".join(lines)
 
     def _ask_stream_sync(

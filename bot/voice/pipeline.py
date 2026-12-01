@@ -21,6 +21,9 @@ _HEX_SEQ_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}\s+){3,}[0-9A-Fa-f]{2}\b")
 _KAOMOJI_RE = re.compile(r"(?:><|-_-|T_T|\^_\^|\^o\^|QAQ|Orz|o_o|O_O|>_<)", re.IGNORECASE)
 _EMOJI_RE = re.compile(r"[\U00010000-\U0010ffff\u2600-\u27bf]")
 _MD_RE = re.compile(r"[`*_#>]+")
+_TEXT_ONLY_HINTS = (
+    "排轴", "配队", "攻略", "手法", "教程", "代码", "报错", "怎么配", "词条", "圣遗物",
+)
 
 
 def clean_text_for_tts(text: str) -> str:
@@ -134,6 +137,9 @@ class VoicePipeline:
         force_kws = conf.get("force_keywords") or []
         if force or any(kw in (user_text or "") for kw in force_kws):
             return True
+        if any(kw in (user_text or "") for kw in _TEXT_ONLY_HINTS):
+            logger.debug("[voice] 攻略/排轴/技术类问答优先发可读文字，跳过随机语音")
+            return False
         if self._in_quiet_hours(conf):
             logger.info("[voice] 当前处于静音时段 quiet_hours=%s，跳过随机语音（发「发语音」或音色词仍可强制触发）", conf.get("quiet_hours"))
             return False

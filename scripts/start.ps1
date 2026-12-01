@@ -35,6 +35,21 @@ function Resolve-Python {
     return 'python'
 }
 
+function Resolve-GatewayPython {
+    # gateway.py 仅用标准库；避开 .dsh 受限运行时，防止 agy 生图子代理写入 ~/.gemini 报 Access Denied
+    foreach ($p in @('F:\ANACONDA\python.exe', 'F:\miniconda\python.exe')) {
+        if (Test-Path $p) { return $p }
+    }
+    $venvPy = Join-Path $Root '.venv\Scripts\python.exe'
+    if (Test-Path $venvPy) {
+        $cfg = Join-Path $Root '.venv\pyvenv.cfg'
+        if (-not ((Test-Path $cfg) -and ((Get-Content $cfg -Raw -ErrorAction SilentlyContinue) -match '\.dsh'))) {
+            return $venvPy
+        }
+    }
+    return (Resolve-Python)
+}
+
 $envMap = Read-DotEnv (Join-Path $Root '.env')
 $channel = if ($envMap['BOT_CHANNEL']) { $envMap['BOT_CHANNEL'] } else { 'ilink' }
 $provider = if ($envMap['LLM_PROVIDER']) { $envMap['LLM_PROVIDER'] } else { 'agy_cli' }
@@ -47,6 +62,7 @@ $vmrunPath = if ($envMap['VMWARE_VMRUN']) { $envMap['VMWARE_VMRUN'] } else { '' 
 $vmPass = if ($envMap['VMWARE_PASSWORD']) { $envMap['VMWARE_PASSWORD'] } else { '' }
 $vmMode = if ($envMap['VMWARE_START_MODE'] -eq 'gui') { 'gui' } else { 'nogui' }
 $py = Resolve-Python
+$gwPy = Resolve-GatewayPython
 
 Write-Host ''
 Write-Host '===== 启动 Gemini 微信机器人 =====' -ForegroundColor Cyan
@@ -60,7 +76,7 @@ if ($vmEnabled) {
         $gwScript = Join-Path $Root 'bot\voice\gateway.py'
         $gwLog = Join-Path $LogDir 'gateway.log'
         $gwErr = Join-Path $LogDir 'gateway.err.log'
-        Start-Process -FilePath $py -ArgumentList "`"$gwScript`"", '--port', "$gwPort" -WorkingDirectory $Root `
+        Start-Process -FilePath $gwPy -ArgumentList "`"$gwScript`"", '--port', "$gwPort" -WorkingDirectory $Root `
             -WindowStyle Hidden -RedirectStandardOutput $gwLog -RedirectStandardError $gwErr
         Set-Content -Path (Join-Path $DataDir 'gateway_started.flag') -Value "$gwPort" -Encoding ASCII
         Write-Host "  [启动] 宿主机跨网网关 (0.0.0.0:$gwPort) 已拉起（agy 聊天 + Breeze/RVC 语音桥接）" -ForegroundColor Green

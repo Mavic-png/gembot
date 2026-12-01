@@ -1517,10 +1517,12 @@ class TestCore(unittest.TestCase):
 
             cleaned = strip_leaked_image_paths(
                 "I've started generating the image; I'll send it over as soon as it's ready.\n"
-                "哼，拿去吧！\n[GEN_IMG:C:\\Users\\74005\\.gemini\\antigravity-cli\\brain\\abc\\cat.jpg]",
+                "[WAIT]\n"
+                "Testing... Wait, let's just end the turn.\n"
+                "&&angry&&哼，拿去吧！\n[GEN_IMG:C:\\Users\\74005\\.gemini\\antigravity-cli\\brain\\abc\\cat.jpg]",
                 drop_interim=True,
             )
-            self.assertEqual(cleaned, "哼，拿去吧！")
+            self.assertEqual(cleaned, "&&angry&&哼，拿去吧！")
 
             brain_root = root / "fake_brain"
             conv_dir = brain_root / "conv-123"

@@ -11,6 +11,8 @@ from pathlib import Path
 
 _IMG_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\r\n<>|\[\]]+?\.(?:png|jpg|jpeg|webp))", re.IGNORECASE)
 _GEN_IMG_TAG_RE = re.compile(r"\[\s*GEN_IMG\s*:[^\]]+\]", re.IGNORECASE)
+_WAIT_TAG_RE = re.compile(r"^\[\s*WAIT\s*\]$", re.IGNORECASE)
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _INTERIM_GEN_CUES = (
     "started generating", "generating the image", "as soon as it's ready",
     "send it over", "正在生成", "正在让画师", "请稍等", "请稍候", "正在画",
@@ -18,12 +20,16 @@ _INTERIM_GEN_CUES = (
 
 
 def strip_leaked_image_paths(text: str, *, drop_interim: bool = False) -> str:
-    """剥离模型回复中偶发附带的 [GEN_IMG:...] 标记、本地图片绝对路径，及生图过渡提示行。"""
+    """剥离模型回复中偶发附带的 [GEN_IMG:...] 标记、本地图片绝对路径，及生图等待过渡行。"""
     s = _GEN_IMG_TAG_RE.sub("", text or "")
     s = _IMG_PATH_RE.sub("", s)
     if drop_interim:
-        lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
-        while len(lines) >= 2 and any(c in lines[0].lower() for c in _INTERIM_GEN_CUES):
+        lines = [ln.strip() for ln in s.splitlines() if ln.strip() and not _WAIT_TAG_RE.match(ln.strip())]
+        has_cjk = any(_CJK_RE.search(ln) for ln in lines)
+        while len(lines) >= 2 and (
+            any(c in lines[0].lower() for c in _INTERIM_GEN_CUES)
+            or (has_cjk and not _CJK_RE.search(lines[0]))
+        ):
             lines.pop(0)
         s = "\n".join(lines)
     return re.sub(r"\n{3,}", "\n\n", s).strip()

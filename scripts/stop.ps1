@@ -109,6 +109,10 @@ if ($pGw -gt 0) {
     Stop-Process -Id $pGw -Force -ErrorAction SilentlyContinue
     Write-Host "  [停止] 宿主机跨网网关 (:$gwPort)" -ForegroundColor Yellow
 }
+# 同步清理网关拉起的沙箱常驻 agy.exe，防止强杀网关后留下孤儿进程
+Get-CimInstance Win32_Process -Filter "Name='agy.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'agy_sandbox' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Remove-Item $gwFlag -Force -ErrorAction SilentlyContinue
 
 Write-Host ''

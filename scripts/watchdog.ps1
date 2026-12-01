@@ -60,6 +60,21 @@ function Resolve-Python {
     return 'python'
 }
 
+function Resolve-GatewayPython {
+    # gateway.py 仅用标准库；避开 .dsh 受限运行时，防止 agy 生图子代理写入 ~/.gemini 报 Access Denied
+    foreach ($p in @('F:\ANACONDA\python.exe', 'F:\miniconda\python.exe')) {
+        if (Test-Path $p) { return $p }
+    }
+    $venvPy = Join-Path $Root '.venv\Scripts\python.exe'
+    if (Test-Path $venvPy) {
+        $cfg = Join-Path $Root '.venv\pyvenv.cfg'
+        if (-not ((Test-Path $cfg) -and ((Get-Content $cfg -Raw -ErrorAction SilentlyContinue) -match '\.dsh'))) {
+            return $venvPy
+        }
+    }
+    return (Resolve-Python)
+}
+
 function Is-QuietHours([string]$rootDir) {
     $s = 1; $e = 8
     $vf = Join-Path $rootDir 'config\voice_style.json'
@@ -155,6 +170,7 @@ while ($true) {
     if (Test-Path $StopFlag) { Write-WdLog '[看门狗] 收到停止信号，退出'; break }
     $envMap = Read-DotEnv (Join-Path $Root '.env')
     $py = Resolve-Python
+    $gwPy = Resolve-GatewayPython
     $vmEnabled = ($envMap['VMWARE_ENABLED'] -eq 'true')
     $vmOnly = ($envMap['VMWARE_ONLY'] -ne 'false')
     $voiceOn = ($envMap['VOICE_ENABLED'] -eq 'true')
@@ -166,14 +182,17 @@ while ($true) {
         $gwPid = Port-Owner $gwPort
         if ($gwPid -eq 0) {
             $fails['gateway'] = 0
-            if (Can-Restart 'gateway') { Start-GatewayHidden $py $gwPort }
+            if (Can-Restart 'gateway') { Start-GatewayHidden $gwPy $gwPort }
         } elseif (-not (Http-Ok "http://127.0.0.1:$gwPort/health" 4)) {
             $fails['gateway']++
             if ($fails['gateway'] -ge 3 -and (Can-Restart 'gateway')) {
                 Write-WdLog "[异常] 跨网网关 (:$gwPort PID=$gwPid) 连续无响应，强制重启"
                 Stop-Process -Id $gwPid -Force -ErrorAction SilentlyContinue
+                Get-CimInstance Win32_Process -Filter "Name='agy.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.CommandLine -match 'agy_sandbox' } |
+                    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
                 Start-Sleep -Seconds 1
-                Start-GatewayHidden $py $gwPort
+                Start-GatewayHidden $gwPy $gwPort
                 $fails['gateway'] = 0
             }
         } else { $fails['gateway'] = 0 }

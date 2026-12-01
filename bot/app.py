@@ -263,6 +263,18 @@ class BotApp:
                 msg.session_id,
                 f"已从宿主机增量同步 {len(updated)} 个文件，正在自动重启生效~" if updated else "正在强制重启刷新~",
             )
+            try:
+                import json
+
+                flag = self.config.resolve_path("data/update_notify.json")
+                flag.parent.mkdir(parents=True, exist_ok=True)
+                flag.write_text(
+                    json.dumps({"session_id": msg.session_id, "ts": time.time()}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(0.3)
             self.restart_requested = True
             asyncio.create_task(self.stop())
             return
@@ -604,10 +616,33 @@ class BotApp:
             await self._deliver_reply(sid, content, text, text, "angry", allow_casual_quirks=False)
             self.memory.add_message(sid, "assistant", text)
 
+    async def _notify_post_update(self) -> None:
+        import json
+
+        flag = self.config.resolve_path("data/update_notify.json")
+        if not flag.is_file():
+            return
+        try:
+            data = json.loads(flag.read_text(encoding="utf-8"))
+        except Exception:
+            flag.unlink(missing_ok=True)
+            return
+        flag.unlink(missing_ok=True)
+        sid = str(data.get("session_id") or "").strip()
+        ts = float(data.get("ts") or 0.0)
+        if not sid or (time.time() - ts) > 180:
+            return
+        await asyncio.sleep(2.5)
+        try:
+            await self.channel.send_text(sid, "哼，热更新重启完毕，本小姐醒过来啦~")
+        except Exception as exc:
+            logger.debug("[update] 重启完成回执发送失败: %s", exc)
+
     async def run(self) -> None:
         if self.channel.channel_name != "cli":
             self.proactive.start()
             self.reminders.start()
+            asyncio.create_task(self._notify_post_update())
         await self.channel.start(self.on_incoming)
 
     async def stop(self) -> None:

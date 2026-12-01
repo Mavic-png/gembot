@@ -686,11 +686,16 @@ class WX4DesktopChannel(BaseChannel):
 
     async def stop(self) -> None:
         self._stop_event.set()
-        if self._wx and hasattr(self._wx, "StopListening"):
-            try:
-                self._wx.StopListening()
-            except Exception:
-                pass
+        wx = self._wx
+        if wx is not None and hasattr(wx, "StopListening"):
+            # 放进 daemon 线程异步停止，避免 wechatauto.StopListening() 同步阻塞事件循环或卡死退出
+            def _stop_bg() -> None:
+                try:
+                    wx.StopListening()
+                except Exception:
+                    pass
+
+            threading.Thread(target=_stop_bg, name="wx4-stop", daemon=True).start()
         if self._ui_executor is not None:
             self._ui_executor.shutdown(wait=False, cancel_futures=True)
             self._ui_executor = None

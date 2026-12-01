@@ -1064,6 +1064,17 @@ class TestCore(unittest.TestCase):
             self.assertFalse(wx2._ensure_target_chat_sync("陌生人"))
             self.assertEqual(opened, [])
 
+            # 6. StopListening 阻塞时 wx.stop() 必须立即返回不卡死 /update 重启
+            class HangingStopWx:
+                def StopListening(self) -> None:
+                    time.sleep(2.0)
+
+            wx3 = WX4DesktopChannel(p_cfg)
+            wx3._wx = HangingStopWx()
+            t0 = time.monotonic()
+            asyncio.run(wx3.stop())
+            self.assertLess(time.monotonic() - t0, 0.3)
+
 
 if __name__ == "__main__":
     unittest.main()

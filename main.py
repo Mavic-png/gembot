@@ -108,6 +108,14 @@ async def run_bot(args: argparse.Namespace) -> int:
         await app.run()
     except KeyboardInterrupt:
         await app.stop()
+        return 0
+    except Exception:
+        logging.getLogger("bot.crash").critical("主循环异常退出，交由看门狗重启:", exc_info=True)
+        try:
+            await asyncio.wait_for(app.stop(), timeout=3.0)
+        except Exception:
+            pass
+        return 1
     return 42 if getattr(app, "restart_requested", False) else 0
 
 
@@ -124,4 +132,14 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    rc = main()
+    if rc != 0:
+        # 跳过 Py_FinalizeEx 阶段的线程 join，彻底防止 wechatauto / COM STA 线程卡住导致 /update 或看门狗无法重启
+        logging.shutdown()
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(rc)
+    raise SystemExit(0)

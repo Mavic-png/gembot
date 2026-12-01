@@ -1727,6 +1727,61 @@ class TestCore(unittest.TestCase):
             )
             self.assertEqual(chan.sent_texts, [])
 
+    def test_smart_mode_conflict_regressions(self) -> None:
+        from bot.channels.wx4_channel import WX4DesktopChannel
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(
+                root_dir=root,
+                db_path=root / "t.db",
+                admin_users=["xw"],
+                wx4_listen_chats=["顶级被杀者"],
+                wx4_group_at_only=True,
+                wx4_self_name="hydrogen",
+                debounce_seconds=0.0,
+                image_gen_daily_limit=0,
+            )
+            wx = WX4DesktopChannel(cfg)
+            wx.group_reply_mode = "smart"
+            t0 = 2000.0
+
+            # 冲突1修复：smart 模式下引用别人消息发 /偷图、入典、太长不看、配字 均不被 quoted_other 误杀
+            for cmd_txt in ("/偷图 搞笑", "入典", "太长不看", "配字：绷不住了"):
+                ok_q, _, _, nr_q = wx._eval_accept(
+                    "顶级被杀者", "xw", cmd_txt, is_group_hint=True, quoted_text="群友B: 逆天发言", now_ts=t0
+                )
+                self.assertTrue(ok_q, f"Expected quote utility allowed: {cmd_txt}")
+                self.assertFalse(nr_q)
+
+            # 冲突3修复：agy_cli 常驻会话尾部指令与 [NO_REPLY] 动态对齐
+            agy = AgyCLILLM(cfg)
+            msg = ChatMessage(role="user", content="[群友 群友A]: 走去吃饭")
+            p_nr = agy._build_followup_prompt("【读空气静默规则】可回复 [NO_REPLY]", [], msg)
+            p_dir = agy._build_followup_prompt("## 当前场景", [], msg)
+            self.assertIn("只回复 `[NO_REPLY]`", p_nr)
+            self.assertIn("不要输出 [NO_REPLY]", p_dir)
+
+            # 冲突5修复：restore_group_ambient 完整保留先前前情与跳过句
+            wx.restore_group_ambient("顶级被杀者", ["[群友 甲]: 前情一句"], "群友乙", "跳过一句")
+            popped = wx._pop_group_ambient("顶级被杀者")
+            self.assertTrue(any("前情一句" in x for x in popped))
+            self.assertTrue(any("跳过一句" in x for x in popped))
+
+            # 冲突4 & 6修复：allow_no_reply=True 时不弹生图上限提示，且限流不骂人
+            chan = FakeChannel()
+            app = BotApp(cfg, channel=chan, llm=FakeLLM(reply="[NO_REPLY]"), memory=MemoryStore(cfg.db_path))
+            for _ in range(7):
+                asyncio.run(
+                    app._handle_one_turn(
+                        IncomingMessage(
+                            channel="fake", session_id="顶级被杀者", sender_id="u2", sender_name="群友C",
+                            text="你发张自拍给我看看", is_group=True, raw={"allow_no_reply": True},
+                        )
+                    )
+                )
+            self.assertEqual(chan.sent_texts, [])
+
 
 if __name__ == "__main__":
     unittest.main()

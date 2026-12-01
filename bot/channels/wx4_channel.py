@@ -43,6 +43,10 @@ _TRIVIAL_ACK_WORDS = frozenset({
     "嗯", "嗯嗯", "哦", "哦哦", "行", "好的", "好", "ok", "okay", "收到", "1", "6",
     "好的呢", "好嘞", "可以", "没问题", "懂了", "知道了", "哈哈", "哈哈哈", "草", "笑死", "？", "?",
 })
+_QUOTE_UTILITY_CUES = (
+    "入典", "记入史册", "留个底", "载入史册", "收录语录", "钉在耻辱柱",
+    "太长不看", "帮我总结", "总结一下这个", "省流", "配字", "做成表情包", "加字",
+)
 _OTHER_AT_RE = re.compile(r"(?:^|[\s，。！？,!?])@([^\s@\u2005]{1,24})")
 _CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康", "zmjjkk", "cxy", "基米", "氢基米", "克娘", "deepseek", "十连跪", "排位连跪")
 
@@ -472,6 +476,30 @@ class WX4DesktopChannel(BaseChannel):
         if chat_name and text:
             self._group_ambient.setdefault(chat_name, deque(maxlen=12)).append((time.time(), sender, text[:180]))
 
+    def restore_group_ambient(
+        self, chat_name: str, prior_lines: list[str], sender: str, text: str
+    ) -> None:
+        """AI 输出 [NO_REPLY] 时，把本轮被 pop 走的前情与当前发言一起放回旁听缓冲，防上下文丢失。"""
+        if not chat_name:
+            return
+        now = time.time()
+        buf = self._group_ambient.setdefault(chat_name, deque(maxlen=12))
+        existing = list(buf)
+        buf.clear()
+        for ln in (prior_lines or [])[-8:]:
+            s = str(ln or "").strip()
+            if not s or s.startswith("（系统提示："):
+                continue
+            m = re.match(r"^\[群友\s+(.+?)\]:\s*(.+)$", s)
+            if m:
+                buf.append((now, m.group(1), m.group(2)[:140]))
+            else:
+                buf.append((now, "群友", s[:140]))
+        if text:
+            buf.append((now, sender or "群友", text[:180]))
+        for item in existing:
+            buf.append(item)
+
     def _should_group_chime_in(
         self, chat_name: str, text: str, *, now_ts: float | None = None, roll: float | None = None
     ) -> bool:
@@ -589,15 +617,17 @@ class WX4DesktopChannel(BaseChannel):
             return bool(cleaned), cleaned, True, False
 
         if mode == "smart":
-            # 硬规则 #2：明确引用了别人的消息且正文没喊机器人名字 -> 静默不打断
-            if quoted_other and not is_explicit_self and not alias_hit:
-                return False, cleaned, True, False
             is_slash_cmd = cleaned.startswith("/") and len(cleaned) >= 2 and not cleaned.startswith("//")
-            if is_explicit_self or alias_hit or is_slash_cmd:
+            is_quote_util = bool(quoted_text) and any(c in cleaned for c in _QUOTE_UTILITY_CUES)
+            # 显式斜杠指令（如引用别人表情包发 /偷图）与引用功能口令（入典/太长不看/配字）优先放行，不被 quoted_other 误杀
+            if is_explicit_self or alias_hit or is_slash_cmd or is_quote_util:
                 if is_reply_to_self and not cleaned:
                     cleaned = "（引用回复了你）"
                 self.mark_group_engaged(chat_name, sender, now_ts=now)
                 return bool(cleaned), cleaned, True, False
+            # 硬规则 #2：明确引用了别人的消息且正文没喊机器人名字 -> 静默不打断
+            if quoted_other:
+                return False, cleaned, True, False
             # 连续对话窗口（2.5 分钟内免 @ 续聊）：拦截纯附和短词，其余放行并开启 AI [NO_REPLY] 读空气
             exp_ts, _last_spk = self._group_active_until.get(chat_name, (0.0, ""))
             if now <= exp_ts and cleaned:
@@ -1225,8 +1255,16 @@ class WX4DesktopChannel(BaseChannel):
                 except Exception:
                     pass
         chime_triggered = False
-        if ok and final_group:
+        if ok and final_group and not allow_no_reply:
             self._record_active_speaker(chat_name, sender, cleaned)
+        elif ok and final_group and allow_no_reply:
+            # 活跃窗口内同一人 20s 内补发图/语音/卡片：补回「接刚才说的...」语境并取消静默风险
+            matched_fu, prev_text, fu_age = self._match_followup_media(chat_name, sender, mtype, cleaned)
+            if matched_fu:
+                allow_no_reply = False
+                if prev_text and fu_age >= _FOLLOWUP_DEBOUNCE_GRACE_SEC:
+                    cleaned = f"（接刚才说的「{prev_text[:60]}」，补发了）{cleaned}"
+                logger.info("[wx4] 活跃窗口内命中 %s 的 %.1fs 补发媒体，已绑定上文并取消静默 (%s)", sender, fu_age, chat_name)
         if not ok:
             if final_group and (not self.listen_chats or chat_name in self.listen_chats):
                 matched_fu, prev_text, fu_age = self._match_followup_media(

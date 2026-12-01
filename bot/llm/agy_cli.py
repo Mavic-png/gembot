@@ -273,8 +273,11 @@ class AgyCLILLM(BaseLLM):
             for rel in staged_auds:
                 lines.append(f"- {rel}")
         lines.append("")
+        has_no_reply_rule = "[NO_REPLY]" in (system_prompt or "")
         if want_guide:
             lines.append("请保留人设语气，给出清晰精炼的分步攻略/排轴要点（约 80~240 字，不要贴网址，不编造没看到的画面）：")
+        elif has_no_reply_rule:
+            lines.append("若判断群友并非在跟你说话、无需你插嘴，请只回复 `[NO_REPLY]`；否则用 1~2 句简短微信口语（12~35 字）回复正文：")
         else:
             lines.append("请用 1~2 句简短微信口语（总字数尽量 12~35 字，最多 2 行）直接回复正文：")
         return "\n".join(lines)
@@ -440,10 +443,13 @@ class AgyCLILLM(BaseLLM):
             lines.append("【用户刚刚发了新语音】务必调用 view_file 收听下方最新语音文件，听清内容和语气后再按人设自然回复（严禁提及工具名或路径）：")
             for rel in staged_auds:
                 lines.append(f"- {rel}")
+        has_no_reply_rule = "[NO_REPLY]" in (dynamic_ctx or "")
         if want_guide:
             lines.extend(["", "请保留人设语气，给出清晰精炼的分步攻略/排轴要点（约 80~240 字，不要贴网址，不编造没看到的画面）："])
+        elif has_no_reply_rule:
+            lines.extend(["", "若判断群友并非在跟你说话、无需你插嘴，请只回复 `[NO_REPLY]`；否则用 1~2 句简短微信口语（12~35 字）回复正文："])
         else:
-            lines.extend(["", "请用 1~2 句简短微信口语（总字数 12~35 字，最多 2 行）直接回复正文："])
+            lines.extend(["", "本条直接发给你，请正常用 1~2 句简短微信口语（总字数 12~35 字，最多 2 行）直接回复正文（不要输出 [NO_REPLY]）："])
         return "\n".join(lines)
 
     def _ask_stream_sync(

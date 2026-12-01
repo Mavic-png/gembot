@@ -462,10 +462,15 @@ class BotApp:
 
         # 群聊防恶意刷屏限流（管理员与私聊豁免，真实系统抓包/拍一拍事件豁免）
         is_sys_event = isinstance(msg.raw, dict) and bool(msg.raw.get("sys_event"))
+        allow_no_reply = bool(
+            msg.is_group and not is_sys_event and isinstance(msg.raw, dict) and msg.raw.get("allow_no_reply")
+        )
         if msg.is_group and not is_admin and not is_sys_event:
             verdict = self.rate_limiter.check(msg.session_id, msg.sender_id or msg.sender_name)
-            if verdict == "drop":
+            if verdict == "drop" or (verdict == "warn" and allow_no_reply):
                 logger.info("[ratelimit] 群友 %s 冷却中，静默忽略刷屏", msg.sender_name)
+                if allow_no_reply and hasattr(self.channel, "restore_group_ambient"):
+                    self.channel.restore_group_ambient(msg.session_id, msg.ambient_context, msg.sender_name, msg.text)
                 return
             if verdict == "warn":
                 await self.channel.send_text(msg.session_id, f"{msg.sender_name} 刷刷刷手抽筋了？本小姐歇会儿不理你了 -_-")
@@ -569,9 +574,6 @@ class BotApp:
             sender_name=msg.sender_name,
             is_group=msg.is_group,
         )
-        allow_no_reply = bool(
-            msg.is_group and not is_sys_event and isinstance(msg.raw, dict) and msg.raw.get("allow_no_reply")
-        )
         system_prompt = build_system_instruction(
             self.config.load_persona(),
             memories,
@@ -597,7 +599,8 @@ class BotApp:
             if preview:
                 logger.info("[link] 已抓取分享视频/链接简介 (%s): %s", shared_url[:50], preview.splitlines()[0][:60])
                 llm_user_content = f"{llm_user_content}\n[自动读取的视频/链接详情]\n{preview}"
-        image_gen_requested = needs_image_gen(safe_raw_text)
+        # 非直接点名的群聊旁观消息（allow_no_reply=True）绝不擅自触发画图或弹限额提醒
+        image_gen_requested = (not allow_no_reply) and needs_image_gen(safe_raw_text)
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
         if image_gen_requested:
             used_today = self.memory.get_daily_quota_used(msg.session_id, "image_gen", today_str)
@@ -640,7 +643,9 @@ class BotApp:
 
         if allow_no_reply and is_no_reply(result.text):
             logger.info("[app] AI 读空气选择静默跳过 (session=%s, sender=%s): %s", msg.session_id, msg.sender_name, (msg.text or "")[:50])
-            if hasattr(self.channel, "record_ambient_text"):
+            if hasattr(self.channel, "restore_group_ambient"):
+                self.channel.restore_group_ambient(msg.session_id, msg.ambient_context, msg.sender_name, msg.text)
+            elif hasattr(self.channel, "record_ambient_text"):
                 self.channel.record_ambient_text(msg.session_id, msg.sender_name, msg.text)
             return
 

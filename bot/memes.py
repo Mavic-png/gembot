@@ -218,9 +218,9 @@ class MemeManager:
         for existing in cat_dir.iterdir():
             if existing.is_file() and existing.suffix.lower() in _IMAGE_EXTS:
                 if existing.stem.endswith(digest):
-                    return False, existing, f"这张图本小姐早就偷进「{cat}」啦，不用重复收~"
+                    return False, existing, f"这张图我早就偷进「{cat}」里啦，不用重复收~"
         dst = cat_dir / f"stolen_{digest}{ext}"
         shutil.copy2(src_path, dst)
         total = sum(1 for p in cat_dir.iterdir() if p.is_file() and p.suffix.lower() in _IMAGE_EXTS)
         kind = "动态表情包" if ext == ".gif" else "表情包"
-        return True, dst, f"嘿嘿，这张{kind}归本小姐了！已收进「{cat}」弹药库（当前共 {total} 张）~"
+        return True, dst, f"嘿嘿，这张{kind}我收下了！已放进「{cat}」分类（当前共 {total} 张）~"

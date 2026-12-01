@@ -193,7 +193,7 @@ class BotApp:
         else:
             lines = [f"[{datetime.datetime.fromtimestamp(r['created_at']).strftime('%H:%M')}] {r['sender_name']}: {r['content']}" for r in logs]
         sys_p = (
-            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请用简短毒舌、吃瓜有趣的口吻把下面的群聊记录总结成 3~5 条要点（每条不超过 28 字，带序号，不要客服腔）。"
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的群聊损友，自称“我”），请用简短幽默、吃瓜有趣的口吻把下面的群聊记录总结成 3~5 条要点（每条不超过 28 字，带序号，不要客服腔）。"
         )
         try:
             res = await self.llm.generate(
@@ -234,7 +234,7 @@ class BotApp:
             return
         fire_ts, body, readable = parsed
         rid = self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
-        await self.channel.send_text(msg.session_id, f"行吧，本小姐记下了（#{rid}）：{readable} 准时叫你「{body}」！")
+        await self.channel.send_text(msg.session_id, f"好嘞记下了（#{rid}）：{readable} 准时叫你「{body}」~")
 
     async def _handle_tldr(self, msg: IncomingMessage, url: str) -> None:
         if not url:
@@ -246,7 +246,7 @@ class BotApp:
             await self.channel.send_text(msg.session_id, "啧，这页面藏得太严实抓不到正文，你直接挑重点问我吧~")
             return
         sys_p = (
-            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请把下面的文章或视频信息浓缩成 3 条毒舌有趣的省流要点"
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人朋友，自称“我”），请把下面的文章或视频信息浓缩成 3 条自然有趣的省流要点"
             "（带 1. 2. 3. 序号，每条 20~38 字，不客套、不贴链接）。"
         )
         try:
@@ -333,7 +333,7 @@ class BotApp:
                 self._last_chat_raw_media[msg.session_id] = rp
         if cmd_low in {"/偷图", "/steal"} or cmd_low.startswith(("/偷图 ", "/steal ")):
             if not is_admin:
-                await self.channel.send_text(msg.session_id, "哼，只有主人才能往本小姐的表情包弹药库塞图！")
+                await self.channel.send_text(msg.session_id, "诶这个只有管理员能往表情包库里塞图哦~")
                 return
             parts = msg.text.strip().split(maxsplit=1)
             cat = parts[1].strip() if len(parts) > 1 else "collected"
@@ -353,7 +353,7 @@ class BotApp:
             return
         if cmd_low in {"/ping", "/brief"} or cmd_low == "/host" or cmd_low.startswith("/host ") or cmd_low == "/update" or cmd_low.startswith("/update "):
             if not is_admin:
-                await self.channel.send_text(msg.session_id, "哼，你谁啊也敢动本小姐的后台开关？一边玩去！💢")
+                await self.channel.send_text(msg.session_id, "诶你谁啊，这个后台开关可不能随便动哦~")
                 return
         if cmd_low == "/brief":
             await self._send_daily_newspaper(msg.session_id, unlocked=True)
@@ -408,7 +408,7 @@ class BotApp:
                 await self.channel.send_text(msg.session_id, f"同步跳过：{summary}")
                 return
             if not updated and not force:
-                await self.channel.send_text(msg.session_id, "哼，本小姐本来就精神着呢，不用折腾啦~")
+                await self.channel.send_text(msg.session_id, "我本来就精神着呢，不用折腾啦~")
                 return
             await self.channel.send_text(
                 msg.session_id,
@@ -473,7 +473,7 @@ class BotApp:
                     self.channel.restore_group_ambient(msg.session_id, msg.ambient_context, msg.sender_name, msg.text)
                 return
             if verdict == "warn":
-                await self.channel.send_text(msg.session_id, f"{msg.sender_name} 刷刷刷手抽筋了？本小姐歇会儿不理你了 -_-")
+                await self.channel.send_text(msg.session_id, f"{msg.sender_name} 慢点刷啦，我都看不过来了，先歇会儿~")
                 return
 
         # 自然语言：引用逆天发言「入典」(#2)
@@ -525,7 +525,7 @@ class BotApp:
             rid = self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
             await self.channel.send_text(
                 msg.session_id,
-                f"真拿你没办法，记下了（#{rid}）：{readable} 准时喊你「{body}」，到时候别放本小姐鸽子！",
+                f"行吧记下了（#{rid}）：{readable} 准时喊你「{body}」，到时候可别忘了~",
             )
             return
 
@@ -608,7 +608,7 @@ class BotApp:
             if limit_today <= 0 or (not is_admin and used_today >= limit_today):
                 await self.channel.send_text(
                     msg.session_id,
-                    f"哼，今天本小姐已经画/拍满 {limit_today} 张啦，额度金贵着呢，明天再说！",
+                    f"今天已经画/拍满 {limit_today} 张啦，额度留着明天再玩~",
                 )
                 return
             llm_user_content = f"{llm_user_content}\n[ALLOW_IMAGE_GEN]"
@@ -866,9 +866,9 @@ class BotApp:
         is_group = bool(item.get("is_group"))
         content = str(item.get("content") or "时间到了")
         prefix = f"@{sender} " if (is_group and sender) else ""
-        text = f"{prefix}喂！到点了，快去「{content}」！本小姐可不会喊你第二遍啊！💢"
+        text = f"{prefix}喂，到点啦！记得「{content}」哦~"
         async with self._lock_for(sid):
-            await self._deliver_reply(sid, content, text, text, "angry", allow_casual_quirks=False)
+            await self._deliver_reply(sid, content, text, text, "happy", allow_casual_quirks=False)
             self.memory.add_message(sid, "assistant", text)
 
     async def _send_daily_newspaper(self, sid: str, *, unlocked: bool = False) -> None:
@@ -889,8 +889,8 @@ class BotApp:
         body.append("今日群聊摘录：")
         body.extend(f"{r['sender_name']}: {r['content']}" for r in logs[-60:])
         sys_p = (
-            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请写一份简短毒舌有趣的《今日群聊小报》（总计 4~6 行）：\n"
-            "1) 调侃今日水群王；2) 2~3 条今天群里的主要乐子/大瓜；3) 如有今日黑历史顺嘴鞭尸一句；末尾简短催睡。"
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的群聊损友，自称“我”），请写一份简短轻松有趣的《今日群聊小报》（总计 4~6 行）：\n"
+            "1) 调侃今日水群王；2) 2~3 条今天群里的主要乐子/大瓜；3) 如有今日黑历史顺嘴提一句；末尾自然催睡。"
         )
         res = await self.llm.generate(
             system_prompt=sys_p,
@@ -911,8 +911,8 @@ class BotApp:
         proxy = self.config.https_proxy or self.config.http_proxy
         fact = await asyncio.to_thread(fetch_weather_sync, city, timeout=5.5, proxy=proxy)
         sys_p = (
-            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请用 1~2 句简短口语播报今日天气并给穿衣/带伞提醒，"
-            "嘴硬心软，绝不要客服腔。"
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人朋友，自称“我”），请用 1~2 句简短微信口语播报今日天气并给穿衣/带伞提醒，"
+            "自然暖心，绝不要客服腔。"
         )
         prompt = f"天气实况：{fact}" if fact else f"请查一下「{city}」今天的天气并简短提醒穿衣带伞\n[ALLOW_WEB_SEARCH]"
         res = await self.llm.generate(
@@ -934,7 +934,7 @@ class BotApp:
         sid = str(sub["session_id"])
         topic = str(sub["topic"])
         sys_p = (
-            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米。请联网查询该订阅话题今天或近期是否有真正值得播报的新赛程/大新闻：\n"
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人朋友，自称“我”）。请联网查询该订阅话题今天或近期是否有真正值得播报的新赛程/大新闻：\n"
             "- 如果有明确最新动态或即将开打的比赛，用 1~2 句简短微信口语提醒群友/用户（不贴网址）。\n"
             "- 如果今天没有新消息或无关紧要，只输出 `[NO_NEWS]` 三个字，绝不硬凑废话！"
         )

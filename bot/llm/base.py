@@ -76,7 +76,7 @@ def build_system_instruction(
     now_txt = format_now_context(now_dt)
     gap_txt = f"距离上一轮对话已隔了 {last_gap_hint}。" if last_gap_hint else ""
     sleepy_txt = (
-        "现在已经深更半夜，你很困、迷迷糊糊打着哈欠，回复更简短懒洋洋（5~18 字），可顺带嫌弃对方大半夜还不睡吵到本小姐。"
+        "现在已经深更半夜，你有点困、迷迷糊糊打着哈欠，回复更简短懒洋洋（5~18 字），可顺带调侃对方大半夜还不睡、提醒早点休息。"
         if is_deep_night(now_dt)
         else ""
     )

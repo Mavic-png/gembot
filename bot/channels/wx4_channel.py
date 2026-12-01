@@ -400,12 +400,12 @@ class WX4DesktopChannel(BaseChannel):
             if self._recall_mode == "expose" and orig:
                 prompt = (
                     f"[系统事件: 「{actor}」刚刚秒撤回了一条消息，原话是「{orig[:100]}」。"
-                    "请用傲娇吃瓜抓现行的口吻简短调侃一句，别写长篇大论！]"
+                    "请用俏皮吃瓜抓现行的口吻简短调侃一句，别写长篇大论！]"
                 )
             else:
                 prompt = (
-                    f"[系统事件: 「{actor}」刚刚偷偷撤回了一条消息，显得很心虚。"
-                    "请用傲娇看热闹的口吻简短起哄调侃一句！]"
+                    f"[系统事件: 「{actor}」刚刚偷偷撤回了一条消息，显得有点心虚。"
+                    "请用轻松看热闹的损友口吻简短起哄调侃一句！]"
                 )
             return "recall", actor, prompt
 
@@ -426,8 +426,8 @@ class WX4DesktopChannel(BaseChannel):
                 return None
             self._pat_last_at[chat_name] = now
             prompt = (
-                f"[系统事件: 「{actor}」刚刚拍了拍你（戳到了你的猫耳/脑袋）。"
-                "请结合当前对ta的好感度与怒气值，回一句 15~30 字的傲娇反击！]"
+                f"[系统事件: 「{actor}」刚刚拍了拍你。"
+                "请用俏皮轻傲娇的熟人损友口吻，回一句 10~25 字的自然调侃！]"
             )
             return "pat", actor, prompt
         return None

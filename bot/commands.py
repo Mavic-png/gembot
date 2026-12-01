@@ -53,7 +53,7 @@ def handle_command(
     if cmd in _ADMIN_ONLY_CMDS and not is_admin_user(
         config, sender_name=sender_name, sender_id=sender_id, is_group=is_group
     ):
-        return "哼，你谁啊也敢动本小姐的后台开关？一边玩去！💢"
+        return "诶你谁啊，这个后台开关可不能随便动哦~"
 
     if cmd in {"/help", "/菜单"}:
         return (
@@ -164,8 +164,8 @@ def handle_command(
                 return "收到，暴力了啊"
             return f"收到，暴力了啊（群「{target_chat}」已开启无差别对话）"
         if is_group and target_chat == session_id:
-            return "呼……累死本小姐了，回家睡觉去了 💤 已切回仅 @ 回复模式（有事再 @ 我）"
-        return f"好啦，已让本小姐在群「{target_chat}」回家睡觉 💤（切回仅 @ 回复）"
+            return "呼……聊累啦，先回家睡觉去 💤 已切回仅 @ 回复模式（有事再喊我）"
+        return f"好啦，在群「{target_chat}」先回家睡觉去啦 💤（切回仅 @ 回复）"
     if cmd == "/sub":
         low = arg.lower()
         if not arg or low in {"list", "列表"}:

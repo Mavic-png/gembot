@@ -676,7 +676,7 @@ def synthesize_preview(timbre_name: str = "", root: Path = ROOT_DIR) -> tuple[bo
     tone_name = str(prof.get("tone") or vconf.get("default_tone") or "温柔")
     instr = str((vconf.get("tones") or {}).get(tone_name) or "")
     payload = {
-        "text": f"哼，听清楚了没？本小姐现在是{tname}音色，好听吧！",
+        "text": f"喂，听一下，现在换成{tname}音色啦，感觉还不错吧~",
         "instruction": instr,
         "voice": str(vconf.get("voice") or "dafeiyu"),
         "rvc_enabled": bool(vconf.get("rvc_enabled", True)),

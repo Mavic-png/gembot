@@ -401,15 +401,15 @@ def main() -> None:
         menu.setStyleSheet(
             "QMenu{"
             "background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(13,16,38,244),stop:1 rgba(24,20,54,244));"
-            "color:#e8ecff;border:1px solid rgba(196,181,253,92);border-radius:14px;"
-            "padding:7px 5px;font-family:'Microsoft YaHei UI';font-size:12px;"
+            "color:#eef2ff;border:1px solid rgba(196,181,253,96);border-radius:14px;"
+            "padding:8px 6px;font-family:'Microsoft YaHei UI';font-size:10.5pt;font-weight:500;"
             "}"
-            "QMenu::item{padding:7px 18px 7px 14px;margin:2px 4px;border-radius:8px;background:transparent;}"
+            "QMenu::item{padding:8px 24px 8px 16px;margin:2px 4px;border-radius:9px;background:transparent;}"
             "QMenu::item:selected{"
             "background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 rgba(108,92,255,225),stop:1 rgba(56,189,248,205));"
             "color:#ffffff;"
             "}"
-            "QMenu::separator{height:1px;background:rgba(182,166,255,44);margin:5px 12px;}"
+            "QMenu::separator{height:1px;background:rgba(182,166,255,44);margin:6px 14px;}"
         )
 
         def _add_act(label: str, fn) -> None:

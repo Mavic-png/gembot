@@ -35,7 +35,7 @@ _FOLLOWUP_PLACEHOLDERS = frozenset({
     "（在群里@了你一下）", "（引用回复了你）",
     "[发送了一张图片]", "[发送了一个表情包]", "[发送了一条语音消息]", "[发送了一段视频]",
 })
-_GROUP_HOT_TOGGLE_CMDS = frozenset({"/火力全开", "/回家睡觉"})
+_GROUP_HOT_TOGGLE_CMDS = frozenset({"/要炸就炸的暴力点", "/回家睡觉"})
 _CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康", "zmjjkk", "cxy", "基米", "氢基米", "克娘", "deepseek", "十连跪", "排位连跪")
 
 
@@ -480,7 +480,7 @@ class WX4DesktopChannel(BaseChannel):
             cleaned = cleaned.strip() or ("（引用回复了你）" if is_reply_to_self else "（在群里@了你一下）")
         at_only = not self.is_group_free_chat(chat_name)
         if is_group and at_only and self.self_name:
-            # 群聊直发 /火力全开 或 /回家睡觉 免 @ 放行（配置了 ADMIN_USERS 时仅放行管理员，防损友刷屏）
+            # 群聊直发 /要炸就炸的暴力点 或 /回家睡觉 免 @ 放行（配置了 ADMIN_USERS 时仅放行管理员，防损友刷屏）
             cmd_head = cleaned.split(maxsplit=1)[0] if cleaned else ""
             is_hot_toggle = cmd_head in _GROUP_HOT_TOGGLE_CMDS
             if is_hot_toggle:

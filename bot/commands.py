@@ -9,7 +9,7 @@ from .voice import VoicePipeline
 
 _ADMIN_ONLY_CMDS = {
     "/clear", "/forget", "/model", "/meme", "/proactive", "/memory",
-    "/ping", "/update", "/host", "/recall", "/brief", "/火力全开", "/回家睡觉",
+    "/ping", "/update", "/host", "/recall", "/brief", "/要炸就炸的暴力点", "/回家睡觉",
 }
 
 
@@ -80,7 +80,7 @@ def handle_command(
             "/tldr [链接] - 「太长不看」文章/B站视频三要点速读\n"
             "/caption <文案> - 给最近/引用的图片现场压字做表情包\n"
             "/recall [on|tease|off] - 开关群撤回抓包模式（管理员）\n"
-            "/火力全开 [群名] - 开启本群免 @ 无差别对话（管理员）\n"
+            "/要炸就炸的暴力点 [群名] - 开启本群免 @ 无差别对话（管理员）\n"
             "/回家睡觉 [群名] - 切回本群仅 @ 回复模式（管理员）\n"
             "/brief - 立即生成并发送今日毒舌群报（管理员）\n"
             "/host [restart|audio on|audio off|audio auto] - 宿主机体检与远程遥控（管理员）\n"
@@ -135,10 +135,10 @@ def handle_command(
             return f"当前撤回抓包模式：{getattr(channel, '_recall_mode', 'expose')}（可选：`/recall on` 公开原话 / `/recall tease` 含蓄起哄 / `/recall off` 关闭）"
         mode = channel.set_recall_mode(arg)
         return f"已将撤回抓包模式切换为：{mode}"
-    if cmd in {"/火力全开", "/回家睡觉"}:
+    if cmd in {"/要炸就炸的暴力点", "/回家睡觉"}:
         if channel is None or not hasattr(channel, "set_group_free_chat"):
             return "当前通道不支持按群切换无差别对话模式"
-        enable = cmd == "/火力全开"
+        enable = cmd == "/要炸就炸的暴力点"
         if is_group:
             target_chat = arg or session_id
         else:
@@ -295,7 +295,7 @@ def handle_command(
         timbre_txt = f" | 音色: {cur_timbre}" if cur_timbre else ""
         group_mode_line = ""
         if is_group and channel is not None and hasattr(channel, "is_group_free_chat"):
-            gmode = "火力全开（免 @ 无差别）" if channel.is_group_free_chat(session_id) else "仅 @ 回复"
+            gmode = "暴力模式（免 @ 无差别）" if channel.is_group_free_chat(session_id) else "仅 @ 回复"
             group_mode_line = f"群聊模式：{gmode}\n"
         return (
             f"通道：{channel_name}\n"

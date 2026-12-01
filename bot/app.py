@@ -643,7 +643,12 @@ class BotApp:
         ts = float(data.get("ts") or 0.0)
         if not sid or (time.time() - ts) > 180:
             return
-        await asyncio.sleep(2.5)
+        # 等待微信桌面驱动连接就绪后再发报平安回执，避免启动稍慢时丢回执
+        for _ in range(30):
+            if getattr(self.channel, "_wx", True) is not None:
+                break
+            await asyncio.sleep(0.5)
+        await asyncio.sleep(1.2)
         try:
             await self.channel.send_text(sid, "哼，热更新重启完毕，本小姐醒过来啦~")
         except Exception as exc:

@@ -1163,6 +1163,33 @@ class TestCore(unittest.TestCase):
             self.assertEqual(imgs, [fake_img])
             self.assertEqual(auds, [])
 
+            # 4. 边界防错回归：XML 标签边界、B站小程序 pagepath、DB 解密异常不丢消息、作者不匹配不乱捞别人的图、gzip+gbk
+            import gzip
+            from bot.channels.wx4_channel import _xml_tag
+            from bot.link_preview import _read_decoded_resp
+
+            self.assertEqual(_xml_tag("<desc>noise</desc><des>真简介</des>", "des"), "真简介")
+            mini_xml = (
+                "<msg><appmsg><title>康康新视频</title><des>播放 39万</des>"
+                "<weappinfo><pagepath>pages/video/video.html?bvid=BV1GJ411x7h7</pagepath></weappinfo>"
+                "</appmsg></msg>"
+            )
+            mini_card, _, _ = parse_quote_and_card(object(), mini_xml)
+            self.assertEqual(extract_first_url(mini_card), "https://www.bilibili.com/video/BV1GJ411x7h7")
+
+            wx._download_db_image_sync = lambda wxid, lid: (_ for _ in ()).throw(RuntimeError("dat missing"))  # type: ignore[method-assign]
+            wx._record_chat_media("顶级被杀者", "小明", "image", type("M", (), {"local_id": 9, "server_id": "111"})(), FakeChat())
+            imgs2, auds2 = asyncio.run(wx._resolve_quoted_media("顶级被杀者", FakeChat(), ref, q_sum))
+            self.assertEqual((imgs2, auds2), ([], []))
+
+            class GzipGbkResp:
+                headers = {"Content-Encoding": "gzip", "Content-Type": "text/html; charset=gbk"}
+
+                def read(self, _n: int = 65536) -> bytes:
+                    return gzip.compress("<title>中文测试</title>".encode("gbk"))
+
+            self.assertIn("中文测试", _read_decoded_resp(GzipGbkResp()))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import html
 import ipaddress
 import json
@@ -163,6 +164,28 @@ def _build_opener(proxy: str = "") -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _read_decoded_resp(resp: Any, limit: int = 65536) -> str:
+    """稳健读取 HTTP 响应体：兼容 gzip 压缩与 GBK/GB18030 中文网页编码。"""
+    raw_bytes = resp.read(limit)
+    cenc = str(resp.headers.get("Content-Encoding") or "").lower()
+    if "gzip" in cenc or raw_bytes[:2] == b"\x1f\x8b":
+        try:
+            raw_bytes = gzip.decompress(raw_bytes)
+        except Exception:
+            pass
+    ctype = str(resp.headers.get("Content-Type") or "")
+    m_cs = re.search(r"charset=([a-zA-Z0-9_-]+)", ctype, re.IGNORECASE)
+    enc = m_cs.group(1) if m_cs else ""
+    if not enc:
+        head_ascii = raw_bytes[:1024].decode("ascii", errors="ignore")
+        m_meta = re.search(r'charset=["\']?([a-zA-Z0-9_-]+)', head_ascii, re.IGNORECASE)
+        enc = m_meta.group(1) if m_meta else "utf-8"
+    try:
+        return raw_bytes.decode(enc, errors="replace")
+    except LookupError:
+        return raw_bytes.decode("utf-8", errors="replace")
+
+
 def _resolve_bilibili_id(url: str, opener: urllib.request.OpenerDirector, timeout: float) -> tuple[str, str]:
     """解析 b23.tv 短链或 bilibili.com 链接，返回 (bvid, aid)。"""
     mb = _BVID_RE.search(url)
@@ -172,6 +195,8 @@ def _resolve_bilibili_id(url: str, opener: urllib.request.OpenerDirector, timeou
     req = urllib.request.Request(url, headers={"User-Agent": _UA}, method="GET")
     with opener.open(req, timeout=timeout) as resp:
         final_url = resp.geturl() or ""
+    if final_url and not _is_public_url(final_url):
+        return "", ""
     mb = _BVID_RE.search(final_url)
     ma = _AVID_RE.search(final_url)
     return (mb.group(1) if mb else ""), (ma.group(1) if ma else "")
@@ -189,7 +214,7 @@ def _fetch_bilibili_sync(url: str, timeout: float = 4.5) -> str:
         headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
     )
     with opener.open(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+        payload = json.loads(_read_decoded_resp(resp, 65536))
     if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
         return format_bilibili_view(payload["data"])
     return ""
@@ -203,7 +228,7 @@ def _fetch_youtube_sync(url: str, timeout: float = 4.0, proxy: str = "") -> str:
         headers={"User-Agent": _UA},
     )
     with opener.open(req, timeout=timeout) as resp:
-        data = json.loads(resp.read(32768).decode("utf-8", errors="replace"))
+        data = json.loads(_read_decoded_resp(resp, 32768))
     title = str(data.get("title") or "").strip()
     author = str(data.get("author_name") or "").strip()
     if not title:
@@ -218,10 +243,13 @@ def _fetch_generic_page_sync(url: str, timeout: float = 4.0, proxy: str = "") ->
         headers={"User-Agent": _UA, "Accept-Language": "zh-CN,zh;q=0.9"},
     )
     with opener.open(req, timeout=timeout) as resp:
+        final_url = resp.geturl() or ""
+        if final_url and not _is_public_url(final_url):
+            return ""
         ctype = str(resp.headers.get("Content-Type") or "").lower()
         if ctype and not any(k in ctype for k in ("text/html", "application/xhtml", "text/plain")):
             return ""
-        raw = resp.read(65536).decode("utf-8", errors="replace")
+        raw = _read_decoded_resp(resp, 65536)
     meta = parse_html_metadata(raw)
     if not meta["title"] and not meta["desc"]:
         return ""

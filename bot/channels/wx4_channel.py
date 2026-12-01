@@ -27,7 +27,7 @@ _CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康"
 
 
 def _xml_tag(xml_text: str, tag: str) -> str:
-    m = re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", xml_text, re.DOTALL | re.IGNORECASE)
+    m = re.search(rf"<{tag}(?:\s[^>]*)?>(.*?)</{tag}>", xml_text, re.DOTALL | re.IGNORECASE)
     if not m:
         return ""
     val = m.group(1).strip()
@@ -36,8 +36,27 @@ def _xml_tag(xml_text: str, tag: str) -> str:
     return html.unescape(val).strip()
 
 
+def _extract_card_url(xml_text: str) -> str:
+    """提取微信卡片直链，并兼容 B 站微信小程序 (<weappinfo><pagepath>) 里的 bvid/avid。"""
+    url = _xml_tag(xml_text, "url").strip()
+    if url.startswith(("http://", "https://")):
+        m_bv = re.search(r"\b(BV[0-9A-Za-z]{10})\b", url)
+        if m_bv and "bilibili.com" in url.lower():
+            return f"https://www.bilibili.com/video/{m_bv.group(1)}"
+        return url[:220]
+    pagepath = _xml_tag(xml_text, "pagepath").strip()
+    if pagepath:
+        m_bv = re.search(r"\b(BV[0-9A-Za-z]{10})\b", pagepath)
+        if m_bv:
+            return f"https://www.bilibili.com/video/{m_bv.group(1)}"
+        m_av = re.search(r"(?:avid|aid)=(\d+)", pagepath, re.IGNORECASE)
+        if m_av:
+            return f"https://www.bilibili.com/video/av{m_av.group(1)}"
+    return ""
+
+
 def _format_appmsg_card(xml_text: str) -> str:
-    """提取微信分享卡片 / B站 / 公众号 / 视频号卡片的标题、来源、简介与链接。"""
+    """提取微信分享卡片 / B站(含小程序) / 公众号 / 视频号卡片的标题、来源、简介与链接。"""
     low = (xml_text or "").lower()
     if "<finderfeed" in low:
         ff = _xml_tag(xml_text, "finderFeed") or xml_text
@@ -51,7 +70,7 @@ def _format_appmsg_card(xml_text: str) -> str:
         _xml_tag(xml_text, "sourcedisplayname")
         or _xml_tag(xml_text, "appname")
     ).strip()
-    url = _xml_tag(xml_text, "url").strip()
+    url = _extract_card_url(xml_text)
     if not title and not des and not url:
         return ""
     bits = [f"分享卡片: {title[:90]}" if title else "分享卡片"]
@@ -59,8 +78,8 @@ def _format_appmsg_card(xml_text: str) -> str:
         bits.append(f"来源: {source[:24]}")
     if des and des != title:
         bits.append(f"简介: {des[:140]}")
-    if url.startswith(("http://", "https://")):
-        bits.append(f"链接: {url[:220]}")
+    if url:
+        bits.append(f"链接: {url}")
     return "[" + " | ".join(bits) + "]"
 
 
@@ -131,7 +150,7 @@ def parse_quote_and_card(
                 inner_title = _xml_tag(ref_body, "title")
                 ref_body = inner_title or "[图片/卡片消息]"
             quoted = f"{author}: {ref_body}" if author else ref_body
-            return title or text, quoted[:260], _is_self_ref(author, chatusr)
+            return title or text, quoted[:420], _is_self_ref(author, chatusr)
         card = _format_appmsg_card(text)
         if card:
             return card, "", False
@@ -602,33 +621,35 @@ class WX4DesktopChannel(BaseChannel):
         wxid = str(getattr(chat, "_wxid", "") or "")
         if svrid and wxid and (looks_img or looks_aud):
             loop = asyncio.get_running_loop()
-            lid = await loop.run_in_executor(None, lambda: self._find_local_id_by_svrid_sync(wxid, svrid))
-            if lid is not None:
-                if looks_img:
-                    p = await loop.run_in_executor(None, lambda: self._download_db_image_sync(wxid, lid))
-                    if p is not None:
-                        self._prune_incoming_images(self._incoming_img_dir)
-                        logger.info("[wx4] 已通过微信库 svrid=%s 解密被引用原图: %s", svrid, p.name)
-                        return [p], []
-                elif looks_aud:
-                    p = await loop.run_in_executor(None, lambda: self._download_db_voice_sync(wxid, lid))
-                    if p is not None:
-                        self._prune_incoming_images(self._incoming_img_dir)
-                        logger.info("[wx4] 已通过微信库 svrid=%s 解码被引用语音: %s", svrid, p.name)
-                        return [], [p]
+            try:
+                lid = await loop.run_in_executor(None, lambda: self._find_local_id_by_svrid_sync(wxid, svrid))
+                if lid is not None:
+                    if looks_img:
+                        p = await loop.run_in_executor(None, lambda: self._download_db_image_sync(wxid, lid))
+                        if p is not None:
+                            self._prune_incoming_images(self._incoming_img_dir)
+                            logger.info("[wx4] 已通过微信库 svrid=%s 解密被引用原图: %s", svrid, p.name)
+                            return [p], []
+                    elif looks_aud:
+                        p = await loop.run_in_executor(None, lambda: self._download_db_voice_sync(wxid, lid))
+                        if p is not None:
+                            self._prune_incoming_images(self._incoming_img_dir)
+                            logger.info("[wx4] 已通过微信库 svrid=%s 解码被引用语音: %s", svrid, p.name)
+                            return [], [p]
+            except Exception as exc:
+                logger.debug("[wx4] 按 svrid=%s 解密被引用媒体失败（不影响正文回复）: %s", svrid, exc)
 
-        # 3. 回退：按被引用作者 + 媒体类型在近 30 分钟缓存里捞取
+        # 3. 回退：按被引用作者 + 媒体类型在近 30 分钟缓存里捞取（已知作者时严禁错捞别人的图）
         want_types = {"image"} if looks_img else ({"voice"} if looks_aud else {"emotion"})
-        for match_author in (True, False):
-            for ts, _sid, s, mt, m, c in reversed(idx):
-                if ts < cutoff or mt not in want_types:
-                    continue
-                if match_author and author and author not in s and s not in author:
-                    continue
-                imgs, auds = await self._extract_incoming_media(m, c, mt)
-                if imgs or auds:
-                    logger.info("[wx4] 已通过近期媒体索引找回 %s 被引用的 %s", author or s, mt)
-                    return imgs, auds
+        for ts, _sid, s, mt, m, c in reversed(idx):
+            if ts < cutoff or mt not in want_types:
+                continue
+            if author and author not in s and s not in author:
+                continue
+            imgs, auds = await self._extract_incoming_media(m, c, mt)
+            if imgs or auds:
+                logger.info("[wx4] 已通过近期媒体索引找回 %s 被引用的 %s", author or s, mt)
+                return imgs, auds
         return [], []
 
     def _make_wechatauto_cb(

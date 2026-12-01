@@ -793,14 +793,39 @@ def get_relationships_snapshot(root: Path = ROOT_DIR) -> dict:
     db_p = root / "data" / "bot_memory.db"
     if db_p.is_file():
         try:
-            import sys as _sys
+            import sqlite3
+            import time as _t
 
-            if str(root) not in _sys.path:
-                _sys.path.insert(0, str(root))
-            from bot.memory import MemoryStore
-
-            items = MemoryStore(db_p).list_all_relationships()
-            return {"items": items, "updated_at": _dt.datetime.now().timestamp(), "source": "local"}
+            uri = f"file:{db_p.as_posix()}?mode=ro"
+            with sqlite3.connect(uri, uri=True, timeout=0.6) as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT session_id, subject, affinity, anger, mood, last_event, updated_at "
+                    "FROM relationship_state ORDER BY affinity DESC, updated_at DESC LIMIT 80"
+                ).fetchall()
+            now = _t.time()
+            items = []
+            for row in rows:
+                upd = float(row["updated_at"] or now)
+                dec = max(0.0, round(float(row["anger"] or 0.0) - max(0.0, (now - upd) / 3600.0) * 2.0, 2))
+                aff = int(row["affinity"] or 55)
+                lbl = (
+                    "极度偏爱/嘴硬心软" if aff >= 80 else
+                    "熟络信任/关系很铁" if aff >= 65 else
+                    "普通熟人/轻松拌嘴" if aff >= 45 else
+                    "略带嫌弃/有点冷淡" if aff >= 25 else "拉黑边缘/懒得搭理"
+                )
+                items.append({
+                    "session_id": str(row["session_id"] or ""),
+                    "subject": str(row["subject"] or ""),
+                    "affinity": aff,
+                    "anger": dec,
+                    "mood": str(row["mood"] or "neutral"),
+                    "last_event": str(row["last_event"] or ""),
+                    "label": lbl,
+                    "updated_at": upd,
+                })
+            return {"items": items, "updated_at": now, "source": "local"}
         except Exception:
             pass
     return {"items": [], "updated_at": 0, "source": ""}

@@ -1814,9 +1814,27 @@ class TestCore(unittest.TestCase):
             self.assertEqual(hit["affinity"], 65)
             self.assertEqual(hit["anger"], 0.0)
 
+            # 虚拟机尚未确认该 edit_id 时上报旧快照，控制台刚调的值不能回弹闪烁
+            stale_push = save_relationships_from_vm(items, ack_edit_id=0, root=root)
+            hit_no_flicker = [x for x in stale_push["items"] if x["subject"] == "损友B"][0]
+            self.assertEqual(hit_no_flicker["affinity"], 65)
+
             after_ack = save_relationships_from_vm(edited["items"], ack_edit_id=eid, root=root)
             self.assertEqual(after_ack["pending_edits"], [])
             self.assertEqual(len(load_relationships_cache(root)["items"]), 3)
+
+            # 多模态图片/语音 Base64 绝不能当纯文本暴涨估算 Token
+            from bot.usage_stats import estimate_messages_tokens
+
+            huge_b64 = "A" * 200_000
+            tok = estimate_messages_tokens([
+                {"role": "user", "content": [
+                    {"type": "text", "text": "帮我看看这张图"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{huge_b64}"}},
+                ]}
+            ])
+            self.assertLess(tok, 400)
+            self.assertGreater(tok, 250)
 
 
 if __name__ == "__main__":

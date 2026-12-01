@@ -103,7 +103,32 @@ def save_relationships_from_vm(
             e for e in (cur.get("pending_edits") or [])
             if isinstance(e, dict) and int(e.get("edit_id") or 0) > int(ack_edit_id or 0)
         ]
-        cur["items"] = [it for it in (items or []) if isinstance(it, dict)][:100]
+        merged = [dict(it) for it in (items or []) if isinstance(it, dict)][:100]
+        # 尚未被虚拟机确认落库的控制台微调覆盖在快照之上，防止 UI 短暂回弹闪烁
+        for ed in pending:
+            sid = str(ed.get("session_id") or "")
+            subj = str(ed.get("subject") or "")
+            aff = max(0, min(100, int(ed.get("affinity", 55))))
+            ang = ed.get("anger")
+            hit = False
+            for it in merged:
+                if str(it.get("session_id") or "") == sid and str(it.get("subject") or "") == subj:
+                    it["affinity"] = aff
+                    if ang is not None:
+                        it["anger"] = float(ang)
+                    it["label"] = _affinity_label_local(aff)
+                    it["last_event"] = "控制台手动调整"
+                    hit = True
+                    break
+            if not hit and sid and subj:
+                merged.append({
+                    "session_id": sid, "subject": subj, "affinity": aff,
+                    "anger": 0.0 if ang is None else float(ang), "mood": "neutral",
+                    "last_event": "控制台手动调整", "label": _affinity_label_local(aff),
+                    "updated_at": time.time(),
+                })
+        merged.sort(key=lambda x: (-int(x.get("affinity") or 0), -float(x.get("updated_at") or 0)))
+        cur["items"] = merged
         cur["updated_at"] = time.time()
         cur["source"] = "vm"
         cur["pending_edits"] = pending
@@ -133,8 +158,9 @@ def queue_relationship_edit(
                     cur.update(raw)
             except Exception:
                 pass
-        eid = int(time.time() * 1000)
         pending = list(cur.get("pending_edits") or [])
+        prev_max = max((int(e.get("edit_id") or 0) for e in pending if isinstance(e, dict)), default=0)
+        eid = max(int(time.time() * 1000), prev_max + 1)
         pending.append({"edit_id": eid, "session_id": sid, "subject": subj, "affinity": aff, "anger": ang})
         cur["pending_edits"] = pending[-30:]
         items = list(cur.get("items") or [])
@@ -971,13 +997,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 result = chat_dispatch(req_obj)
                 gen_n = len(result.get("generated_images") or [])
                 try:
-                    from bot.usage_stats import estimate_tokens, record_chat_usage
+                    from bot.usage_stats import estimate_messages_tokens, estimate_tokens, record_chat_usage
 
                     u = result.get("usage") if isinstance(result.get("usage"), dict) else {}
                     in_t = int(u.get("prompt_tokens") or 0)
                     out_t = int(u.get("completion_tokens") or 0)
                     if in_t <= 0:
-                        in_t = sum(estimate_tokens(str(m.get("content") or "")) for m in (req_obj.get("messages") or []))
+                        in_t = estimate_messages_tokens(req_obj.get("messages") or [])
                     if out_t <= 0:
                         reply_txt = str(((result.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
                         out_t = estimate_tokens(reply_txt)

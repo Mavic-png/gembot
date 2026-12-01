@@ -90,6 +90,7 @@ class BotApp:
         self._last_group_sync_sig: str = ""
         self._last_group_updated_at: int = -1
         self._seen_sync_token: int | None = None
+        self._rel_sync_lock = __import__("threading").Lock()
         self.memory_extractor = AutoMemoryExtractor(
             config,
             self.memory,
@@ -1101,26 +1102,27 @@ class BotApp:
             return []
 
         try:
-            pending = _post(0)
-            if pending:
-                max_eid = 0
-                for ed in pending:
-                    if not isinstance(ed, dict):
-                        continue
-                    eid = int(ed.get("edit_id") or 0)
-                    max_eid = max(max_eid, eid)
-                    sid = str(ed.get("session_id") or "").strip()
-                    subj = str(ed.get("subject") or "").strip()
-                    if sid and subj:
-                        self.memory.set_relationship_affinity(
-                            sid,
-                            subj,
-                            int(ed.get("affinity", 55)),
-                            anger=(None if ed.get("anger") is None else float(ed.get("anger"))),
-                        )
-                        logger.info("[rel] 已同步宿主机控制台好感度调整: %s/%s -> %s", sid, subj, ed.get("affinity"))
-                if max_eid > 0:
-                    _post(max_eid)
+            with self._rel_sync_lock:
+                pending = _post(0)
+                if pending:
+                    max_eid = 0
+                    for ed in pending:
+                        if not isinstance(ed, dict):
+                            continue
+                        eid = int(ed.get("edit_id") or 0)
+                        max_eid = max(max_eid, eid)
+                        sid = str(ed.get("session_id") or "").strip()
+                        subj = str(ed.get("subject") or "").strip()
+                        if sid and subj:
+                            self.memory.set_relationship_affinity(
+                                sid,
+                                subj,
+                                int(ed.get("affinity", 55)),
+                                anger=(None if ed.get("anger") is None else float(ed.get("anger"))),
+                            )
+                            logger.info("[rel] 已同步宿主机控制台好感度调整: %s/%s -> %s", sid, subj, ed.get("affinity"))
+                    if max_eid > 0:
+                        _post(max_eid)
         except Exception:
             pass
 

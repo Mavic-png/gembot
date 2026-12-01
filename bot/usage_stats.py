@@ -21,6 +21,29 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(cjk * 0.72 + other * 0.28))
 
 
+def estimate_messages_tokens(messages: list[Any]) -> int:
+    """估算 OpenAI messages 列表输入 Token（绝不把图片/音频 Base64 字节当成文本计数）。"""
+    total = 0
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            total += estimate_tokens(c)
+        elif isinstance(c, list):
+            for part in c:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type") or "").lower()
+                if ptype == "text":
+                    total += estimate_tokens(str(part.get("text") or ""))
+                elif ptype == "image_url":
+                    total += 260
+                elif ptype == "input_audio":
+                    total += 160
+    return total
+
+
 def _today_str() -> str:
     return _dt.datetime.now().strftime("%Y-%m-%d")
 

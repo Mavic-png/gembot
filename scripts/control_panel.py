@@ -21,6 +21,7 @@ from control_ops import (
     ROOT_DIR,
     get_status,
     run_ps_script,
+    save_deepseek_config,
     save_dotenv_key,
     set_audio_override,
     set_default_timbre,
@@ -181,6 +182,17 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 self._send_bytes(json.dumps({"ok": ok}).encode("utf-8"), "application/json")
             elif u.path == "/api/model":
                 ok, msg = set_primary_model(str(data.get("model") or ""), ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "err")
+                state.refresh_now()
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/deepseek":
+                ok, msg = save_deepseek_config(
+                    api_base=str(data.get("api_base") or ""),
+                    api_key=str(data.get("api_key") or ""),
+                    model=str(data.get("model") or ""),
+                    activate=bool(data.get("activate", True)),
+                    root=ROOT_DIR,
+                )
                 state.add_log(msg, "ok" if ok else "err")
                 state.refresh_now()
                 self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")

@@ -172,18 +172,50 @@ html, body {
 .panel-title { font-size: 12px; font-weight: 700; color: #e2e8ff; display: flex; align-items: center; gap: 6px; }
 .panel-sub { font-size: 10.5px; color: var(--muted); font-family: Consolas, monospace; }
 
-.model-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.model-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
 .chip {
-  padding: 6px 8px; border-radius: 9px; border: 1px solid var(--border);
+  padding: 6px 6px; border-radius: 8px; border: 1px solid var(--border);
   background: rgba(12, 15, 36, 0.62); color: #cbd5f5; font-size: 11px; font-weight: 600;
-  cursor: pointer; text-align: left; transition: all 0.15s ease;
+  cursor: pointer; text-align: center; transition: all 0.15s ease;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .chip:hover { border-color: var(--border-bright); background: rgba(124, 108, 255, 0.20); color: #fff; }
 .chip.active {
-  background: linear-gradient(135deg, rgba(108, 92, 255, 0.85), rgba(56, 189, 248, 0.78));
-  border-color: rgba(196, 181, 253, 0.72); color: #fff;
+  background: linear-gradient(135deg, rgba(108, 92, 255, 0.88), rgba(56, 189, 248, 0.80));
+  border-color: rgba(196, 181, 253, 0.78); color: #fff;
   box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+}
+.chip.ds-active {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.90), rgba(14, 165, 233, 0.84));
+  border-color: rgba(125, 211, 252, 0.82); color: #fff;
+  box-shadow: 0 4px 12px rgba(14, 165, 233, 0.36);
+}
+.chip.cfg-btn {
+  border-style: dashed; border-color: rgba(125, 211, 252, 0.36); color: #93c5fd;
+  background: rgba(14, 116, 144, 0.14);
+}
+.chip.cfg-btn:hover { background: rgba(56, 189, 248, 0.24); color: #fff; border-style: solid; }
+
+.sub-row {
+  display: flex; align-items: center; gap: 7px;
+}
+.sub-label {
+  font-size: 10.5px; color: var(--muted); white-space: nowrap; flex-shrink: 0;
+}
+.sub-seg {
+  flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 3px;
+  border-radius: 9px; background: rgba(8, 10, 26, 0.72); border: 1px solid var(--border);
+}
+.sub-seg.cols-2 { grid-template-columns: repeat(2, 1fr); }
+.seg-btn:disabled { opacity: 0.32; cursor: not-allowed; }
+.modal input[type="text"] {
+  width: 100%; padding: 8px 11px; border-radius: 10px;
+  background: rgba(7, 9, 22, 0.8); border: 1px solid var(--border-bright);
+  color: #fff; font-size: 12.5px; outline: none; margin-bottom: 10px;
+  font-family: Consolas, "Microsoft YaHei UI", monospace;
+}
+.field-lbl {
+  display: block; font-size: 11px; color: #cbd5f5; margin-bottom: 4px; font-weight: 600;
 }
 
 

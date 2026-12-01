@@ -3,7 +3,6 @@ let lastStatus = null;
 let logCursor = 0;
 let isBusy = false;
 let pendingModalResolve = null;
-let renderedModelsKey = "";
 let renderedTimbresKey = "";
 
 function setPill(dotId, textId, state, text) {
@@ -11,29 +10,39 @@ function setPill(dotId, textId, state, text) {
   $(textId).textContent = text;
 }
 
-function shortModelName(m) {
-  return String(m || "")
-    .replace(/^gemini-/, "")
-    .replace(/-medium$/i, " · Med")
-    .replace(/-high$/i, " · High")
-    .replace(/-low$/i, " · Low");
-}
+function renderModelControls(st) {
+  const backend = st.chat_backend || "agy";
+  const fam = st.model_family || "gemini-4-hydrogen";
+  const eff = st.thinking_effort || "low";
+  const ds = st.deepseek || {};
+  const isDs = backend === "deepseek" || fam === "deepseek";
 
-function renderModels(models, current) {
-  const key = (models || []).join(",") + "|" + current;
-  if (key === renderedModelsKey) return;
-  renderedModelsKey = key;
-  $("modelCurLabel").textContent = shortModelName(current);
-  const grid = $("modelGrid");
-  grid.innerHTML = "";
-  for (const m of (models || []).slice(0, 6)) {
-    const b = document.createElement("button");
-    b.className = "chip" + (m === current ? " active" : "");
-    b.title = m;
-    b.textContent = (m === current ? "★ " : "") + shortModelName(m);
-    b.onclick = () => switchModel(m);
-    grid.appendChild(b);
-  }
+  $("modelCurLabel").textContent = isDs
+    ? `DS · ${ds.model || "deepseek-chat"}`
+    : String(st.current_model || "").replace(/^gemini-/, "");
+
+  document.querySelectorAll("#modelGrid .chip[data-fam]").forEach((btn) => {
+    const bf = btn.dataset.fam;
+    btn.classList.remove("active", "ds-active");
+    if (bf === fam) btn.classList.add(bf === "deepseek" ? "ds-active" : "active");
+  });
+
+  $("btnDsCfg").textContent = ds.has_key ? "⚙ DS 已配" : "⚙ DS 接口";
+  $("effortRow").style.display = isDs ? "none" : "flex";
+  $("dsModeRow").style.display = isDs ? "flex" : "none";
+
+  document.querySelectorAll("#effortSeg .seg-btn").forEach((btn) => {
+    const e = btn.dataset.eff;
+    const unsupported = fam === "gemini-3.1-pro" && e === "medium";
+    btn.disabled = unsupported;
+    btn.title = unsupported ? "3.1-Pro 仅支持 Low / High" : "";
+    btn.classList.toggle("active", !isDs && e === eff);
+  });
+
+  const dsM = (ds.model || "deepseek-chat").toLowerCase();
+  document.querySelectorAll("#dsModeSeg .seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", isDs && btn.dataset.dsm === dsM);
+  });
 }
 
 function renderTimbres(timbres, current) {
@@ -102,7 +111,7 @@ function applyState(data) {
   $("segOn").classList.toggle("active", am === "on");
   $("segOff").classList.toggle("active", am === "off");
 
-  renderModels(st.models || [], st.current_model || "");
+  renderModelControls(st);
   renderTimbres(st.timbres || [], st.timbre || "");
 
   if (isBusy) {
@@ -143,6 +152,66 @@ async function switchModel(model) {
   });
   poll();
 }
+
+function openDsModal() {
+  const ds = (lastStatus && lastStatus.deepseek) || {};
+  $("dsBaseInput").value = ds.api_base || "https://api.deepseek.com/v1";
+  $("dsKeyInput").value = "";
+  $("dsKeyInput").placeholder = ds.has_key ? `已保存 (${ds.key_hint})，留空则保持不变` : "输入 DeepSeek API Key (sk-...)";
+  $("dsModelInput").value = ds.model || "deepseek-chat";
+  $("dsModal").classList.add("show");
+  setTimeout(() => ($("dsKeyInput").focus()), 40);
+}
+
+async function saveDs(activate, overrideModel) {
+  const body = {
+    api_base: overrideModel ? "" : $("dsBaseInput").value.trim(),
+    api_key: overrideModel ? "" : $("dsKeyInput").value.trim(),
+    model: overrideModel || $("dsModelInput").value.trim(),
+    activate: !!activate,
+  };
+  const res = await fetch("/api/deepseek", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (data.ok) $("dsModal").classList.remove("show");
+  poll();
+}
+
+document.querySelectorAll("#modelGrid .chip[data-fam]").forEach((btn) => {
+  btn.onclick = () => {
+    const fam = btn.dataset.fam;
+    if (fam === "deepseek") {
+      const ds = (lastStatus && lastStatus.deepseek) || {};
+      if (!ds.has_key) { openDsModal(); return; }
+      saveDs(true, ds.model || "deepseek-chat");
+      return;
+    }
+    let eff = (lastStatus && lastStatus.thinking_effort) || "low";
+    if (fam === "gemini-3.1-pro" && eff === "medium") eff = "low";
+    switchModel(`${fam}-${eff}`);
+  };
+});
+
+document.querySelectorAll("#effortSeg .seg-btn").forEach((btn) => {
+  btn.onclick = () => {
+    if (btn.disabled) return;
+    let fam = (lastStatus && lastStatus.model_family) || "gemini-4-hydrogen";
+    if (fam === "deepseek") fam = "gemini-4-hydrogen";
+    switchModel(`${fam}-${btn.dataset.eff}`);
+  };
+});
+
+document.querySelectorAll("#dsModeSeg .seg-btn").forEach((btn) => {
+  btn.onclick = () => saveDs(true, btn.dataset.dsm);
+});
+
+$("btnDsCfg").onclick = openDsModal;
+$("dsSaveUse").onclick = () => saveDs(true, "");
+$("dsSaveOnly").onclick = () => saveDs(false, "");
+$("dsCancel").onclick = () => $("dsModal").classList.remove("show");
 
 async function switchTimbre(timbre) {
   await fetch("/api/timbre", {

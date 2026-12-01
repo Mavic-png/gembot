@@ -41,6 +41,48 @@ _AGY_LOCK = threading.Lock()
 _AGY_LLM = None
 _STARTED_AT = time.time()
 _GPU_CACHE: tuple[float, dict] = (0.0, {})
+_CHAT_CFG_LOCK = threading.Lock()
+_CHAT_CFG: dict[str, str] | None = None
+
+
+def _read_dotenv_map(root: Path | None = None) -> dict[str, str]:
+    env_p = (root or ROOT_DIR) / ".env"
+    out: dict[str, str] = {}
+    if not env_p.is_file():
+        return out
+    for line in env_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def _get_chat_cfg(reload_env: bool = False) -> dict[str, str]:
+    global _CHAT_CFG
+    with _CHAT_CFG_LOCK:
+        if _CHAT_CFG is None or reload_env:
+            env = _read_dotenv_map()
+            _CHAT_CFG = {
+                "backend": (env.get("HOST_CHAT_BACKEND") or "agy").strip().lower(),
+                "ds_api_base": (env.get("DEEPSEEK_API_BASE") or "https://api.deepseek.com/v1").strip().rstrip("/"),
+                "ds_api_key": (env.get("DEEPSEEK_API_KEY") or "").strip(),
+                "ds_model": (env.get("DEEPSEEK_MODEL") or "deepseek-chat").strip(),
+            }
+        return dict(_CHAT_CFG)
+
+
+def _update_chat_cfg(**kwargs: str) -> dict[str, str]:
+    cfg = _get_chat_cfg()
+    with _CHAT_CFG_LOCK:
+        assert _CHAT_CFG is not None
+        for k, v in kwargs.items():
+            if v is not None and k in _CHAT_CFG:
+                _CHAT_CFG[k] = str(v).strip()
+        if _CHAT_CFG["ds_api_base"]:
+            _CHAT_CFG["ds_api_base"] = _CHAT_CFG["ds_api_base"].rstrip("/")
+        return dict(_CHAT_CFG)
 
 
 def _query_gpu_info() -> dict:
@@ -270,6 +312,81 @@ def chat_via_agy(req_obj: dict, llm=None) -> dict:
     return resp_obj
 
 
+def _req_needs_multimodal(req_obj: dict) -> bool:
+    for item in req_obj.get("messages") or []:
+        raw_c = item.get("content")
+        if isinstance(raw_c, list):
+            for p in raw_c:
+                if isinstance(p, dict) and str(p.get("type") or "").lower() in {"image_url", "input_audio"}:
+                    return True
+                if isinstance(p, dict) and "[allow_image_gen]" in str(p.get("text") or "").lower():
+                    return True
+        elif "[allow_image_gen]" in str(raw_c or "").lower():
+            return True
+    return False
+
+
+def chat_via_deepseek(req_obj: dict, cfg: dict[str, str]) -> dict:
+    base = (cfg.get("ds_api_base") or "https://api.deepseek.com/v1").rstrip("/")
+    api_key = (cfg.get("ds_api_key") or "").strip()
+    model = (cfg.get("ds_model") or "deepseek-chat").strip()
+    if not api_key:
+        raise ValueError("未配置 DEEPSEEK_API_KEY")
+    clean_msgs: list[dict[str, str]] = []
+    for item in req_obj.get("messages") or []:
+        role = str(item.get("role") or "user").strip().lower()
+        raw_c = item.get("content")
+        if isinstance(raw_c, list):
+            text = "\n".join(str(p.get("text") or "").strip() for p in raw_c if isinstance(p, dict) and p.get("text")).strip()
+        else:
+            text = str(raw_c or "").strip()
+        if text:
+            clean_msgs.append({"role": role if role in {"system", "user", "assistant"} else "user", "content": text})
+    if not clean_msgs:
+        raise ValueError("no messages for deepseek")
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    payload: dict = {"model": model, "messages": clean_msgs, "stream": False}
+    if "reasoner" not in model.lower():
+        payload["temperature"] = 0.85
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=90) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    content = str(msg.get("content") or "").strip()
+    if not content:
+        raise RuntimeError("DeepSeek 返回了空内容")
+    used = str(data.get("model") or model)
+    return {
+        "id": str(data.get("id") or f"chatcmpl-ds-{uuid.uuid4().hex[:10]}"),
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": f"ds/{used}",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+    }
+
+
+def chat_dispatch(req_obj: dict) -> dict:
+    cfg = _get_chat_cfg()
+    if cfg.get("backend") == "deepseek" and cfg.get("ds_api_key"):
+        if _req_needs_multimodal(req_obj):
+            print("[host-gateway] 多模态/生图请求自动借用 agy 引擎处理", flush=True)
+            return chat_via_agy(req_obj)
+        try:
+            return chat_via_deepseek(req_obj, cfg)
+        except Exception as exc:
+            print(f"[host-gateway] DeepSeek 调用异常，自动回退 agy: {exc}", flush=True)
+            return chat_via_agy(req_obj)
+    return chat_via_agy(req_obj)
+
+
 def _find_ffmpeg() -> str:
     found = shutil.which("ffmpeg")
     if found:
@@ -444,10 +561,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     active_sessions = [k for k, w in llm._workers.items() if w.alive]
             except Exception:
                 pass
+            chat_cfg = _get_chat_cfg()
             payload = {
-                "ok": agy_ok or _probe_port(8137),
+                "ok": agy_ok or _probe_port(8137) or bool(chat_cfg.get("ds_api_key")),
                 "agy_ready": agy_ok,
                 "agy_models": agy_models,
+                "chat_backend": chat_cfg.get("backend", "agy"),
+                "ds_model": chat_cfg.get("ds_model", "deepseek-chat"),
                 "active_sessions": active_sessions,
                 "breeze_8137": _probe_port(8137),
                 "rvc_8141": _probe_port(8141),
@@ -478,10 +598,26 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     if not target_m:
                         self._send(400, json.dumps({"ok": False, "message": "缺少 model 参数"}, ensure_ascii=False).encode("utf-8"), "application/json")
                         return
+                    _update_chat_cfg(backend="agy")
                     llm = _get_agy_llm()
                     chosen = llm.set_primary_model(target_m)
                     print(f"[host-gateway] 热切换主力模型 -> {chosen} (候选链: {llm.models})", flush=True)
                     body = json.dumps({"ok": True, "model": chosen, "models": list(llm.models), "message": f"网关已实时切换主力模型为 {chosen}"}, ensure_ascii=False).encode("utf-8")
+                    self._send(200, body, "application/json")
+                    return
+                if act == "set_deepseek":
+                    upd: dict[str, str] = {}
+                    if req_obj.get("activate"):
+                        upd["backend"] = "deepseek"
+                    if req_obj.get("api_base") is not None:
+                        upd["ds_api_base"] = str(req_obj.get("api_base") or "")
+                    if req_obj.get("api_key"):
+                        upd["ds_api_key"] = str(req_obj.get("api_key") or "")
+                    if req_obj.get("model") is not None:
+                        upd["ds_model"] = str(req_obj.get("model") or "deepseek-chat")
+                    cur = _update_chat_cfg(**upd)
+                    print(f"[host-gateway] 热更新 DeepSeek 配置 backend={cur['backend']} model={cur['ds_model']}", flush=True)
+                    body = json.dumps({"ok": True, "backend": cur["backend"], "ds_model": cur["ds_model"]}, ensure_ascii=False).encode("utf-8")
                     self._send(200, body, "application/json")
                     return
                 ok, msg, should_exit = handle_host_control(act)
@@ -520,7 +656,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length") or 0)
                 req_obj = json.loads(self.rfile.read(length).decode("utf-8"))
                 t0 = time.time()
-                result = chat_via_agy(req_obj)
+                result = chat_dispatch(req_obj)
                 gen_n = len(result.get("generated_images") or [])
                 print(
                     f"[host-gateway] /chat OK model={result.get('model')} gen_imgs={gen_n} ({time.time()-t0:.1f}s)",

@@ -150,6 +150,11 @@ def get_status(root: Path = ROOT_DIR) -> dict:
     vmx_path = env.get("VMWARE_VMX", "")
     quiet, quiet_label = is_quiet_hours(root)
     cur_model, models = _read_models_list(root)
+    family, effort = split_agy_model(cur_model)
+    backend = (env.get("HOST_CHAT_BACKEND") or "agy").strip().lower()
+    ds_info = get_deepseek_status(root)
+    if backend == "deepseek" and not ds_info["has_key"]:
+        backend = "agy"
     cur_timbre, timbres = _read_voice_timbres(root)
     return {
         "gateway_port": gw_port,
@@ -165,8 +170,13 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "quiet": quiet,
         "quiet_label": quiet_label,
         "audio_mode": get_audio_override(root),
-        "current_model": cur_model,
+        "chat_backend": backend,
+        "model_family": "deepseek" if backend == "deepseek" else family,
+        "thinking_effort": effort,
+        "current_model": ds_info["model"] if backend == "deepseek" else cur_model,
+        "agy_current_model": cur_model,
         "models": models,
+        "deepseek": ds_info,
         "timbre": cur_timbre,
         "timbres": timbres,
         "gpu": query_gpu_info(),
@@ -295,6 +305,55 @@ def _read_models_list(root: Path = ROOT_DIR) -> tuple[str, list[str]]:
     return current, merged
 
 
+def split_agy_model(model: str) -> tuple[str, str]:
+    s = (model or "gemini-4-hydrogen-low").strip()
+    for suf in ("-low", "-medium", "-high", "-xhigh"):
+        if s.lower().endswith(suf):
+            return s[: -len(suf)], suf[1:]
+    return s, "low"
+
+
+def _mask_key(key: str) -> str:
+    k = (key or "").strip()
+    if not k:
+        return ""
+    if len(k) <= 8:
+        return "***"
+    return f"{k[:4]}***{k[-4:]}"
+
+
+def get_deepseek_status(root: Path = ROOT_DIR) -> dict:
+    env = read_dotenv(root)
+    key = (env.get("DEEPSEEK_API_KEY") or "").strip()
+    return {
+        "api_base": (env.get("DEEPSEEK_API_BASE") or "https://api.deepseek.com/v1").strip(),
+        "model": (env.get("DEEPSEEK_MODEL") or "deepseek-chat").strip(),
+        "has_key": bool(key),
+        "key_hint": _mask_key(key),
+    }
+
+
+def _post_gateway_control(payload: dict, root: Path = ROOT_DIR) -> bool:
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if not port_open(gw_port):
+        return False
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{gw_port}/host/control",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener.open(req, timeout=3.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def set_primary_model(model_name: str, root: Path = ROOT_DIR) -> tuple[bool, str]:
     target = (model_name or "").strip()
     if not target:
@@ -302,26 +361,51 @@ def set_primary_model(model_name: str, root: Path = ROOT_DIR) -> tuple[bool, str
     env = read_dotenv(root)
     existing = [x.strip() for x in (env.get("AGY_MODELS") or "").split(",") if x.strip()]
     reordered = [target] + [m for m in existing if m != target]
+    save_dotenv_key("HOST_CHAT_BACKEND", "agy", root)
     save_dotenv_key("AGY_MODELS", ",".join(reordered), root)
 
-    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if _post_gateway_control({"action": "set_model", "model": target}, root):
+        return True, f"已实时热切 Gemini 主力模型为「{target}」并保存到 .env。"
+    env2 = read_dotenv(root)
+    gw_port = int(env2.get("VOICE_GATEWAY_PORT") or 8142) if str(env2.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
     if port_open(gw_port):
-        import urllib.request
+        return True, f"已保存主力模型「{target}」到 .env；请点一次「仅重启网关」使当前运行中的旧网关生效。"
+    return True, f"已保存主力模型为「{target}」（启动网关后自动生效）。"
 
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{gw_port}/host/control",
-            data=json.dumps({"action": "set_model", "model": target}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with opener.open(req, timeout=3.0) as resp:
-                if resp.status == 200:
-                    return True, f"主力模型已实时热切为「{target}」并写入 .env（下条消息即刻生效）。"
-        except Exception:
-            return True, f"已写入 .env 主力模型「{target}」；当前运行中的旧版网关需点一次「仅重启网关」立即生效。"
-    return True, f"已保存主力模型为「{target}」（下次启动网关自动生效）。"
+
+def save_deepseek_config(
+    api_base: str = "",
+    api_key: str = "",
+    model: str = "",
+    activate: bool = True,
+    root: Path = ROOT_DIR,
+) -> tuple[bool, str]:
+    env = read_dotenv(root)
+    base = (api_base or env.get("DEEPSEEK_API_BASE") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    mdl = (model or env.get("DEEPSEEK_MODEL") or "deepseek-chat").strip()
+    effective_key = api_key.strip() or (env.get("DEEPSEEK_API_KEY") or "").strip()
+    if activate and not effective_key:
+        return False, "请先填写 DeepSeek API Key 再切换到 DeepSeek。"
+
+    save_dotenv_key("DEEPSEEK_API_BASE", base, root)
+    save_dotenv_key("DEEPSEEK_MODEL", mdl, root)
+    if api_key.strip():
+        save_dotenv_key("DEEPSEEK_API_KEY", api_key.strip(), root)
+    if activate:
+        save_dotenv_key("HOST_CHAT_BACKEND", "deepseek", root)
+
+    pushed = _post_gateway_control(
+        {"action": "set_deepseek", "api_base": base, "api_key": api_key.strip(), "model": mdl, "activate": activate},
+        root,
+    )
+    if activate:
+        if pushed:
+            return True, f"已实时热切到 DeepSeek「{mdl}」（接口：{base}），多模态看图/生图仍自动借用 Gemini 兜底。"
+        gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+        if port_open(gw_port):
+            return True, f"DeepSeek「{mdl}」配置已写入 .env；请点一次「仅重启网关」让当前运行中的网关加载新代码生效。"
+        return True, f"DeepSeek「{mdl}」配置已保存（启动网关后自动生效）。"
+    return True, f"已保存 DeepSeek 接口配置（{base} | {mdl}）。"
 
 
 def _read_voice_timbres(root: Path = ROOT_DIR) -> tuple[str, list[str]]:

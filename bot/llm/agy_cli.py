@@ -317,7 +317,12 @@ class AgyCLILLM(BaseLLM):
         return {}
 
     async def _run_once_meta(
-        self, model: str, prompt: str, *, timeout_sec: int | None = None
+        self,
+        model: str,
+        prompt: str,
+        *,
+        timeout_sec: int | None = None,
+        auto_approve: bool = False,
     ) -> tuple[bool, str, str, str]:
         t_lim = int(timeout_sec or self.timeout_sec)
         args = [
@@ -334,6 +339,8 @@ class AgyCLILLM(BaseLLM):
             "--print-timeout",
             f"{t_lim}s",
         ]
+        if auto_approve:
+            args.append("--dangerously-skip-permissions")
         proc = await asyncio.create_subprocess_exec(
             *args,
             cwd=str(self.sandbox_dir),
@@ -517,11 +524,11 @@ class AgyCLILLM(BaseLLM):
                 prompt = f"{system_prompt}\n\n{user_message.content}"
                 ok, reply, err = await self._run_once(model, prompt)
             elif want_img_gen:
-                # stream-json 常驻模式会挂起异步子代理，生图轮次改走单次 -p 模式确保稳定出图
+                # stream-json 常驻模式会挂起异步子代理，生图轮次改走单次 -p + always-proceed 模式确保稳定出图
                 prompt = self._build_prompt(system_prompt, history, user_message)
                 t_ask = time.time()
                 ok, raw_reply, err, conv_id = await self._run_once_meta(
-                    model, prompt, timeout_sec=max(self.timeout_sec, 120)
+                    model, prompt, timeout_sec=max(self.timeout_sec, 120), auto_approve=True
                 )
                 reply = raw_reply
                 if ok:
@@ -531,6 +538,10 @@ class AgyCLILLM(BaseLLM):
                         last_generated_images = _IMG_PATH_RE.findall(raw_reply)
 
                     gen_imgs = self._collect_generated_images(_RunRef(), t_ask)  # type: ignore[arg-type]
+                    print(
+                        f"[agy-imggen] model={model} conv={conv_id} ok={ok} imgs={len(gen_imgs)}",
+                        flush=True,
+                    )
                     reply = strip_leaked_image_paths(raw_reply, drop_interim=True)
                     if not reply and gen_imgs:
                         reply = "哼，拿去吧，才不是特意给你画的呢"

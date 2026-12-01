@@ -477,7 +477,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._send(200 if ok else 400, body, "application/json")
                 if should_exit:
                     print("[host-gateway] 收到远程 restart 指令，0.6s 后退出等待看门狗自动拉起...", flush=True)
-                    threading.Timer(0.6, lambda: os._exit(0)).start()
+
+                    def _clean_exit() -> None:
+                        try:
+                            if _AGY_LLM is not None:
+                                _AGY_LLM.close_sync()
+                        finally:
+                            os._exit(0)
+
+                    threading.Timer(0.6, _clean_exit).start()
             except Exception as exc:
                 self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
             return
@@ -545,6 +553,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8142)
     args = parser.parse_args()
     os.environ.setdefault("PYTHONUTF8", "1")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     print(f"[host-gateway] 监听 {args.host}:{args.port} -> agy CLI + Breeze(:8137) + RVC(:8141)", flush=True)
     threading.Thread(target=_bg_warmup, daemon=True).start()
     ThreadingHTTPServer((args.host, args.port), GatewayHandler).serve_forever()

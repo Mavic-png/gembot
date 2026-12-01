@@ -1516,7 +1516,9 @@ class TestCore(unittest.TestCase):
             self.assertNotIn("调用 generate_image", p1)
 
             cleaned = strip_leaked_image_paths(
-                "哼，拿去吧！\n[GEN_IMG:C:\\Users\\74005\\.gemini\\antigravity-cli\\brain\\abc\\cat.jpg]"
+                "I've started generating the image; I'll send it over as soon as it's ready.\n"
+                "哼，拿去吧！\n[GEN_IMG:C:\\Users\\74005\\.gemini\\antigravity-cli\\brain\\abc\\cat.jpg]",
+                drop_interim=True,
             )
             self.assertEqual(cleaned, "哼，拿去吧！")
 

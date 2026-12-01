@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ..config import BotConfig
 from ..models import ChatMessage, LLMResult
-from .agy_stream import AgyStreamWorker
+from .agy_stream import AgyStreamWorker, _IMG_PATH_RE, strip_leaked_image_paths
 from .base import BaseLLM
 
 logger = logging.getLogger(__name__)
@@ -316,7 +316,10 @@ class AgyCLILLM(BaseLLM):
                 return data
         return {}
 
-    async def _run_once(self, model: str, prompt: str) -> tuple[bool, str, str]:
+    async def _run_once_meta(
+        self, model: str, prompt: str, *, timeout_sec: int | None = None
+    ) -> tuple[bool, str, str, str]:
+        t_lim = int(timeout_sec or self.timeout_sec)
         args = [
             self.agy_bin,
             "-p",
@@ -329,7 +332,7 @@ class AgyCLILLM(BaseLLM):
             "json",
             "--disable-slash-commands",
             "--print-timeout",
-            f"{self.timeout_sec}s",
+            f"{t_lim}s",
         ]
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -342,22 +345,27 @@ class AgyCLILLM(BaseLLM):
         try:
             stdout_b, stderr_b = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=self.timeout_sec + 15,
+                timeout=t_lim + 15,
             )
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
-            return False, "", f"timeout({self.timeout_sec}s)"
+            return False, "", f"timeout({t_lim}s)", ""
 
         stdout = stdout_b.decode("utf-8", errors="replace")
         stderr = stderr_b.decode("utf-8", errors="replace")
         payload = self._parse_json_output(stdout)
         reply = str(payload.get("response", "") or "").strip()
+        conv_id = str(payload.get("conversation_id", "") or "").strip()
         status = str(payload.get("status", "") or "").upper()
         err = str(payload.get("error", "") or stderr.strip())
         if proc.returncode == 0 and reply and status != "ERROR":
-            return True, reply, ""
-        return False, reply, err[:300]
+            return True, reply, "", conv_id
+        return False, reply, err[:300], conv_id
+
+    async def _run_once(self, model: str, prompt: str) -> tuple[bool, str, str]:
+        ok, reply, err, _cid = await self._run_once_meta(model, prompt)
+        return ok, reply, err
 
     def _build_followup_prompt(
         self,
@@ -501,12 +509,31 @@ class AgyCLILLM(BaseLLM):
         user_message: ChatMessage,
     ) -> LLMResult:
         is_utility = (system_prompt or "").lstrip().startswith("[UTILITY_TASK]")
+        want_img_gen = (not is_utility) and ("[ALLOW_IMAGE_GEN]" in (user_message.content or ""))
         errors: list[str] = []
         for model in self._ordered_candidates():
             gen_imgs: list[str] = []
             if is_utility:
                 prompt = f"{system_prompt}\n\n{user_message.content}"
                 ok, reply, err = await self._run_once(model, prompt)
+            elif want_img_gen:
+                # stream-json 常驻模式会挂起异步子代理，生图轮次改走单次 -p 模式确保稳定出图
+                prompt = self._build_prompt(system_prompt, history, user_message)
+                t_ask = time.time()
+                ok, raw_reply, err, conv_id = await self._run_once_meta(
+                    model, prompt, timeout_sec=max(self.timeout_sec, 120)
+                )
+                reply = raw_reply
+                if ok:
+                    class _RunRef:
+                        conversation_id = conv_id
+                        last_subagent_conv_ids: list[str] = []
+                        last_generated_images = _IMG_PATH_RE.findall(raw_reply)
+
+                    gen_imgs = self._collect_generated_images(_RunRef(), t_ask)  # type: ignore[arg-type]
+                    reply = strip_leaked_image_paths(raw_reply, drop_interim=True)
+                    if not reply and gen_imgs:
+                        reply = "哼，拿去吧，才不是特意给你画的呢"
             else:
                 ok, reply, err, gen_imgs = await asyncio.to_thread(
                     self._ask_stream_sync, model, system_prompt, history, user_message

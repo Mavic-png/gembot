@@ -202,6 +202,28 @@ def _resolve_bilibili_id(url: str, opener: urllib.request.OpenerDirector, timeou
     return (mb.group(1) if mb else ""), (ma.group(1) if ma else "")
 
 
+def _fetch_bilibili_hot_comments(aid: Any, opener: urllib.request.OpenerDirector, timeout: float = 2.2) -> list[str]:
+    if not aid:
+        return []
+    try:
+        req = urllib.request.Request(
+            f"https://api.bilibili.com/x/v2/reply/main?type=1&oid={aid}&mode=3&ps=3",
+            headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+        )
+        with opener.open(req, timeout=timeout) as resp:
+            payload = json.loads(_read_decoded_resp(resp, 32768))
+        replies = ((payload.get("data") or {}).get("replies") or [])[:3]
+        out: list[str] = []
+        for r in replies:
+            msg = re.sub(r"\s+", " ", str(((r.get("content") or {}).get("message")) or "")).strip()
+            likes = _fmt_count(r.get("like"))
+            if msg:
+                out.append(f"「{msg[:75]}」" + (f"({likes}赞)" if likes else ""))
+        return out
+    except Exception:
+        return []
+
+
 def _fetch_bilibili_sync(url: str, timeout: float = 4.5) -> str:
     opener = _build_opener()
     bvid, aid = _resolve_bilibili_id(url, opener, timeout)
@@ -216,7 +238,18 @@ def _fetch_bilibili_sync(url: str, timeout: float = 4.5) -> str:
     with opener.open(req, timeout=timeout) as resp:
         payload = json.loads(_read_decoded_resp(resp, 65536))
     if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
-        return format_bilibili_view(payload["data"])
+        vdata = payload["data"]
+        base_txt = format_bilibili_view(vdata)
+        extras: list[str] = []
+        pages = vdata.get("pages") or []
+        if isinstance(pages, list) and len(pages) > 1:
+            parts = [str(p.get("part") or "").strip() for p in pages[:4] if p.get("part")]
+            if parts:
+                extras.append("分P：" + " / ".join(parts))
+        hots = _fetch_bilibili_hot_comments(vdata.get("aid") or aid, opener, min(2.2, timeout))
+        if hots:
+            extras.append("热评：" + " | ".join(hots))
+        return (base_txt + "\n" + "\n".join(extras)) if extras else base_txt
     return ""
 
 
@@ -260,6 +293,9 @@ def _fetch_generic_page_sync(url: str, timeout: float = 4.0, proxy: str = "") ->
         lines.append(f"作者：{meta['author']}")
     if meta["desc"] and meta["desc"] != meta["title"]:
         lines.append(f"简介：{meta['desc']}")
+    body_snip = extract_article_body(raw, max_chars=460)
+    if body_snip and body_snip not in (meta["desc"] or "") and len(body_snip) >= 40:
+        lines.append(f"正文摘录：{body_snip}")
     return "\n".join(lines)
 
 

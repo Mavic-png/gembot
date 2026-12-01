@@ -82,6 +82,7 @@ class BotApp:
         self._busy_sessions: set[str] = set()
         self._pending_inbox: dict[str, list[IncomingMessage]] = {}
         self._last_chat_image: dict[str, Path] = {}
+        self._last_chat_raw_media: dict[str, Path] = {}
         self.restart_requested = False
         self.hard_exit_on_restart = False
         self._group_sync_task: asyncio.Task | None = None
@@ -323,6 +324,30 @@ class BotApp:
         )
         if msg.image_paths:
             self._last_chat_image[msg.session_id] = msg.image_paths[-1]
+        if isinstance(msg.raw, dict) and msg.raw.get("raw_media_path"):
+            rp = Path(str(msg.raw["raw_media_path"]))
+            if rp.is_file():
+                self._last_chat_raw_media[msg.session_id] = rp
+        if cmd_low in {"/偷图", "/steal"} or cmd_low.startswith(("/偷图 ", "/steal ")):
+            if not is_admin:
+                await self.channel.send_text(msg.session_id, "哼，只有主人才能往本小姐的表情包弹药库塞图！")
+                return
+            parts = msg.text.strip().split(maxsplit=1)
+            cat = parts[1].strip() if len(parts) > 1 else "collected"
+            src: Path | None = None
+            if isinstance(msg.raw, dict) and msg.raw.get("raw_media_path"):
+                cand = Path(str(msg.raw["raw_media_path"]))
+                if cand.is_file():
+                    src = cand
+            if src is None and msg.image_paths:
+                src = msg.image_paths[-1]
+            if src is None:
+                src = self._last_chat_raw_media.get(msg.session_id) or self._last_chat_image.get(msg.session_id)
+            _ok, _saved, reply = self.memes.steal_meme(src, category=cat) if src is not None else (
+                False, None, "还没看到要偷的图呢，先引用一张表情包/动图再发 `/偷图` 或 `/偷图 生气` 吧~"
+            )
+            await self.channel.send_text(msg.session_id, reply)
+            return
         if cmd_low in {"/ping", "/brief"} or cmd_low == "/host" or cmd_low.startswith("/host ") or cmd_low == "/update" or cmd_low.startswith("/update "):
             if not is_admin:
                 await self.channel.send_text(msg.session_id, "哼，你谁啊也敢动本小姐的后台开关？一边玩去！💢")

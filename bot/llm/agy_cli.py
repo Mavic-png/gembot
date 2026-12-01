@@ -262,6 +262,10 @@ class AgyCLILLM(BaseLLM):
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
                 lines.append(f"- {rel}")
+            if any("anim_" in r for r in staged_imgs):
+                lines.append("（说明：带 1-4 序号的 2x2 宫格图是对方发来的 GIF 动图/动态表情包按时间抽出的 4 帧，请按 1→2→3→4 看懂动作变化再接梗！）")
+            if any("vid_" in r for r in staged_imgs):
+                lines.append("（说明：带 1-6 序号的 3x2 宫格图是对方发来的短视频按时间抽出的 6 帧故事板，请按 1→6 看懂视频内容再吐槽！）")
         elif any(t in user_message.content for t in ("[发送了一张图片]", "[发送了一个表情包]", "[图片]", "[图片/卡片消息]")):
             lines.append("（注意：对方发来或引用的图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来或让对方重发一下，绝不要瞎编画面内容或拿之前聊过的旧图片来充数！）")
         if staged_auds:
@@ -426,6 +430,10 @@ class AgyCLILLM(BaseLLM):
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
                 lines.append(f"- {rel}")
+            if any("anim_" in r for r in staged_imgs):
+                lines.append("（说明：带 1-4 序号的 2x2 宫格图是对方发来的 GIF 动图/动态表情包按时间抽出的 4 帧，请按 1→2→3→4 看懂动作变化再接梗！）")
+            if any("vid_" in r for r in staged_imgs):
+                lines.append("（说明：带 1-6 序号的 3x2 宫格图是对方发来的短视频按时间抽出的 6 帧故事板，请按 1→6 看懂视频内容再吐槽！）")
         elif any(t in user_message.content for t in ("[发送了一张图片]", "[发送了一个表情包]", "[图片]", "[图片/卡片消息]")):
             lines.append("（注意：对方发来或引用的图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来或让对方重发一下，绝不要瞎编画面内容或拿之前聊过的旧图片来充数！）")
         if staged_auds:

@@ -1541,6 +1541,81 @@ class TestCore(unittest.TestCase):
             found = agy._collect_generated_images(StubWorker(), t_ask, brain_roots=[brain_root])  # type: ignore[arg-type]
             self.assertEqual(found, [str(gen_jpg)])
 
+    def test_six_multimodal_upgrades_suite(self) -> None:
+        import zipfile
+        from bot.channels.wx4_channel import _format_appmsg_card
+        from bot.media_tools import (
+            extract_emoji_cdn_url,
+            extract_file_text,
+            make_animated_storyboard,
+            parse_merged_chat_record,
+        )
+        from bot.memes import MemeManager
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Emoji CDN extraction & private URL rejection
+            xml_emo = '<msg><emoji cdnurl="https://wx.qpic.cn/st/demo.gif?a=1&amp;b=2" /></msg>'
+            self.assertEqual(extract_emoji_cdn_url(xml_emo), "https://wx.qpic.cn/st/demo.gif?a=1&b=2")
+            self.assertEqual(extract_emoji_cdn_url('<emoji cdnurl="http://127.0.0.1/x.gif" />'), "")
+
+            # 1b. Multi-frame GIF -> 2x2 storyboard JPEG
+            gif_path = root / "funny.gif"
+            try:
+                from PIL import Image
+
+                frames = [Image.new("RGB", (120, 90), col) for col in ((220, 50, 50), (50, 200, 50), (50, 80, 220), (220, 200, 50))]
+                frames[0].save(gif_path, save_all=True, append_images=frames[1:], duration=100, loop=0)
+                sb = make_animated_storyboard(gif_path, root / "out")
+                self.assertIsNotNone(sb)
+                assert sb is not None and sb.is_file()
+                with Image.open(sb) as out_im:
+                    self.assertGreater(out_im.width, 500)
+            except ImportError:
+                gif_path.write_bytes(b"GIF89a" + b"\x00" * 32)
+
+            # 2. Merged chat record XML unpacking (HTML-escaped nested <recordinfo>)
+            merged_xml = (
+                "<msg><appmsg><title>群聊的聊天记录</title><type>19</type>"
+                "<recorditem>&lt;recordinfo&gt;&lt;title&gt;吃瓜现场&lt;/title&gt;&lt;datalist&gt;"
+                "&lt;dataitem datatype=&quot;1&quot;&gt;&lt;sourcename&gt;阿伟&lt;/sourcename&gt;&lt;datadesc&gt;昨晚排位十连跪&lt;/datadesc&gt;&lt;/dataitem&gt;"
+                "&lt;dataitem datatype=&quot;2&quot;&gt;&lt;sourcename&gt;小红&lt;/sourcename&gt;&lt;datadesc&gt;&lt;/datadesc&gt;&lt;/dataitem&gt;"
+                "&lt;/datalist&gt;&lt;/recordinfo&gt;</recorditem></appmsg></msg>"
+            )
+            unpacked = parse_merged_chat_record(merged_xml)
+            self.assertIn("吃瓜现场", unpacked)
+            self.assertIn("阿伟: 昨晚排位十连跪", unpacked)
+            self.assertIn("小红: [图片]", unpacked)
+            self.assertEqual(_format_appmsg_card(merged_xml), unpacked)
+
+            # 5. File reading (UTF-8 txt + GBK log + DOCX)
+            txt_p = root / "err.log"
+            txt_p.write_bytes("报错详情：数据库连接超时".encode("gbk"))
+            txt_out = extract_file_text(txt_p)
+            self.assertIn("err.log", txt_out)
+            self.assertIn("数据库连接超时", txt_out)
+
+            docx_p = root / "note.docx"
+            with zipfile.ZipFile(docx_p, "w") as zf:
+                zf.writestr(
+                    "word/document.xml",
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    "<w:body><w:p><w:r><w:t>氢基米周报总结</w:t></w:r></w:p></w:body></w:document>",
+                )
+            self.assertIn("氢基米周报总结", extract_file_text(docx_p))
+
+            # 6. Steal animated GIF meme & deduplication
+            cfg = BotConfig(root_dir=root)
+            mm = MemeManager(cfg)
+            ok1, saved1, msg1 = mm.steal_meme(gif_path, category="生气")
+            self.assertTrue(ok1)
+            assert saved1 is not None and saved1.suffix == ".gif" and saved1.parent.name == "angry"
+            self.assertIn("动态表情包", msg1)
+            ok2, _saved2, msg2 = mm.steal_meme(gif_path, category="angry")
+            self.assertFalse(ok2)
+            self.assertIn("早就偷进", msg2)
+            self.assertIn(saved1, mm.scan_catalog().get("angry", []))
+
 
 if __name__ == "__main__":
     unittest.main()

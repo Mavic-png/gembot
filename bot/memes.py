@@ -183,3 +183,44 @@ class MemeManager:
         recent.append(str(chosen))
         self._last_sent_turn[session_id] = turn
         return chosen
+
+
+    _CAT_ALIAS = {
+        "生气": "angry", "炸毛": "angry", "气": "angry", "怒": "angry",
+        "开心": "happy", "笑": "happy", "乐": "happy", "哈哈": "happy",
+        "得意": "smug", "嘲讽": "smug", "嚣张": "smug", "阴阳": "smug",
+        "害羞": "shy", "撒娇": "shy", "贴贴": "shy",
+        "摸鱼": "lazy", "摆烂": "lazy", "困": "lazy", "懒": "lazy",
+        "收藏": "collected", "默认": "collected", "动图": "collected",
+    }
+
+    def steal_meme(self, src_path: Path, category: str = "collected") -> tuple[bool, Path | None, str]:
+        """将群友发来的静图或 GIF 动图表情包收藏进氢基米弹药库（按 SHA-256 去重）。"""
+        import hashlib
+        import shutil
+
+        if not src_path or not src_path.is_file():
+            return False, None, "没找到可偷的图片或动图，先引用那张图/表情再发 `/偷图` 吧~"
+        ext = src_path.suffix.lower()
+        if ext not in _IMAGE_EXTS:
+            return False, None, f"不支持收藏这种格式 ({ext or '未知'})。"
+        raw_cat = (category or "collected").strip()
+        cat = self._CAT_ALIAS.get(raw_cat, raw_cat)
+        cat = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fa5]", "", cat)[:24] or "collected"
+
+        settings = self.load_settings()
+        base = self.config.resolve_path(settings.get("memes_dir") or "config/memes")
+        cat_dir = base / cat
+        cat_dir.mkdir(parents=True, exist_ok=True)
+
+        data = src_path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()[:12]
+        for existing in cat_dir.iterdir():
+            if existing.is_file() and existing.suffix.lower() in _IMAGE_EXTS:
+                if existing.stem.endswith(digest):
+                    return False, existing, f"这张图本小姐早就偷进「{cat}」啦，不用重复收~"
+        dst = cat_dir / f"stolen_{digest}{ext}"
+        shutil.copy2(src_path, dst)
+        total = sum(1 for p in cat_dir.iterdir() if p.is_file() and p.suffix.lower() in _IMAGE_EXTS)
+        kind = "动态表情包" if ext == ".gif" else "表情包"
+        return True, dst, f"嘿嘿，这张{kind}归本小姐了！已收进「{cat}」弹药库（当前共 {total} 张）~"

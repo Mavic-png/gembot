@@ -27,8 +27,9 @@ _PAT_ACTOR_RE = re.compile(r'^[“"「]?(.+?)[”"」]?\s*拍了拍\s*[“"「]?
 _MEDIA_REF_HINTS = (
     "图", "截", "照片", "看", "评", "评价", "上面", "刚发", "这个", "这啥",
     "语音", "听", "声音", "说的啥", "排轴", "配队", "阵容", "面板", "含金量",
+    "视频", "动图", "表情", "文件", "文档", "记录", "吃瓜", "偷图",
 )
-_FOLLOWUP_MEDIA_TYPES = frozenset({"image", "emotion", "voice"})
+_FOLLOWUP_MEDIA_TYPES = frozenset({"image", "emotion", "voice", "video", "file"})
 _FOLLOWUP_MEDIA_WINDOW_SEC = 20.0
 _FOLLOWUP_DEBOUNCE_GRACE_SEC = 4.9
 _FOLLOWUP_PLACEHOLDERS = frozenset({
@@ -69,7 +70,12 @@ def _extract_card_url(xml_text: str) -> str:
 
 
 def _format_appmsg_card(xml_text: str) -> str:
-    """提取微信分享卡片 / B站(含小程序) / 公众号 / 视频号卡片的标题、来源、简介与链接。"""
+    """提取合并转发聊天记录、微信分享卡片 / B站(含小程序) / 公众号 / 视频号卡片摘要。"""
+    from ..media_tools import parse_merged_chat_record
+
+    merged = parse_merged_chat_record(xml_text)
+    if merged:
+        return merged
     low = (xml_text or "").lower()
     if "<finderfeed" in low:
         ff = _xml_tag(xml_text, "finderFeed") or xml_text
@@ -218,6 +224,7 @@ class WX4DesktopChannel(BaseChannel):
         self._group_last_chime: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
         self._group_free_chat: dict[str, bool] = {}
+        self._last_raw_media: dict[str, Path] = {}
         self._group_logger: Any = None
         self._ui_executor: ThreadPoolExecutor | None = None
         self._ui_com_inited: bool = False
@@ -566,8 +573,122 @@ class WX4DesktopChannel(BaseChannel):
             return Path(saved)
         return None
 
-    async def _extract_incoming_media(self, msg: Any, chat: Any, mtype: str) -> tuple[list[Path], list[Path]]:
-        if mtype not in {"image", "emotion", "voice"}:
+    def _download_db_video_sync(self, wxid: str, local_id: int, msg: Any) -> Path | None:
+        md = self._ensure_media_downloader()
+        if md is not None and wxid:
+            for fn_name in ("download_video", "download_media"):
+                fn = getattr(md, fn_name, None)
+                if callable(fn):
+                    try:
+                        saved = fn(wxid, int(local_id), save_dir=str(self._incoming_img_dir))
+                        if saved and Path(saved).is_file():
+                            return Path(saved)
+                    except Exception:
+                        pass
+        for fn_name in ("download", "save_video"):
+            fn = getattr(msg, fn_name, None)
+            if callable(fn):
+                try:
+                    saved = fn(str(self._incoming_img_dir))
+                    if saved and Path(saved).is_file():
+                        return Path(saved)
+                except Exception:
+                    pass
+        return None
+
+    def _download_db_file_sync(self, wxid: str, local_id: int, msg: Any) -> Path | None:
+        md = self._ensure_media_downloader()
+        if md is not None and wxid:
+            for fn_name in ("download_file", "download_attach"):
+                fn = getattr(md, fn_name, None)
+                if callable(fn):
+                    try:
+                        saved = fn(wxid, int(local_id), save_dir=str(self._incoming_img_dir))
+                        if saved and Path(saved).is_file():
+                            return Path(saved)
+                    except Exception:
+                        pass
+        for fn_name in ("download", "save_file"):
+            fn = getattr(msg, fn_name, None)
+            if callable(fn):
+                try:
+                    saved = fn(str(self._incoming_img_dir))
+                    if saved and Path(saved).is_file():
+                        return Path(saved)
+                except Exception:
+                    pass
+        return None
+
+    def _video_to_storyboard_sync(self, video_path: Path) -> Path | None:
+        from ..media_tools import make_video_storyboard
+        from ..sync_client import derive_gateway_origin
+
+        local_sb = make_video_storyboard(video_path, self._incoming_img_dir)
+        if local_sb is not None and local_sb.is_file():
+            return local_sb
+        origin = derive_gateway_origin(self.config.openai_api_base)
+        if not origin or video_path.stat().st_size > 24 * 1024 * 1024:
+            return None
+        import urllib.request
+
+        req = urllib.request.Request(
+            f"{origin}/media/video_storyboard",
+            data=video_path.read_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=35) as resp:
+                jpg = resp.read()
+            if jpg[:3] == b"\xff\xd8\xff":
+                out = self._incoming_img_dir / f"vid_{video_path.stem}_{uuid.uuid4().hex[:6]}.jpg"
+                out.write_bytes(jpg)
+                return out
+        except Exception as exc:
+            logger.debug("[wx4] 宿主机短视频抽帧失败: %s", exc)
+        return None
+
+    def _prepare_visual_image(self, raw_path: Path, chat_key: str = "") -> Path:
+        """记住原图（供 /偷图 保留原始 GIF/高清图），若为动图则生成 2x2 关键帧连环画供视觉模型理解。"""
+        if chat_key:
+            self._last_raw_media[chat_key] = raw_path
+        if raw_path.suffix.lower() in {".gif", ".webp"}:
+            from ..media_tools import make_animated_storyboard
+
+            sb = make_animated_storyboard(raw_path, self._incoming_img_dir)
+            if sb is not None and sb.is_file():
+                logger.info("[wx4] 已将动图 %s 抽帧拼为 2x2 连环画: %s", raw_path.name, sb.name)
+                return sb
+        return raw_path
+
+    async def _extract_incoming_file_text(self, msg: Any, chat: Any, mtype: str) -> str:
+        if mtype != "file":
+            return ""
+        from ..media_tools import extract_file_text
+
+        loop = asyncio.get_running_loop()
+        wxid = str(getattr(chat, "_wxid", "") or "")
+        local_id = getattr(msg, "local_id", None)
+        for attempt in range(3):
+            p = await loop.run_in_executor(
+                None, lambda: self._download_db_file_sync(wxid, int(local_id or 0), msg)
+            )
+            if p is not None:
+                self._prune_incoming_images(self._incoming_img_dir)
+                txt = await loop.run_in_executor(None, lambda: extract_file_text(p))
+                if txt:
+                    logger.info("[wx4] 已解析接收文件正文: %s (%d 字)", p.name, len(txt))
+                    return txt
+                return ""
+            if attempt < 2:
+                await asyncio.sleep(0.4)
+        return ""
+
+    async def _extract_incoming_media(
+        self, msg: Any, chat: Any, mtype: str, chat_key: str = ""
+    ) -> tuple[list[Path], list[Path]]:
+        if mtype not in {"image", "emotion", "voice", "video"}:
             return [], []
         loop = asyncio.get_running_loop()
         wxid = str(getattr(chat, "_wxid", "") or "")
@@ -581,13 +702,33 @@ class WX4DesktopChannel(BaseChannel):
                         None, lambda: self._download_db_image_sync(wxid, int(local_id))
                     )
                     if p is not None:
+                        vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_key))
                         self._prune_incoming_images(self._incoming_img_dir)
                         logger.info("[wx4] 已解密接收图片: %s", p.name)
-                        return [p], []
+                        return [vis], []
                 except Exception as exc:
                     logger.debug("[wx4] 图片解密尝试 %d 失败: %s", attempt + 1, exc)
                 if attempt < len(img_waits):
                     await asyncio.sleep(img_waits[attempt])
+            return [], []
+
+        if mtype == "video" and local_id is not None:
+            for attempt in range(3):
+                try:
+                    vp = await loop.run_in_executor(
+                        None, lambda: self._download_db_video_sync(wxid, int(local_id), msg)
+                    )
+                    if vp is not None:
+                        sb = await loop.run_in_executor(None, lambda: self._video_to_storyboard_sync(vp))
+                        self._prune_incoming_images(self._incoming_img_dir)
+                        if sb is not None:
+                            logger.info("[wx4] 已将短视频 %s 抽帧拼为 3x2 故事板: %s", vp.name, sb.name)
+                            return [sb], []
+                        return [], []
+                except Exception as exc:
+                    logger.debug("[wx4] 短视频解析尝试 %d 失败: %s", attempt + 1, exc)
+                if attempt < 2:
+                    await asyncio.sleep(0.5)
             return [], []
 
         if mtype == "voice" and wxid and local_id is not None:
@@ -608,20 +749,36 @@ class WX4DesktopChannel(BaseChannel):
             logger.info("[wx4] 语音消息暂未落盘到本地 VoiceInfo（需微信窗口已接收/播放该语音）")
             return [], []
 
-        if mtype == "emotion" and hasattr(msg, "capture"):
-            try:
-                async with self._ui_lock:
-                    saved = await self._run_ui(
-                        lambda: msg.capture(save_dir=str(self._incoming_img_dir)),
-                        timeout=12.0,
-                        label="capture_emotion",
-                    )
-                if saved and Path(saved).exists():
+        if mtype == "emotion":
+            from ..media_tools import download_emoji_sync, extract_emoji_cdn_url
+
+            cdn_url = extract_emoji_cdn_url(str(getattr(msg, "content", "") or ""))
+            if cdn_url:
+                p = await loop.run_in_executor(
+                    None, lambda: download_emoji_sync(cdn_url, self._incoming_img_dir)
+                )
+                if p is not None:
+                    vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_key))
                     self._prune_incoming_images(self._incoming_img_dir)
-                    logger.info("[wx4] 已截取接收表情包: %s", Path(saved).name)
-                    return [Path(saved)], []
-            except Exception as exc:
-                logger.debug("[wx4] 表情包截图失败: %s", exc)
+                    logger.info("[wx4] 已直下高清表情原图: %s", p.name)
+                    return [vis], []
+            if hasattr(msg, "capture"):
+                try:
+                    async with self._ui_lock:
+                        saved = await self._run_ui(
+                            lambda: msg.capture(save_dir=str(self._incoming_img_dir)),
+                            timeout=12.0,
+                            label="capture_emotion",
+                        )
+                    if saved and Path(saved).exists():
+                        p = Path(saved)
+                        if chat_key:
+                            self._last_raw_media[chat_key] = p
+                        self._prune_incoming_images(self._incoming_img_dir)
+                        logger.info("[wx4] 已截取接收表情包: %s", p.name)
+                        return [p], []
+                except Exception as exc:
+                    logger.debug("[wx4] 表情包截图失败: %s", exc)
         return [], []
 
     def _record_group_ambient(
@@ -632,7 +789,7 @@ class WX4DesktopChannel(BaseChannel):
         summary = f"[引用:{quoted}] {text}" if quoted else text
         if summary.strip():
             buf.append((now, sender, summary[:120]))
-        if mtype in {"image", "voice"}:
+        if mtype in {"image", "voice", "emotion", "video"}:
             mbuf = self._group_recent_media.setdefault(chat_name, deque(maxlen=6))
             mbuf.append((now, sender, mtype, msg, chat))
 
@@ -725,7 +882,7 @@ class WX4DesktopChannel(BaseChannel):
         self, chat_name: str, sender: str, mtype: str, msg: Any, chat: Any
     ) -> None:
         """全量索引近 30 分钟内每个会话的图片/语音/表情包，供后续引用消息精准回查原图。"""
-        if mtype not in {"image", "voice", "emotion"}:
+        if mtype not in {"image", "voice", "emotion", "video"}:
             return
         svrid = str(
             getattr(msg, "server_id", "")
@@ -778,7 +935,8 @@ class WX4DesktopChannel(BaseChannel):
         looks_img = ref_type == "3" or "[图片" in quoted_text
         looks_aud = ref_type == "34" or "[语音" in quoted_text
         looks_emo = ref_type == "47" or "[表情" in quoted_text
-        if not (looks_img or looks_aud or looks_emo):
+        looks_vid = ref_type == "43" or "[视频" in quoted_text
+        if not (looks_img or looks_aud or looks_emo or looks_vid):
             return [], []
 
         cutoff = time.time() - 1800.0
@@ -787,7 +945,7 @@ class WX4DesktopChannel(BaseChannel):
         if svrid:
             for ts, sid, _s, mt, m, c in reversed(idx):
                 if ts >= cutoff and sid and sid == svrid:
-                    imgs, auds = await self._extract_incoming_media(m, c, mt)
+                    imgs, auds = await self._extract_incoming_media(m, c, mt, chat_key=chat_name)
                     if imgs or auds:
                         logger.info("[wx4] 已通过缓存 svrid=%s 找回被引用原媒体 (%s)", svrid, mt)
                         return imgs, auds
@@ -802,9 +960,10 @@ class WX4DesktopChannel(BaseChannel):
                     if looks_img:
                         p = await loop.run_in_executor(None, lambda: self._download_db_image_sync(wxid, lid))
                         if p is not None:
+                            vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_name))
                             self._prune_incoming_images(self._incoming_img_dir)
                             logger.info("[wx4] 已通过微信库 svrid=%s 解密被引用原图: %s", svrid, p.name)
-                            return [p], []
+                            return [vis], []
                     elif looks_aud:
                         p = await loop.run_in_executor(None, lambda: self._download_db_voice_sync(wxid, lid))
                         if p is not None:
@@ -815,13 +974,15 @@ class WX4DesktopChannel(BaseChannel):
                 logger.debug("[wx4] 按 svrid=%s 解密被引用媒体失败（不影响正文回复）: %s", svrid, exc)
 
         # 3. 回退：按被引用作者 + 媒体类型在近 30 分钟缓存里捞取（已知作者时严禁错捞别人的图）
-        want_types = {"image"} if looks_img else ({"voice"} if looks_aud else {"emotion"})
+        want_types = (
+            {"image"} if looks_img else ({"voice"} if looks_aud else ({"video"} if looks_vid else {"emotion"}))
+        )
         for ts, _sid, s, mt, m, c in reversed(idx):
             if ts < cutoff or mt not in want_types:
                 continue
             if author and author not in s and s not in author:
                 continue
-            imgs, auds = await self._extract_incoming_media(m, c, mt)
+            imgs, auds = await self._extract_incoming_media(m, c, mt, chat_key=chat_name)
             if imgs or auds:
                 logger.info("[wx4] 已通过近期媒体索引找回 %s 被引用的 %s", author or s, mt)
                 return imgs, auds
@@ -958,34 +1119,41 @@ class WX4DesktopChannel(BaseChannel):
             ambient_lines.append("（系统提示：群里没人@你，但你潜水看到感兴趣的话题，简短顺嘴插一句吐槽即可）")
         recent_media = (
             self._pick_recent_group_media(chat_name, sender, cleaned)
-            if (final_group and mtype not in {"image", "emotion", "voice"})
+            if (final_group and mtype not in {"image", "emotion", "voice", "video", "file"})
             else None
         )
 
         async def _dispatch() -> None:
             try:
-                images, audios = await self._extract_incoming_media(msg, chat, mtype)
+                images, audios = await self._extract_incoming_media(msg, chat, mtype, chat_key=chat_name)
+                file_excerpt = await self._extract_incoming_file_text(msg, chat, mtype)
                 if not images and not audios and (quote_media_ref or quoted_text):
                     images, audios = await self._resolve_quoted_media(
                         chat_name, chat, quote_media_ref, quoted_text
                     )
                 if not images and not audios and recent_media is not None:
                     rm_type, rm_msg, rm_chat = recent_media
-                    images, audios = await self._extract_incoming_media(rm_msg, rm_chat, rm_type)
+                    images, audios = await self._extract_incoming_media(rm_msg, rm_chat, rm_type, chat_key=chat_name)
                     if images or audios:
                         logger.info("[wx4] 已自动关联群里 45 秒内刚发的媒体 (%s)", rm_type)
+                final_text = f"{cleaned}\n{file_excerpt}".strip() if file_excerpt else cleaned
+                raw_meta: dict[str, Any] = {}
+                raw_p = self._last_raw_media.get(chat_name)
+                if raw_p is not None and raw_p.is_file():
+                    raw_meta["raw_media_path"] = str(raw_p)
                 incoming = IncomingMessage(
                     channel=self.channel_name,
                     session_id=chat_name,
                     sender_id=str(getattr(msg, "sender_wxid", "") or sender),
                     sender_name=sender,
-                    text=cleaned,
+                    text=final_text,
                     is_group=final_group,
                     message_id=str(getattr(msg, "local_id", "") or uuid.uuid4().hex),
                     image_paths=images,
                     audio_paths=audios,
                     quoted_text=quoted_text,
                     ambient_context=ambient_lines,
+                    raw=raw_meta,
                 )
                 await on_message(incoming)
             except Exception:

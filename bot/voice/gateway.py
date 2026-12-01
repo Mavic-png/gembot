@@ -208,6 +208,17 @@ def _save_data_url_image(url: str) -> Path | None:
     img_dir.mkdir(parents=True, exist_ok=True)
     out = img_dir / f"img_{uuid.uuid4().hex[:10]}{ext}"
     out.write_bytes(raw)
+    # 若为多帧 GIF/WebP 动图，宿主机直接合成 2x2 带序号关键帧连环画供视觉模型看懂整段剧情
+    if ext in {".gif", ".webp"}:
+        try:
+            from bot.media_tools import make_animated_storyboard
+
+            sb = make_animated_storyboard(out, img_dir)
+            if sb is not None and sb.is_file():
+                out.unlink(missing_ok=True)
+                out = sb
+        except Exception:
+            pass
     files = sorted((p for p in img_dir.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
     for old in files[40:]:
         old.unlink(missing_ok=True)
@@ -714,6 +725,30 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
                     threading.Timer(0.6, _clean_exit).start()
             except Exception as exc:
+                self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
+        if self.path.startswith("/media/video_storyboard"):
+            try:
+                from bot.media_tools import make_video_storyboard
+
+                length = int(self.headers.get("Content-Length") or 0)
+                if length <= 0 or length > 25 * 1024 * 1024:
+                    self._send(400, b"video size invalid (max 25MB)", "text/plain; charset=utf-8")
+                    return
+                raw_vid = self.rfile.read(length)
+                with tempfile.TemporaryDirectory() as td:
+                    td_p = Path(td)
+                    v_in = td_p / "clip.mp4"
+                    v_in.write_bytes(raw_vid)
+                    sb = make_video_storyboard(v_in, td_p, ffmpeg_bin=_find_ffmpeg())
+                    if sb is None or not sb.is_file():
+                        self._send(422, b"failed to extract video frames", "text/plain; charset=utf-8")
+                        return
+                    jpg = sb.read_bytes()
+                print(f"[host-gateway] /media/video_storyboard OK ({len(raw_vid)}B -> {len(jpg)}B)", flush=True)
+                self._send(200, jpg, "image/jpeg")
+            except Exception as exc:
+                print(f"[host-gateway] /media/video_storyboard ERR: {exc}", flush=True)
                 self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
             return
         if self.path.startswith("/sync/bundle"):

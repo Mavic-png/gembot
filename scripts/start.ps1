@@ -1,6 +1,7 @@
 ﻿# Gemini 微信机器人 - 一键启动脚本（带 PID 互斥保护，不干扰 PC 微信）
-param([switch]$NoPause)
+param([switch]$NoPause, [switch]$SkipVm)
 $ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $DataDir = Join-Path $Root 'data'
 $LogDir = Join-Path $Root 'logs'
@@ -59,7 +60,7 @@ $vmEnabled = ($envMap['VMWARE_ENABLED'] -eq 'true')
 $vmOnly = ($envMap['VMWARE_ONLY'] -ne 'false')
 $vmxPath = if ($envMap['VMWARE_VMX']) { $envMap['VMWARE_VMX'] } else { '' }
 $vmrunPath = if ($envMap['VMWARE_VMRUN']) { $envMap['VMWARE_VMRUN'] } else { '' }
-$vmPass = if ($envMap['VMWARE_PASSWORD']) { $envMap['VMWARE_PASSWORD'] } else { '' }
+$vmPass = if ($envMap['VMWARE_PASSWORD']) { $envMap['VMWARE_PASSWORD'] } elseif ($env:VMWARE_PASSWORD_OVERRIDE) { $env:VMWARE_PASSWORD_OVERRIDE } else { '' }
 $vmMode = if ($envMap['VMWARE_START_MODE'] -eq 'gui') { 'gui' } else { 'nogui' }
 $py = Resolve-Python
 $gwPy = Resolve-GatewayPython
@@ -69,8 +70,12 @@ Write-Host '===== 启动 Gemini 微信机器人 =====' -ForegroundColor Cyan
 
 # 0. 若启用 VMware 虚拟机模式，自动唤醒虚拟机并拉起宿主机跨网桥接网关 (:8142)
 if ($vmEnabled) {
-    $vmCtl = Join-Path $PSScriptRoot 'vmware_ctl.ps1'
-    & $vmCtl -Action start -VmxPath $vmxPath -VmrunPath $vmrunPath -VmPassword $vmPass -StartMode $vmMode
+    if ($SkipVm) {
+        Write-Host '  [跳过] 按要求跳过 VMware 虚拟机唤醒，仅操作宿主机服务' -ForegroundColor DarkGray
+    } else {
+        $vmCtl = Join-Path $PSScriptRoot 'vmware_ctl.ps1'
+        & $vmCtl -Action start -VmxPath $vmxPath -VmrunPath $vmrunPath -VmPassword $vmPass -StartMode $vmMode
+    }
     $gwPort = if ($envMap['VOICE_GATEWAY_PORT'] -match '^\d+$') { [int]$envMap['VOICE_GATEWAY_PORT'] } else { 8142 }
     if (-not (Port-Open $gwPort)) {
         $gwScript = Join-Path $Root 'bot\voice\gateway.py'

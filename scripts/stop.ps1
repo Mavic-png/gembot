@@ -1,6 +1,7 @@
 ﻿# Gemini 微信机器人 - 一键停止脚本（仅停止本目录进程，绝不影响 PC 微信与 QQ 机器人）
-param([switch]$StopAudio, [switch]$NoPause)
+param([switch]$StopAudio, [switch]$NoPause, [switch]$SkipVm)
 $ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $DataDir = Join-Path $Root 'data'
 $PidFile = Join-Path $DataDir 'bot.pid'
@@ -45,8 +46,13 @@ if (Test-Path $envFile) {
         }
     }
     if ($envMap['VMWARE_ENABLED'] -eq 'true') {
-        $vmCtl = Join-Path $PSScriptRoot 'vmware_ctl.ps1'
-        & $vmCtl -Action suspend -VmxPath ($envMap['VMWARE_VMX'] + '') -VmrunPath ($envMap['VMWARE_VMRUN'] + '') -VmPassword ($envMap['VMWARE_PASSWORD'] + '')
+        if ($SkipVm) {
+            Write-Host '  [跳过] 按要求保持 VMware 虚拟机运行，仅停止宿主机服务' -ForegroundColor DarkGray
+        } else {
+            $vmPass = if ($envMap['VMWARE_PASSWORD']) { $envMap['VMWARE_PASSWORD'] } elseif ($env:VMWARE_PASSWORD_OVERRIDE) { $env:VMWARE_PASSWORD_OVERRIDE } else { '' }
+            $vmCtl = Join-Path $PSScriptRoot 'vmware_ctl.ps1'
+            & $vmCtl -Action suspend -VmxPath ($envMap['VMWARE_VMX'] + '') -VmrunPath ($envMap['VMWARE_VMRUN'] + '') -VmPassword $vmPass
+        }
     }
 }
 

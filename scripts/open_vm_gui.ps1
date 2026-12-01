@@ -1,5 +1,6 @@
 ﻿# 一键打开 VMware 虚拟机图形界面（用于首次扫码登录微信小号或查看群聊状态）
 param([switch]$NoPause)
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $envFile = Join-Path $Root '.env'
 $envMap = @{}

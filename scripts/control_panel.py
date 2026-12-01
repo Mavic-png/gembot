@@ -1,0 +1,275 @@
+"""氢基米星空可视化控制台（PyQt5 无边框圆角窗口 + WebEngine 现代界面）。"""
+from __future__ import annotations
+
+import ctypes
+import datetime as _dt
+import json
+import mimetypes
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from control_ops import ROOT_DIR, get_status, run_ps_script, save_dotenv_key
+
+UI_DIR = SCRIPT_DIR / "ui"
+ASSETS_DIR = ROOT_DIR / "assets"
+
+
+def _classify(text: str) -> str:
+    if any(k in text for k in ("[!!]", "失败", "Error", "异常")):
+        return "err"
+    if any(k in text for k in ("[就绪]", "[启动]", "[完成]", "已安全停止")):
+        return "ok"
+    if any(k in text for k in ("[停止]", "[挂起]", "[跳过]")):
+        return "warn"
+    if text.startswith("====="):
+        return "info"
+    return ""
+
+
+class ConsoleState:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.status: dict = get_status(ROOT_DIR)
+        self.busy = False
+        self.busy_label = ""
+        self._logs: list[dict] = []
+        self._next_id = 1
+        self.add_log("氢基米控制台已就绪（关闭本窗口不会停止后台机器人）。", "dim")
+        threading.Thread(target=self._poll_loop, daemon=True).start()
+
+    def _poll_loop(self) -> None:
+        while True:
+            time.sleep(2.0)
+            try:
+                st = get_status(ROOT_DIR)
+                with self._lock:
+                    self.status = st
+            except Exception:
+                pass
+
+    def refresh_now(self) -> None:
+        try:
+            st = get_status(ROOT_DIR)
+            with self._lock:
+                self.status = st
+        except Exception:
+            pass
+
+    def add_log(self, msg: str, cls: str = "") -> None:
+        ts = _dt.datetime.now().strftime("%H:%M:%S")
+        with self._lock:
+            self._logs.append({"id": self._next_id, "ts": ts, "msg": msg, "cls": cls or _classify(msg)})
+            self._next_id += 1
+            if len(self._logs) > 400:
+                self._logs = self._logs[-300:]
+
+    def snapshot(self, since: int = 0) -> dict:
+        with self._lock:
+            logs = [x for x in self._logs if x["id"] > since]
+            return {"status": dict(self.status), "busy": self.busy, "busy_label": self.busy_label, "logs": logs}
+
+
+    def start_action(self, action: str, skip_vm: bool, vm_password: str, save_password: bool) -> bool:
+        with self._lock:
+            if self.busy:
+                return False
+            labels = {
+                "start": "启动氢基米",
+                "stop": "停止氢基米",
+                "restart_gateway": "仅重启网关",
+                "open_vm": "打开虚拟机画面",
+            }
+            if action not in labels:
+                return False
+            self.busy = True
+            self.busy_label = labels[action]
+
+        if save_password and vm_password:
+            save_dotenv_key("VMWARE_PASSWORD", vm_password, ROOT_DIR)
+            self.add_log("已将 VMWARE_PASSWORD 保存到 .env，后续将自动免输。", "info")
+
+        extra_args = ["-SkipVm"] if skip_vm else []
+        extra_env = {"VMWARE_PASSWORD_OVERRIDE": vm_password} if vm_password else {}
+        steps_map = {
+            "start": [("start.ps1", extra_args, extra_env)],
+            "stop": [("stop.ps1", extra_args, extra_env)],
+            "restart_gateway": [("stop.ps1", ["-SkipVm"], {}), ("start.ps1", ["-SkipVm"], {})],
+            "open_vm": [("open_vm_gui.ps1", [], {})],
+        }
+        steps = steps_map[action]
+        label = self.busy_label
+        self.add_log(f"开始执行：{label} ...", "info")
+
+        def _worker() -> None:
+            code = 0
+            try:
+                for script, args, env in steps:
+                    code = run_ps_script(script, args, env, on_line=lambda s: self.add_log(s), root=ROOT_DIR)
+            finally:
+                with self._lock:
+                    self.busy = False
+                    self.busy_label = ""
+                self.add_log(f"{label} 完成。" if code == 0 else f"{label} 结束（返回码 {code}）。", "info")
+                self.refresh_now()
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+
+def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer, int]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _fmt: str, *_args) -> None:
+            return
+
+        def _send_bytes(self, body: bytes, ctype: str, code: int = 200) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _serve_file(self, base: Path, rel: str) -> None:
+            p = (base / rel.lstrip("/")).resolve()
+            if not str(p).startswith(str(base.resolve())) or not p.is_file():
+                self._send_bytes(b"Not Found", "text/plain", 404)
+                return
+            ctype, _ = mimetypes.guess_type(str(p))
+            self._send_bytes(p.read_bytes(), ctype or "application/octet-stream")
+
+        def do_GET(self) -> None:
+            u = urlparse(self.path)
+            if u.path in ("/", "/index.html"):
+                self._serve_file(UI_DIR, "console.html")
+            elif u.path.startswith("/static/"):
+                self._serve_file(UI_DIR, u.path[len("/static/"):])
+            elif u.path.startswith("/assets/"):
+                self._serve_file(ASSETS_DIR, u.path[len("/assets/"):])
+            elif u.path == "/api/state":
+                since = int((parse_qs(u.query).get("since") or ["0"])[0] or "0")
+                self._send_bytes(json.dumps(state.snapshot(since), ensure_ascii=False).encode("utf-8"), "application/json")
+            else:
+                self._send_bytes(b"Not Found", "text/plain", 404)
+
+        def do_POST(self) -> None:
+            u = urlparse(self.path)
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            data = json.loads(raw.decode("utf-8", errors="ignore") or "{}")
+            if u.path == "/api/action":
+                ok = state.start_action(
+                    str(data.get("action") or ""), bool(data.get("skip_vm")),
+                    str(data.get("vm_password") or ""), bool(data.get("save_password")),
+                )
+                self._send_bytes(json.dumps({"ok": ok}).encode("utf-8"), "application/json")
+            elif u.path == "/api/open_dir":
+                os.startfile(str(ROOT_DIR))
+                self._send_bytes(b'{"ok":true}', "application/json")
+            elif u.path.startswith("/api/win/"):
+                on_win_cmd(u.path[len("/api/win/"):])
+                self._send_bytes(b'{"ok":true}', "application/json")
+            else:
+                self._send_bytes(b"{}", "application/json", 404)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, port
+
+
+def main() -> None:
+    if os.name == "nt":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Hydrogen.GeminiBot.Console")
+        except Exception:
+            pass
+
+    from PyQt5.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
+    from PyQt5.QtGui import QIcon
+    from PyQt5.QtWebEngineWidgets import QWebEngineView
+    from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
+
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    app = QApplication(sys.argv)
+    app.setApplicationName("氢基米 控制台")
+
+    ico_path = ASSETS_DIR / "hydrogen_anime.ico"
+    if not ico_path.is_file():
+        ico_path = ASSETS_DIR / "hydrogen.ico"
+    if ico_path.is_file():
+        app.setWindowIcon(QIcon(str(ico_path)))
+
+    class Bridge(QObject):
+        win_cmd = pyqtSignal(str)
+
+    class LauncherWindow(QWidget):
+        def __init__(self, url: str, bridge: Bridge) -> None:
+            super().__init__()
+            self.setWindowTitle("氢基米 控制台")
+            if ico_path.is_file():
+                self.setWindowIcon(QIcon(str(ico_path)))
+            self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.resize(940, 600)
+
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            self.view = QWebEngineView(self)
+            self.view.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.view.setStyleSheet("background: transparent;")
+            self.view.page().setBackgroundColor(Qt.transparent)
+            self.view.setContextMenuPolicy(Qt.NoContextMenu)
+            self.view.load(QUrl(url))
+            lay.addWidget(self.view)
+
+            bridge.win_cmd.connect(self._on_win_cmd)
+            self._center()
+
+        def _center(self) -> None:
+            geo = QApplication.primaryScreen().availableGeometry()
+            self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
+
+        def _on_win_cmd(self, cmd: str) -> None:
+            if cmd == "minimize":
+                self.showMinimized()
+            elif cmd == "close":
+                self.close()
+            elif cmd == "drag" and os.name == "nt":
+                hwnd = int(self.winId())
+                ctypes.windll.user32.ReleaseCapture()
+                ctypes.windll.user32.PostMessageW(hwnd, 0x00A1, 2, 0)
+
+    state = ConsoleState()
+    bridge = Bridge()
+    srv, port = _start_server(state, lambda c: bridge.win_cmd.emit(c))
+    win = LauncherWindow(f"http://127.0.0.1:{port}/", bridge)
+
+    shot_path = ""
+    if "--screenshot" in sys.argv:
+        idx = sys.argv.index("--screenshot")
+        if idx + 1 < len(sys.argv):
+            shot_path = sys.argv[idx + 1]
+    if shot_path:
+        def _take_shot() -> None:
+            QTimer.singleShot(900, lambda: (win.grab().save(shot_path), win.close()))
+        win.view.loadFinished.connect(lambda _ok: _take_shot())
+
+    win.show()
+    try:
+        sys.exit(app.exec_())
+    finally:
+        srv.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -16,6 +16,7 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+button:focus, button:focus-visible { outline: none; }
 html, body {
   width: 100%; height: 100%; overflow: hidden; background: transparent;
   font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; color: var(--text);
@@ -182,13 +183,13 @@ html, body {
 .chip:hover { border-color: var(--border-bright); background: rgba(124, 108, 255, 0.20); color: #fff; }
 .chip.active {
   background: linear-gradient(135deg, rgba(108, 92, 255, 0.88), rgba(56, 189, 248, 0.80));
-  border-color: rgba(196, 181, 253, 0.78); color: #fff;
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+  border-color: rgba(196, 181, 253, 0.42); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px rgba(99, 102, 241, 0.36);
 }
 .chip.ds-active {
   background: linear-gradient(135deg, rgba(37, 99, 235, 0.90), rgba(14, 165, 233, 0.84));
-  border-color: rgba(125, 211, 252, 0.82); color: #fff;
-  box-shadow: 0 4px 12px rgba(14, 165, 233, 0.36);
+  border-color: rgba(125, 211, 252, 0.45); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px rgba(14, 165, 233, 0.36);
 }
 .chip.cfg-btn {
   border-style: dashed; border-color: rgba(125, 211, 252, 0.36); color: #93c5fd;

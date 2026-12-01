@@ -447,6 +447,47 @@ def build_sync_bundle(paths: list[str] | None = None, root: Path | None = None) 
     return buf.getvalue()
 
 
+def load_host_group_settings(root: Path | None = None) -> dict:
+    base = root or ROOT_DIR
+    defaults: dict = {
+        "group_at_only": True,
+        "group_chime_in": True,
+        "group_chime_prob": 0.16,
+        "recall_catch_mode": "expose",
+        "pat_reply_enabled": True,
+        "split_reply": True,
+        "voice_probability": 0.38,
+        "image_gen_daily_limit": 3,
+        "updated_at": 0,
+    }
+    p = base / "config" / "group_settings.json"
+    if p.is_file():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                defaults.update(raw)
+        except Exception:
+            pass
+    vp = base / "config" / "voice_style.json"
+    if vp.is_file():
+        try:
+            vraw = json.loads(vp.read_text(encoding="utf-8"))
+            if vraw.get("default_timbre"):
+                defaults["default_timbre"] = str(vraw["default_timbre"])
+        except Exception:
+            pass
+    af = base / "data" / "audio_override.flag"
+    if af.is_file():
+        raw_a = af.read_text(encoding="ascii", errors="ignore").strip().splitlines()
+        if raw_a:
+            parts = raw_a[0].strip().split("|")
+            mode = parts[0].lower()
+            exp = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+            if mode in {"on", "off"} and (exp == 0 or time.time() <= exp):
+                defaults["audio_mode"] = mode
+    return defaults
+
+
 def handle_host_control(action: str, root: Path | None = None) -> tuple[bool, str, bool]:
     """处理来自私网/虚拟机的宿主机远程控制指令；返回 (ok, 提示文本, 是否需要退出以触发看门狗重启)。"""
     act = (action or "").strip().lower()
@@ -576,6 +617,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "gpu": _query_gpu_info(),
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
+        if self.path.startswith("/host/group_settings"):
+            data = load_host_group_settings()
+            self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
             return
         if self.path.startswith("/sync/manifest"):
             manifest = build_sync_manifest()

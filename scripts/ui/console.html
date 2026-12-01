@@ -147,6 +147,47 @@
         </div>
       </section>
 
+      <section class="group-panel">
+        <div class="panel-head">
+          <div class="panel-title"><span>✦</span><span>群聊回复设置</span></div>
+          <div class="panel-sub">实时热同步至虚拟机 (5s)</div>
+        </div>
+        <div class="grp-grid">
+          <div class="grp-col">
+            <span class="grp-lbl">触发模式</span>
+            <div class="g-seg c2" id="grpAtSeg">
+              <button class="seg-btn" data-at="true">仅 @</button>
+              <button class="seg-btn mode-free" data-at="false">自由聊</button>
+            </div>
+          </div>
+          <div class="grp-col">
+            <span class="grp-lbl">抓撤回</span>
+            <div class="g-seg c3" id="grpRecallSeg">
+              <button class="seg-btn" data-rc="expose">揭穿</button>
+              <button class="seg-btn" data-rc="tease">调侃</button>
+              <button class="seg-btn" data-rc="off">关</button>
+            </div>
+          </div>
+          <div class="grp-col">
+            <span class="grp-lbl">随机语音概率</span>
+            <div class="g-seg c4" id="grpVprobSeg">
+              <button class="seg-btn" data-vp="0">关</button>
+              <button class="seg-btn" data-vp="0.2">20%</button>
+              <button class="seg-btn" data-vp="0.38">38%</button>
+              <button class="seg-btn" data-vp="0.65">65%</button>
+            </div>
+          </div>
+          <div class="grp-col">
+            <span class="grp-lbl">互动开关</span>
+            <div class="tog-row">
+              <button class="tog-btn" id="togChime" title="群里没人@时低概率自然插嘴">插嘴</button>
+              <button class="tog-btn" id="togPat" title="被拍一拍时自动傲娇反击">拍一拍</button>
+              <button class="tog-btn" id="togSplit" title="长回复拆成2句模拟真人发送">分段</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="svc-strip">
         <div class="svc"><div class="svc-top"><span>跨网网关</span><span id="gwPort">:8142</span></div><div class="svc-val"><span class="dot" id="dGw"></span><span id="tGw">--</span></div></div>
         <div class="svc"><div class="svc-top"><span>看门狗</span><span>Host</span></div><div class="svc-val"><span class="dot" id="dWd"></span><span id="tWd">--</span></div></div>

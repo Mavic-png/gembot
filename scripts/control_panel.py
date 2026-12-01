@@ -23,6 +23,7 @@ from control_ops import (
     run_ps_script,
     save_deepseek_config,
     save_dotenv_key,
+    save_group_settings,
     set_audio_override,
     set_default_timbre,
     set_primary_model,
@@ -201,6 +202,11 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 state.add_log(msg, "ok" if ok else "err")
                 state.refresh_now()
                 self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/group_settings":
+                ok, msg, cur = save_group_settings(data if isinstance(data, dict) else {}, ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "err")
+                state.refresh_now()
+                self._send_bytes(json.dumps({"ok": ok, "message": msg, "group_settings": cur}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/audio":
                 ok, msg = set_audio_override(str(data.get("mode") or "auto"), ROOT_DIR)
                 state.add_log(msg, "ok" if ok else "err")
@@ -286,7 +292,7 @@ def main() -> None:
                 self.setWindowIcon(QIcon(str(ico_path)))
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
             self.setAttribute(Qt.WA_TranslucentBackground, True)
-            self.resize(960, 620)
+            self.resize(960, 690)
 
             lay = QVBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)

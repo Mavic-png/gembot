@@ -53,6 +53,19 @@ class VoicePipeline:
         self._session_override: dict[str, bool] = {}
         self._session_timbre: dict[str, str] = {}
         self._quiet_bypass_until: float = 0.0
+        self._prob_override: float | None = None
+        self._default_timbre_override: str = ""
+
+    def set_runtime_overrides(
+        self,
+        *,
+        probability: float | None = None,
+        default_timbre: str | None = None,
+    ) -> None:
+        if probability is not None:
+            self._prob_override = max(0.0, min(1.0, float(probability)))
+        if default_timbre is not None:
+            self._default_timbre_override = str(default_timbre).strip()
 
     def set_quiet_bypass(self, duration_sec: float) -> None:
         """联动 /host audio on|off|auto：临时绕过本地夜间静音时段（<=0 表示立即取消）。"""
@@ -71,7 +84,8 @@ class VoicePipeline:
 
     def get_session_timbre(self, session_id: str, conf: dict[str, Any] | None = None) -> str:
         cfg = conf if conf is not None else self.config.load_voice_config()
-        return self._session_timbre.get(session_id, str(cfg.get("default_timbre") or ""))
+        base = self._default_timbre_override or str(cfg.get("default_timbre") or "")
+        return self._session_timbre.get(session_id, base)
 
     @staticmethod
     def detect_timbre_request(user_text: str, conf: dict[str, Any]) -> str | None:
@@ -143,7 +157,7 @@ class VoicePipeline:
         if self._in_quiet_hours(conf):
             logger.info("[voice] 当前处于静音时段 quiet_hours=%s，跳过随机语音（发「发语音」或音色词仍可强制触发）", conf.get("quiet_hours"))
             return False
-        prob = float(conf.get("probability", 0.38))
+        prob = self._prob_override if self._prob_override is not None else float(conf.get("probability", 0.38))
         if user_sent_audio:
             prob = max(prob, float(conf.get("mirror_audio_probability", 0.75)))
         hit = random.random() < prob

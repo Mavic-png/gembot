@@ -1,0 +1,11 @@
+{
+  "group_at_only": true,
+  "group_chime_in": true,
+  "group_chime_prob": 0.16,
+  "recall_catch_mode": "expose",
+  "pat_reply_enabled": true,
+  "split_reply": true,
+  "voice_probability": 0.38,
+  "image_gen_daily_limit": 3,
+  "updated_at": 0
+}

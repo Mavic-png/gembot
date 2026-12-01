@@ -114,6 +114,7 @@ function applyState(data) {
 
   renderModelControls(st);
   renderTimbres(st.timbres || [], st.timbre || "");
+  renderGroupSettings(st.group_settings || {});
 
   if (isBusy) {
     setPill("globalDot", "globalText", "warn", data.busy_label || "执行中...");
@@ -137,6 +138,51 @@ function applyState(data) {
   }
 }
 
+
+function renderGroupSettings(gs) {
+  const atOnly = gs.group_at_only !== false;
+  document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", (b.dataset.at === "true") === atOnly);
+  });
+  const rc = gs.recall_catch_mode || "expose";
+  document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.rc === rc);
+  });
+  const vp = Number(gs.voice_probability ?? 0.38);
+  let best = "0.38", bestDiff = 9;
+  for (const cand of ["0", "0.2", "0.38", "0.65"]) {
+    const d = Math.abs(vp - Number(cand));
+    if (d < bestDiff) { bestDiff = d; best = cand; }
+  }
+  document.querySelectorAll("#grpVprobSeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.vp === best);
+  });
+  $("togChime").classList.toggle("on", gs.group_chime_in !== false);
+  $("togPat").classList.toggle("on", gs.pat_reply_enabled !== false);
+  $("togSplit").classList.toggle("on", gs.split_reply !== false);
+}
+
+async function patchGroup(patch) {
+  await fetch("/api/group_settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  poll();
+}
+
+document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
+  b.onclick = () => patchGroup({ group_at_only: b.dataset.at === "true" });
+});
+document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
+  b.onclick = () => patchGroup({ recall_catch_mode: b.dataset.rc });
+});
+document.querySelectorAll("#grpVprobSeg .seg-btn").forEach((b) => {
+  b.onclick = () => patchGroup({ voice_probability: Number(b.dataset.vp) });
+});
+$("togChime").onclick = () => patchGroup({ group_chime_in: !$("togChime").classList.contains("on") });
+$("togPat").onclick = () => patchGroup({ pat_reply_enabled: !$("togPat").classList.contains("on") });
+$("togSplit").onclick = () => patchGroup({ split_reply: !$("togSplit").classList.contains("on") });
 
 async function poll() {
   try {

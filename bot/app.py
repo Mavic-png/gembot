@@ -84,6 +84,8 @@ class BotApp:
         self._last_chat_image: dict[str, Path] = {}
         self.restart_requested = False
         self.hard_exit_on_restart = False
+        self._group_sync_task: asyncio.Task | None = None
+        self._last_group_sync_sig: str = ""
         self.memory_extractor = AutoMemoryExtractor(
             config,
             self.memory,
@@ -930,15 +932,102 @@ class BotApp:
         except Exception as exc:
             logger.debug("[update] 重启完成回执发送失败: %s", exc)
 
+    def apply_group_settings(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            return
+        ch = self.channel
+        if "group_at_only" in data and hasattr(ch, "group_at_only"):
+            new_at_only = bool(data["group_at_only"])
+            if getattr(ch, "group_at_only", None) != new_at_only or int(data.get("updated_at") or 0) > 0:
+                ch.group_at_only = new_at_only
+                if hasattr(ch, "_group_free_chat") and isinstance(ch._group_free_chat, dict):
+                    ch._group_free_chat.clear()
+        if "group_chime_in" in data and hasattr(ch, "group_chime_in"):
+            ch.group_chime_in = bool(data["group_chime_in"])
+        if "group_chime_prob" in data and hasattr(ch, "group_chime_prob"):
+            ch.group_chime_prob = max(0.0, min(1.0, float(data["group_chime_prob"])))
+        if "recall_catch_mode" in data and hasattr(ch, "set_recall_mode"):
+            ch.set_recall_mode(str(data["recall_catch_mode"]))
+        if "pat_reply_enabled" in data and hasattr(ch, "_pat_enabled"):
+            ch._pat_enabled = bool(data["pat_reply_enabled"])
+        if "split_reply" in data:
+            self.config.split_reply = bool(data["split_reply"])
+        if "image_gen_daily_limit" in data:
+            self.config.image_gen_daily_limit = max(0, int(data["image_gen_daily_limit"]))
+        prob = float(data["voice_probability"]) if "voice_probability" in data else None
+        timbre = str(data["default_timbre"]) if data.get("default_timbre") else None
+        if prob is not None or timbre is not None:
+            self.voice.set_runtime_overrides(probability=prob, default_timbre=timbre)
+        am = str(data.get("audio_mode") or "").lower()
+        if am == "on":
+            self.voice.set_quiet_bypass(7200.0)
+        elif am in {"off", "auto"}:
+            self.voice.set_quiet_bypass(0.0)
+
+    def _fetch_group_settings_sync(self) -> dict | None:
+        import json
+        import urllib.request
+        from .sync_client import derive_gateway_origin
+
+        origin = derive_gateway_origin(self.config.openai_api_base)
+        if origin:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                with opener.open(f"{origin}/host/group_settings", timeout=2.5) as resp:
+                    if resp.status == 200:
+                        return json.loads(resp.read().decode("utf-8", errors="replace"))
+            except Exception:
+                return None
+        local_p = self.config.resolve_path("config/group_settings.json")
+        if local_p.is_file():
+            try:
+                return json.loads(local_p.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+        return None
+
+    async def _group_settings_sync_loop(self) -> None:
+        import json
+
+        while True:
+            try:
+                data = await asyncio.to_thread(self._fetch_group_settings_sync)
+                if isinstance(data, dict):
+                    sig = json.dumps(data, sort_keys=True, ensure_ascii=False)
+                    if sig != self._last_group_sync_sig:
+                        first = not self._last_group_sync_sig
+                        self._last_group_sync_sig = sig
+                        if (not first) or int(data.get("updated_at") or 0) > 0:
+                            self.apply_group_settings(data)
+                            logger.info(
+                                "[sync] 已热同步宿主机群聊设置: at_only=%s chime=%s recall=%s pat=%s split=%s voice=%.0f%%",
+                                data.get("group_at_only"), data.get("group_chime_in"),
+                                data.get("recall_catch_mode"), data.get("pat_reply_enabled"),
+                                data.get("split_reply"), float(data.get("voice_probability", 0.38)) * 100,
+                            )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            await asyncio.sleep(5.0)
+
     async def run(self) -> None:
         if self.channel.channel_name != "cli":
             self.proactive.start()
             self.reminders.start()
             self.daily_brief.start()
             asyncio.create_task(self._notify_post_update())
+            self._group_sync_task = asyncio.create_task(self._group_settings_sync_loop())
         await self.channel.start(self.on_incoming)
 
     async def stop(self) -> None:
+        if self._group_sync_task is not None:
+            self._group_sync_task.cancel()
+            try:
+                await self._group_sync_task
+            except asyncio.CancelledError:
+                pass
+            self._group_sync_task = None
         await self.daily_brief.stop()
         await self.reminders.stop()
         await self.memory_extractor.stop()

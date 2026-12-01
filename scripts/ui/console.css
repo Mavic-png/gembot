@@ -51,15 +51,15 @@ html, body {
   background: linear-gradient(180deg, rgba(124, 108, 255, 0.07), rgba(8, 10, 24, 0.38));
 }
 .portrait-card {
-  position: relative; height: 266px; border-radius: 16px; overflow: hidden;
+  position: relative; height: 292px; border-radius: 16px; overflow: hidden;
   border: 1px solid rgba(196, 181, 253, 0.28);
   background:
     radial-gradient(circle at 50% 34%, rgba(139, 92, 246, 0.42), rgba(56, 189, 248, 0.14) 55%, rgba(11, 13, 32, 0.92) 88%);
   display: flex; flex-direction: column; justify-content: flex-end;
 }
 .standee {
-  position: absolute; top: 4px; left: 50%; transform: translateX(-50%);
-  height: 292px; width: auto; object-fit: contain; pointer-events: none;
+  position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+  height: 316px; width: auto; object-fit: contain; pointer-events: none;
   filter: drop-shadow(0 8px 18px rgba(88, 60, 196, 0.48));
 }
 .portrait-fade {
@@ -95,7 +95,7 @@ html, body {
 
 .rail-head {
   font-size: 10.5px; color: var(--muted); padding: 4px 2px 0 2px;
-  letter-spacing: 0.4px; opacity: 0.85;
+  letter-spacing: 0.4px; opacity: 0.85; margin-top: auto;
 }
 .rail-links { display: flex; flex-direction: column; gap: 6px; }
 .rail-btn {
@@ -252,6 +252,38 @@ html, body {
   background: linear-gradient(135deg, rgba(168, 85, 247, 0.82), rgba(236, 72, 153, 0.78));
   border-color: rgba(244, 180, 255, 0.72); color: #fff;
   box-shadow: 0 3px 10px rgba(236, 72, 153, 0.3);
+}
+
+/* Group reply settings card */
+.group-panel {
+  padding: 10px 12px; border-radius: 14px; background: var(--glass);
+  border: 1px solid var(--border); backdrop-filter: blur(12px);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.grp-grid { display: grid; grid-template-columns: 1.02fr 1.12fr 1.24fr 1.28fr; gap: 10px; align-items: end; }
+.grp-col { display: flex; flex-direction: column; gap: 4px; }
+.grp-lbl { font-size: 10.5px; color: var(--muted); }
+.g-seg {
+  display: grid; gap: 3px; padding: 3px; border-radius: 9px;
+  background: rgba(8, 10, 26, 0.72); border: 1px solid var(--border);
+}
+.g-seg.c2 { grid-template-columns: repeat(2, 1fr); }
+.g-seg.c3 { grid-template-columns: repeat(3, 1fr); }
+.g-seg.c4 { grid-template-columns: repeat(4, 1fr); }
+.seg-btn.active.mode-free {
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.72), rgba(168, 85, 247, 0.78)); color: #fff;
+}
+.tog-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.tog-btn {
+  padding: 6px 4px; border-radius: 8px; border: 1px solid var(--border);
+  background: rgba(12, 15, 36, 0.62); color: var(--muted); font-size: 11px; font-weight: 600;
+  cursor: pointer; text-align: center; transition: all 0.15s ease;
+}
+.tog-btn:hover { border-color: var(--border-bright); color: #fff; }
+.tog-btn.on {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.76), rgba(56, 189, 248, 0.68));
+  border-color: rgba(165, 180, 252, 0.55); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 
 /* 5-Service compact status strip */

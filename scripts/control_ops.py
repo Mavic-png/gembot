@@ -179,6 +179,7 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "deepseek": ds_info,
         "timbre": cur_timbre,
         "timbres": timbres,
+        "group_settings": get_group_settings(root),
         "gpu": query_gpu_info(),
     }
 
@@ -450,3 +451,76 @@ def set_default_timbre(timbre_name: str, root: Path = ROOT_DIR) -> tuple[bool, s
                 save_dotenv_key("VOICE_RVC_MODEL", str(pth), root)
                 break
     return True, f"默认音色已切换为「{target}」（已同步宿主机与虚拟机配置共 {updated_files} 份；虚拟机发 /update 即生效）。"
+
+
+_GROUP_DEFAULTS = {
+    "group_at_only": True,
+    "group_chime_in": True,
+    "group_chime_prob": 0.16,
+    "recall_catch_mode": "expose",
+    "pat_reply_enabled": True,
+    "split_reply": True,
+    "voice_probability": 0.38,
+    "image_gen_daily_limit": 3,
+    "updated_at": 0,
+}
+
+
+def get_group_settings(root: Path = ROOT_DIR) -> dict:
+    out = dict(_GROUP_DEFAULTS)
+    p = root / "config" / "group_settings.json"
+    if p.is_file():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                out.update(raw)
+        except Exception:
+            pass
+    return out
+
+
+def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, dict]:
+    cur = get_group_settings(root)
+    if "group_at_only" in patch:
+        cur["group_at_only"] = bool(patch["group_at_only"])
+    if "group_chime_in" in patch:
+        cur["group_chime_in"] = bool(patch["group_chime_in"])
+    if "group_chime_prob" in patch:
+        cur["group_chime_prob"] = max(0.0, min(1.0, float(patch["group_chime_prob"])))
+    if "recall_catch_mode" in patch:
+        m = str(patch["recall_catch_mode"]).strip().lower()
+        if m in ("expose", "tease", "off"):
+            cur["recall_catch_mode"] = m
+    if "pat_reply_enabled" in patch:
+        cur["pat_reply_enabled"] = bool(patch["pat_reply_enabled"])
+    if "split_reply" in patch:
+        cur["split_reply"] = bool(patch["split_reply"])
+    if "voice_probability" in patch:
+        cur["voice_probability"] = max(0.0, min(1.0, round(float(patch["voice_probability"]), 2)))
+    if "image_gen_daily_limit" in patch:
+        cur["image_gen_daily_limit"] = max(0, min(50, int(patch["image_gen_daily_limit"])))
+    cur["updated_at"] = int(_dt.datetime.now().timestamp() * 1000)
+
+    p = root / "config" / "group_settings.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if "voice_probability" in patch:
+        for rel in ("config/voice_style.json", "scripts/vm_guest/voice_style.vm.json"):
+            vp = root / rel
+            if vp.is_file():
+                try:
+                    vo = json.loads(vp.read_text(encoding="utf-8"))
+                    vo["probability"] = cur["voice_probability"]
+                    vp.write_text(json.dumps(vo, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+
+    mode_txt = "仅 @ 回复" if cur["group_at_only"] else "自由畅聊"
+    rc_map = {"expose": "揭穿", "tease": "含蓄", "off": "关闭"}
+    msg = (
+        f"群聊设置已保存并实时同步：{mode_txt} | 抓撤回:{rc_map.get(cur['recall_catch_mode'])} | "
+        f"语音:{int(cur['voice_probability']*100)}% | 插嘴:{'开' if cur['group_chime_in'] else '关'} | "
+        f"拍一拍:{'开' if cur['pat_reply_enabled'] else '关'} | 分段:{'开' if cur['split_reply'] else '关'}"
+    )
+    return True, msg, cur

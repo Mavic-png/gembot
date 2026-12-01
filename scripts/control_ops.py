@@ -186,6 +186,7 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "timbre": cur_timbre,
         "timbres": timbres,
         "group_settings": get_group_settings(root),
+        "usage_brief": _usage_brief(root),
         "gpu": query_gpu_info(),
     }
 
@@ -691,3 +692,61 @@ def trigger_vm_sync(root: Path = ROOT_DIR) -> tuple[bool, str]:
     if _post_gateway_control({"action": "sync_vm"}, root):
         return True, "已下发远程更新指令：虚拟机将在 5 秒内自动拉取最新代码并重启生效（无需微信发 /update）。"
     return False, "当前运行中的旧版网关尚未加载同步接口，请先点一次「仅重启网关」。"
+
+
+def get_usage_snapshot(root: Path = ROOT_DIR) -> dict:
+    import sys as _sys
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if port_open(gw_port):
+        import urllib.request
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"http://127.0.0.1:{gw_port}/host/usage", timeout=0.8) as resp:
+                if resp.status == 200:
+                    return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            pass
+    from bot.usage_stats import get_usage_summary
+
+    return get_usage_summary(root)
+
+
+def reset_usage_today(root: Path = ROOT_DIR) -> tuple[bool, str, dict]:
+    import sys as _sys
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    from bot.usage_stats import reset_today_usage
+
+    data = reset_today_usage(root)
+    return True, "已清零今日额度统计（历史累计已保留）。", data
+
+
+def fetch_ds_balance(root: Path = ROOT_DIR) -> tuple[bool, str]:
+    import sys as _sys
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    from bot.usage_stats import query_deepseek_balance
+
+    env = read_dotenv(root)
+    return query_deepseek_balance(env.get("DEEPSEEK_API_BASE") or "", env.get("DEEPSEEK_API_KEY") or "")
+
+
+def _usage_brief(root: Path = ROOT_DIR) -> dict:
+    try:
+        u = get_usage_snapshot(root)
+        td = u.get("today") or {}
+        return {
+            "calls": int(td.get("chat_calls", 0)),
+            "tokens": int(td.get("input_tokens", 0)) + int(td.get("output_tokens", 0)),
+            "images": int(td.get("image_gen", 0)),
+            "cooling": len(u.get("cooling") or {}),
+        }
+    except Exception:
+        return {"calls": 0, "tokens": 0, "images": 0, "cooling": 0}

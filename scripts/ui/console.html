@@ -67,6 +67,9 @@
           <span>氢基米 控制台 · 模型 / 语音 / 宿主机一体化中枢</span>
         </div>
         <div class="title-right">
+          <button class="usage-pill" id="btnUsage" title="查看今日与累计额度统计、各模型消耗与 DeepSeek 余额">
+            <span id="usagePillText">今日 0次 · 0k</span>
+          </button>
           <div class="global-badge">
             <span class="dot" id="globalDot"></span>
             <span id="globalText">检测中</span>
@@ -274,6 +277,28 @@
       <div class="modal-actions">
         <button class="m-btn primary" id="grpSaveBtn">保存并实时同步</button>
         <button class="m-btn" id="grpCancelBtn" style="flex:0.5">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="usageModal">
+    <div class="modal" style="width:510px">
+      <h3>✦ 额度与用量统计</h3>
+      <p id="usageSub">实时记录经过宿主机网关的对话、Token、画图与语音消耗（按日持久化）。</p>
+      <div class="kpi-grid">
+        <div class="kpi"><span class="kpi-lbl">今日对话</span><span class="kpi-val" id="uTodayCalls">0</span><span class="kpi-sub" id="uTodaySplit">AGY 0 · DS 0</span></div>
+        <div class="kpi"><span class="kpi-lbl">今日 Token</span><span class="kpi-val" id="uTodayTok">0</span><span class="kpi-sub" id="uTodayTokSub">输入 0 · 输出 0</span></div>
+        <div class="kpi"><span class="kpi-lbl">画图 / 语音</span><span class="kpi-val" id="uTodayMedia">0 / 0</span><span class="kpi-sub" id="uToday429">限流 0 次</span></div>
+        <div class="kpi clickable" id="uDsBalCard" title="点击查询 DeepSeek 官方账户余额"><span class="kpi-lbl">DS 余额 ↻</span><span class="kpi-val" id="uDsBal">--</span><span class="kpi-sub">点此查询</span></div>
+      </div>
+      <span class="field-lbl">今日各模型消耗与冷却状态</span>
+      <div class="model-bars" id="uModelBars"></div>
+      <span class="field-lbl">近 7 天对话调用趋势</span>
+      <div class="trend-box" id="uTrendBox"></div>
+      <div class="modal-actions">
+        <button class="m-btn primary" id="uRefreshBtn">刷新数据</button>
+        <button class="m-btn" id="uResetBtn" style="flex:0.7">清零今日</button>
+        <button class="m-btn" id="uCloseBtn" style="flex:0.55">关闭</button>
       </div>
     </div>
   </div>

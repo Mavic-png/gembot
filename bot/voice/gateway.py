@@ -416,13 +416,16 @@ def chat_via_deepseek(req_obj: dict, cfg: dict[str, str]) -> dict:
     if not content:
         raise RuntimeError("DeepSeek 返回了空内容")
     used = str(data.get("model") or model)
-    return {
+    out_obj: dict = {
         "id": str(data.get("id") or f"chatcmpl-ds-{uuid.uuid4().hex[:10]}"),
         "object": "chat.completion",
         "created": int(time.time()),
         "model": f"ds/{used}",
         "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
     }
+    if isinstance(data.get("usage"), dict):
+        out_obj["usage"] = data["usage"]
+    return out_obj
 
 
 def chat_dispatch(req_obj: dict) -> dict:
@@ -672,6 +675,22 @@ class GatewayHandler(BaseHTTPRequestHandler):
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
             return
+        if self.path.startswith("/host/usage"):
+            from bot.usage_stats import get_usage_summary
+
+            cooling: dict[str, int] = {}
+            try:
+                if _AGY_LLM is not None:
+                    now_t = time.time()
+                    for m, until in getattr(_AGY_LLM, "_cooldown_until", {}).items():
+                        rem = int(until - now_t)
+                        if rem > 0:
+                            cooling[m] = rem
+            except Exception:
+                pass
+            data = get_usage_summary(ROOT_DIR, cooling=cooling)
+            self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
         if self.path.startswith("/host/group_settings"):
             from urllib.parse import parse_qs, urlparse
 
@@ -694,6 +713,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not _is_allowed_client(self.client_address[0]):
             self.send_error(403)
+            return
+        if self.path.startswith("/host/usage/reset"):
+            from bot.usage_stats import reset_today_usage
+
+            data = reset_today_usage(ROOT_DIR)
+            self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
             return
         if self.path.startswith("/host/control"):
             try:
@@ -797,12 +822,40 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 t0 = time.time()
                 result = chat_dispatch(req_obj)
                 gen_n = len(result.get("generated_images") or [])
+                try:
+                    from bot.usage_stats import estimate_tokens, record_chat_usage
+
+                    u = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+                    in_t = int(u.get("prompt_tokens") or 0)
+                    out_t = int(u.get("completion_tokens") or 0)
+                    if in_t <= 0:
+                        in_t = sum(estimate_tokens(str(m.get("content") or "")) for m in (req_obj.get("messages") or []))
+                    if out_t <= 0:
+                        reply_txt = str(((result.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                        out_t = estimate_tokens(reply_txt)
+                    record_chat_usage(
+                        ROOT_DIR,
+                        model=str(result.get("model") or ""),
+                        in_tokens=in_t,
+                        out_tokens=out_t,
+                        gen_images=gen_n,
+                    )
+                except Exception:
+                    pass
                 print(
                     f"[host-gateway] /chat OK model={result.get('model')} gen_imgs={gen_n} ({time.time()-t0:.1f}s)",
                     flush=True,
                 )
                 self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"), "application/json")
             except Exception as exc:
+                low_e = str(exc).lower()
+                if any(k in low_e for k in ("429", "quota", "resource_exhausted")):
+                    try:
+                        from bot.usage_stats import record_quota_429
+
+                        record_quota_429(ROOT_DIR)
+                    except Exception:
+                        pass
                 print(f"[host-gateway] /chat ERR: {exc}", flush=True)
                 err_body = json.dumps({"error": {"message": str(exc)}}, ensure_ascii=False).encode("utf-8")
                 self._send(500, err_body, "application/json")
@@ -815,6 +868,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             req_obj = json.loads(self.rfile.read(length).decode("utf-8"))
             t0 = time.time()
             audio, ctype = synthesize_audio(req_obj)
+            try:
+                from bot.usage_stats import record_voice_usage
+
+                record_voice_usage(ROOT_DIR)
+            except Exception:
+                pass
             print(f"[host-gateway] /synthesize OK {ctype} {len(audio)}B ({time.time()-t0:.1f}s)", flush=True)
             self._send(200, audio, ctype)
         except Exception as exc:

@@ -19,8 +19,11 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from control_ops import (
     ROOT_DIR,
+    fetch_ds_balance,
     get_status,
+    get_usage_snapshot,
     read_gateway_log_tail,
+    reset_usage_today,
     run_ps_script,
     save_deepseek_config,
     save_dotenv_key,
@@ -174,6 +177,9 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
             elif u.path == "/api/gateway_log":
                 lines = read_gateway_log_tail(140, ROOT_DIR)
                 self._send_bytes(json.dumps({"lines": lines}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/usage":
+                snap = get_usage_snapshot(ROOT_DIR)
+                self._send_bytes(json.dumps(snap, ensure_ascii=False).encode("utf-8"), "application/json")
             else:
                 self._send_bytes(b"Not Found", "text/plain", 404)
 
@@ -225,6 +231,14 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 state.add_log(msg, "ok" if ok else "err")
                 state.refresh_now()
                 self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/usage/reset":
+                ok, msg, snap = reset_usage_today(ROOT_DIR)
+                state.add_log(msg, "info")
+                state.refresh_now()
+                self._send_bytes(json.dumps({"ok": ok, "message": msg, "usage": snap}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/usage/ds_balance":
+                ok, bal = fetch_ds_balance(ROOT_DIR)
+                self._send_bytes(json.dumps({"ok": ok, "balance": bal}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/sync_vm":
                 ok, msg = trigger_vm_sync(ROOT_DIR)
                 state.add_log(msg, "ok" if ok else "warn")

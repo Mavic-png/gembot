@@ -128,6 +128,9 @@ function applyState(data) {
   renderModelControls(st);
   renderTimbres(st.timbres || [], st.timbre || "");
   renderGroupSettings(st.group_settings || {});
+  const ub = st.usage_brief || {};
+  $("usagePillText").textContent = `今日 ${ub.calls || 0}次 · ${fmtTok(ub.tokens || 0)}`;
+  $("btnUsage").classList.toggle("warn", (ub.cooling || 0) > 0);
 
   if (isBusy) {
     setPill("globalDot", "globalText", "warn", data.busy_label || "执行中...");
@@ -534,3 +537,92 @@ $("grpSaveBtn").onclick = async () => {
   $("grpModal").classList.remove("show");
 };
 $("grpCancelBtn").onclick = () => $("grpModal").classList.remove("show");
+
+
+// === 额度与用量统计弹窗 ===
+function fmtTok(n) {
+  const v = Number(n || 0);
+  if (v >= 1000000) return (v / 1000000).toFixed(2) + "M";
+  if (v >= 1000) return (v / 1000).toFixed(1) + "k";
+  return String(v);
+}
+
+function renderUsageModal(u) {
+  const td = u.today || {};
+  const tot = u.total || {};
+  const cooling = u.cooling || {};
+  const totTok = (tot.input_tokens || 0) + (tot.output_tokens || 0);
+  $("usageSub").textContent = `统计日期 ${u.date || "--"} · 历史累计 ${tot.chat_calls || 0} 次对话 / ${fmtTok(totTok)} Token`;
+  $("uTodayCalls").textContent = `${td.chat_calls || 0} 次`;
+  $("uTodaySplit").textContent = `AGY ${td.agy_calls || 0} · DS ${td.ds_calls || 0}`;
+  $("uTodayTok").textContent = fmtTok((td.input_tokens || 0) + (td.output_tokens || 0));
+  $("uTodayTokSub").textContent = `入 ${fmtTok(td.input_tokens || 0)} · 出 ${fmtTok(td.output_tokens || 0)}`;
+  $("uTodayMedia").textContent = `${td.image_gen || 0} / ${td.voice_calls || 0}`;
+  $("uToday429").textContent = (td.quota_429 || 0) > 0 ? `触发 429: ${td.quota_429} 次` : "无 429 限流";
+
+  const bars = $("uModelBars");
+  bars.innerHTML = "";
+  const entries = Object.entries(td.by_model || {}).sort((a, b) => (b[1].calls || 0) - (a[1].calls || 0));
+  const maxC = entries.length ? Math.max(1, ...entries.map((e) => e[1].calls || 0)) : 1;
+  if (!entries.length) {
+    bars.innerHTML = '<div class="log-line log-dim" style="padding:4px 0">今天还没有对话调用记录，开始聊天后自动统计~</div>';
+  } else {
+    for (const [m, info] of entries) {
+      const pct = Math.max(8, Math.round(((info.calls || 0) / maxC) * 100));
+      const coolSec = cooling[m] || 0;
+      const row = document.createElement("div");
+      row.className = "mbar-row";
+      const isDs = m.startsWith("ds/") || m.includes("deepseek");
+      row.innerHTML =
+        `<div class="mbar-top"><span class="mbar-name">${m.replace(/^gemini-/, "")}${coolSec > 0 ? `<span class="mbar-cool">冷却 ${coolSec}s</span>` : ""}</span>` +
+        `<span class="mbar-stat">${info.calls || 0}次 · ${fmtTok((info.in_tok || 0) + (info.out_tok || 0))}</span></div>` +
+        `<div class="mbar-track"><div class="mbar-fill ${isDs ? "ds" : ""}" style="width:${pct}%"></div></div>`;
+      bars.appendChild(row);
+    }
+  }
+
+  const tbox = $("uTrendBox");
+  tbox.innerHTML = "";
+  const trend = u.trend || [];
+  const maxT = Math.max(1, ...trend.map((x) => x.calls || 0));
+  for (const item of trend) {
+    const h = item.calls > 0 ? Math.max(8, Math.round((item.calls / maxT) * 38)) : 4;
+    const col = document.createElement("div");
+    col.className = "tcol";
+    col.title = `${item.date}: ${item.calls}次 / ${fmtTok(item.tokens)} tok`;
+    col.innerHTML = `<span class="tcol-num">${item.calls || ""}</span><div class="tcol-bar" style="height:${h}px;opacity:${item.calls ? 1 : 0.25}"></div><span class="tcol-day">${item.date}</span>`;
+    tbox.appendChild(col);
+  }
+}
+
+async function openUsageModal() {
+  $("usageModal").classList.add("show");
+  await refreshUsageModal();
+}
+
+async function refreshUsageModal() {
+  try {
+    const res = await fetch("/api/usage");
+    if (res.ok) renderUsageModal(await res.json());
+  } catch (_) {}
+}
+
+async function queryDsBalance() {
+  $("uDsBal").textContent = "...";
+  try {
+    const res = await fetch("/api/usage/ds_balance", { method: "POST" });
+    const d = await res.json();
+    $("uDsBal").textContent = d.balance || "--";
+  } catch (_) {
+    $("uDsBal").textContent = "查询失败";
+  }
+}
+
+$("btnUsage").onclick = openUsageModal;
+$("uRefreshBtn").onclick = () => { refreshUsageModal(); if (lastStatus && lastStatus.deepseek && lastStatus.deepseek.has_key) queryDsBalance(); };
+$("uDsBalCard").onclick = queryDsBalance;
+$("uResetBtn").onclick = async () => {
+  const res = await fetch("/api/usage/reset", { method: "POST" });
+  if (res.ok) { const d = await res.json(); if (d.usage) renderUsageModal(d.usage); poll(); }
+};
+$("uCloseBtn").onclick = () => $("usageModal").classList.remove("show");

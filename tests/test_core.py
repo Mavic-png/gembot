@@ -1616,6 +1616,45 @@ class TestCore(unittest.TestCase):
             self.assertIn("早就偷进", msg2)
             self.assertIn(saved1, mm.scan_catalog().get("angry", []))
 
+    def test_usage_stats_tracker_and_cooldown(self) -> None:
+        from bot.usage_stats import (
+            estimate_tokens,
+            get_usage_summary,
+            record_chat_usage,
+            record_quota_429,
+            record_voice_usage,
+            reset_today_usage,
+        )
+
+        self.assertEqual(estimate_tokens(""), 0)
+        self.assertGreater(estimate_tokens("今天天气真不错 hello world"), 5)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            record_chat_usage(root, model="gemini-4-hydrogen-low", in_tokens=1200, out_tokens=300, gen_images=1)
+            record_chat_usage(root, model="ds/deepseek-chat", in_tokens=500, out_tokens=150)
+            record_voice_usage(root)
+            record_quota_429(root)
+
+            summary = get_usage_summary(root, cooling={"gemini-4-hydrogen-low": 42})
+            td_row = summary["today"]
+            self.assertEqual(td_row["chat_calls"], 2)
+            self.assertEqual(td_row["agy_calls"], 1)
+            self.assertEqual(td_row["ds_calls"], 1)
+            self.assertEqual(td_row["image_gen"], 1)
+            self.assertEqual(td_row["voice_calls"], 1)
+            self.assertEqual(td_row["quota_429"], 1)
+            self.assertEqual(td_row["input_tokens"], 1700)
+            self.assertEqual(td_row["output_tokens"], 450)
+            self.assertEqual(summary["cooling"]["gemini-4-hydrogen-low"], 42)
+            self.assertEqual(len(summary["trend"]), 7)
+            self.assertEqual(summary["trend"][-1]["calls"], 2)
+
+            reset_today_usage(root)
+            after = get_usage_summary(root)
+            self.assertEqual(after["today"]["chat_calls"], 0)
+            self.assertEqual(after["total"]["chat_calls"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

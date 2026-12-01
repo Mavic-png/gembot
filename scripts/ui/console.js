@@ -129,8 +129,17 @@ function applyState(data) {
   renderTimbres(st.timbres || [], st.timbre || "");
   renderGroupSettings(st.group_settings || {});
   const ub = st.usage_brief || {};
-  $("usagePillText").textContent = `今日 ${ub.calls || 0}次 · ${fmtTok(ub.tokens || 0)}`;
-  $("btnUsage").classList.toggle("warn", (ub.cooling || 0) > 0);
+  const uCalls = ub.calls || 0;
+  const uTok = ub.tokens || 0;
+  const uCool = ub.cooling || 0;
+  $("usagePillText").textContent = `额度 ${uCalls}次 · ${fmtTok(uTok)}`;
+  $("btnUsage").classList.toggle("warn", uCool > 0);
+  $("railUsageCalls").textContent = `${uCalls} 次`;
+  $("railUsageTok").textContent = `${fmtTok(uTok)} tok`;
+  $("railUsageSub").textContent = `AGY ${ub.agy_calls || 0} · DS ${ub.ds_calls || 0} · 图 ${ub.images || 0} · 音 ${ub.voice_calls || 0}`;
+  $("railUsageTag").textContent = uCool > 0 ? `冷却 ${ub.cooling_max_sec || ""}s` : "详情 ›";
+  $("usageCard").classList.toggle("warn", uCool > 0);
+  $("railUsageFill").style.width = `${uCalls > 0 ? Math.min(100, Math.max(10, Math.round(uCalls * 2.5))) : 4}%`;
 
   if (isBusy) {
     setPill("globalDot", "globalText", "warn", data.busy_label || "执行中...");
@@ -353,8 +362,31 @@ $("pwdInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pwd
 
 $("btnMin").onclick = () => fetch("/api/win/minimize", { method: "POST" });
 $("btnClose").onclick = () => fetch("/api/win/close", { method: "POST" });
+function triggerWinDrag(e) {
+  if (e.button !== 0) return;
+  fetch("/api/win/drag", { method: "POST" });
+}
 $("titlebar").addEventListener("mousedown", (e) => {
-  if (e.button === 0 && !e.target.closest("button")) fetch("/api/win/drag", { method: "POST" });
+  if (!e.target.closest("button")) triggerWinDrag(e);
+});
+const portraitEl = document.querySelector(".portrait-card");
+if (portraitEl) {
+  portraitEl.addEventListener("mousedown", (e) => {
+    if (!e.target.closest("button")) triggerWinDrag(e);
+  });
+}
+document.querySelectorAll(".modal-mask").forEach((mask) => {
+  mask.addEventListener("mousedown", (e) => {
+    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box")) return;
+    triggerWinDrag(e);
+  });
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if ($("usageModal").classList.contains("show")) $("usageModal").classList.remove("show");
+  else if ($("dsModal").classList.contains("show")) $("dsModal").classList.remove("show");
+  else if ($("grpModal").classList.contains("show")) $("grpModal").classList.remove("show");
+  else if ($("pwdModal").classList.contains("show")) closeModal({ mode: "cancel" });
 });
 
 poll();
@@ -619,6 +651,7 @@ async function queryDsBalance() {
 }
 
 $("btnUsage").onclick = openUsageModal;
+$("usageCard").onclick = openUsageModal;
 $("uRefreshBtn").onclick = () => { refreshUsageModal(); if (lastStatus && lastStatus.deepseek && lastStatus.deepseek.has_key) queryDsBalance(); };
 $("uDsBalCard").onclick = queryDsBalance;
 $("uResetBtn").onclick = async () => {
@@ -626,3 +659,4 @@ $("uResetBtn").onclick = async () => {
   if (res.ok) { const d = await res.json(); if (d.usage) renderUsageModal(d.usage); poll(); }
 };
 $("uCloseBtn").onclick = () => $("usageModal").classList.remove("show");
+$("uTopCloseBtn").onclick = () => $("usageModal").classList.remove("show");

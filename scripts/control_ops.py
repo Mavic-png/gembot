@@ -742,11 +742,24 @@ def _usage_brief(root: Path = ROOT_DIR) -> dict:
     try:
         u = get_usage_snapshot(root)
         td = u.get("today") or {}
+        tot = u.get("total") or {}
+        cooling = u.get("cooling") or {}
+        max_cool = max((int(v) for v in cooling.values()), default=0) if isinstance(cooling, dict) else 0
         return {
             "calls": int(td.get("chat_calls", 0)),
+            "agy_calls": int(td.get("agy_calls", 0)),
+            "ds_calls": int(td.get("ds_calls", 0)),
             "tokens": int(td.get("input_tokens", 0)) + int(td.get("output_tokens", 0)),
             "images": int(td.get("image_gen", 0)),
-            "cooling": len(u.get("cooling") or {}),
+            "voice_calls": int(td.get("voice_calls", 0)),
+            "quota_429": int(td.get("quota_429", 0)),
+            "cooling": len(cooling),
+            "cooling_max_sec": max_cool,
+            "total_calls": int(tot.get("chat_calls", 0)),
         }
     except Exception:
-        return {"calls": 0, "tokens": 0, "images": 0, "cooling": 0}
+        return {
+            "calls": 0, "agy_calls": 0, "ds_calls": 0, "tokens": 0,
+            "images": 0, "voice_calls": 0, "quota_429": 0,
+            "cooling": 0, "cooling_max_sec": 0, "total_calls": 0,
+        }

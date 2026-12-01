@@ -34,6 +34,19 @@
         <div class="gpu-bar"><div class="gpu-fill" id="gpuFill"></div></div>
       </div>
 
+      <button class="usage-card" id="usageCard" type="button" title="点击查看各模型明细、近 7 天趋势与 DeepSeek 余额">
+        <div class="usage-top">
+          <span class="usage-ttl">✦ 今日额度</span>
+          <span class="usage-tag" id="railUsageTag">详情 ›</span>
+        </div>
+        <div class="usage-nums">
+          <span class="usage-main" id="railUsageCalls">0 次</span>
+          <span class="usage-tok" id="railUsageTok">0 tok</span>
+        </div>
+        <div class="usage-sub" id="railUsageSub">AGY 0 · DS 0 · 图 0 · 音 0</div>
+        <div class="usage-bar"><div class="usage-fill" id="railUsageFill"></div></div>
+      </button>
+
       <div class="rail-head">✦ 快捷工具</div>
       <div class="rail-links">
         <button class="rail-btn" id="btnSyncVm" title="通知虚拟机自动增量拉取最新代码并重启（免发 /update）">
@@ -68,7 +81,8 @@
         </div>
         <div class="title-right">
           <button class="usage-pill" id="btnUsage" title="查看今日与累计额度统计、各模型消耗与 DeepSeek 余额">
-            <span id="usagePillText">今日 0次 · 0k</span>
+            <span class="usage-pill-star">✦</span>
+            <span id="usagePillText">额度 0次 · 0</span>
           </button>
           <div class="global-badge">
             <span class="dot" id="globalDot"></span>
@@ -283,7 +297,10 @@
 
   <div class="modal-mask" id="usageModal">
     <div class="modal" style="width:510px">
-      <h3>✦ 额度与用量统计</h3>
+      <div class="modal-head">
+        <h3>✦ 额度与用量统计</h3>
+        <button class="modal-x" id="uTopCloseBtn" title="关闭（也可按 Esc，按住标题栏或空白处可拖动窗口）">×</button>
+      </div>
       <p id="usageSub">实时记录经过宿主机网关的对话、Token、画图与语音消耗（按日持久化）。</p>
       <div class="kpi-grid">
         <div class="kpi"><span class="kpi-lbl">今日对话</span><span class="kpi-val" id="uTodayCalls">0</span><span class="kpi-sub" id="uTodaySplit">AGY 0 · DS 0</span></div>

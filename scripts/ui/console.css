@@ -46,21 +46,22 @@ html, body {
 
 /* Left compact rail */
 .rail {
-  position: relative; z-index: 1; display: flex; flex-direction: column; gap: 10px;
-  padding: 14px 12px 14px 14px; border-right: 1px solid var(--border);
+  position: relative; z-index: 1; display: flex; flex-direction: column; gap: 8px;
+  padding: 13px 12px 13px 14px; border-right: 1px solid var(--border);
   background: linear-gradient(180deg, rgba(124, 108, 255, 0.07), rgba(8, 10, 24, 0.38));
   height: 100%; min-height: 0; overflow: hidden;
 }
 .portrait-card {
-  position: relative; height: 256px; border-radius: 16px; overflow: hidden;
+  position: relative; height: 224px; border-radius: 16px; overflow: hidden;
   border: 1px solid rgba(196, 181, 253, 0.28);
   background:
     radial-gradient(circle at 50% 34%, rgba(139, 92, 246, 0.42), rgba(56, 189, 248, 0.14) 55%, rgba(11, 13, 32, 0.92) 88%);
-  display: flex; flex-direction: column; justify-content: flex-end;
+  display: flex; flex-direction: column; justify-content: flex-end; cursor: grab;
 }
+.portrait-card:active { cursor: grabbing; }
 .standee {
-  position: absolute; top: 4px; left: 50%; transform: translateX(-50%);
-  height: 280px; width: auto; object-fit: contain; pointer-events: none;
+  position: absolute; top: 2px; left: 50%; transform: translateX(-50%);
+  height: 252px; width: auto; object-fit: contain; pointer-events: none;
   filter: drop-shadow(0 8px 18px rgba(88, 60, 196, 0.48));
 }
 .portrait-fade {
@@ -77,7 +78,7 @@ html, body {
 }
 
 .gpu-card {
-  padding: 10px 12px; border-radius: 13px; background: var(--glass);
+  padding: 9px 11px; border-radius: 13px; background: var(--glass);
   border: 1px solid var(--border); backdrop-filter: blur(10px);
 }
 .gpu-top { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
@@ -85,22 +86,58 @@ html, body {
   font-family: Consolas, monospace; font-size: 10.5px; color: #7dd3fc;
   background: rgba(56, 189, 248, 0.14); padding: 1px 6px; border-radius: 6px;
 }
-.gpu-mem { margin-top: 5px; font-family: Consolas, monospace; font-size: 13px; font-weight: 700; }
+.gpu-mem { margin-top: 4px; font-family: Consolas, monospace; font-size: 13px; font-weight: 700; }
 .gpu-bar {
-  margin-top: 6px; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden;
+  margin-top: 5px; height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden;
 }
 .gpu-fill {
   height: 100%; width: 10%; border-radius: 99px; transition: width 0.4s ease;
   background: linear-gradient(90deg, #7c6cff, #38bdf8, #34d399);
 }
 
+.usage-card {
+  width: 100%; text-align: left; color: var(--text); cursor: pointer;
+  padding: 9px 11px; border-radius: 13px; font-family: inherit;
+  background: linear-gradient(135deg, rgba(124, 108, 255, 0.18), rgba(56, 189, 248, 0.11));
+  border: 1px solid rgba(165, 180, 252, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(56, 189, 248, 0.10);
+  transition: all 0.16s ease; display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+}
+.usage-card:hover {
+  border-color: rgba(125, 211, 252, 0.68);
+  background: linear-gradient(135deg, rgba(124, 108, 255, 0.28), rgba(56, 189, 248, 0.18));
+  transform: translateY(-1px);
+}
+.usage-card.warn {
+  border-color: rgba(251, 191, 36, 0.62);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.18), rgba(124, 108, 255, 0.14));
+}
+.usage-top { width: 100%; display: flex; justify-content: space-between; align-items: center; }
+.usage-ttl { font-size: 11px; font-weight: 700; color: #e0e7ff; }
+.usage-tag {
+  font-size: 10px; font-weight: 600; color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.16); padding: 1px 6px; border-radius: 6px;
+}
+.usage-card.warn .usage-tag { color: #fde68a; background: rgba(251, 191, 36, 0.22); }
+.usage-nums { width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.usage-main { font-family: Consolas, "Microsoft YaHei UI", monospace; font-size: 15px; font-weight: 700; color: #fff; }
+.usage-tok { font-family: Consolas, monospace; font-size: 11.5px; font-weight: 600; color: #93c5fd; }
+.usage-sub { width: 100%; font-size: 10px; color: #cbd5f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-bar {
+  width: 100%; margin-top: 2px; height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden;
+}
+.usage-fill {
+  height: 100%; width: 6%; border-radius: 99px; transition: width 0.4s ease;
+  background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399);
+}
+
 .rail-head {
-  font-size: 10.5px; color: var(--muted); padding: 4px 2px 0 2px;
+  font-size: 10.5px; color: var(--muted); padding: 2px 2px 0 2px;
   letter-spacing: 0.4px; opacity: 0.85; margin-top: auto;
 }
-.rail-links { display: flex; flex-direction: column; gap: 6px; }
+.rail-links { display: flex; flex-direction: column; gap: 5px; }
 .rail-btn {
-  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);
+  padding: 7px 10px; border-radius: 10px; border: 1px solid var(--border);
   background: rgba(20, 24, 54, 0.48); color: #dce3ff; font-size: 11.5px; font-weight: 600;
   cursor: pointer; display: flex; align-items: center; gap: 8px; transition: all 0.16s ease;
 }
@@ -123,13 +160,19 @@ html, body {
 .brand-star { color: var(--gold); font-size: 13px; }
 .title-right { display: flex; align-items: center; gap: 8px; }
 .usage-pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px;
-  font-size: 11.5px; font-weight: 600; color: #dbeafe; cursor: pointer;
-  background: rgba(124, 108, 255, 0.16); border: 1px solid rgba(196, 181, 253, 0.28);
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 700; color: #eff6ff; cursor: pointer;
+  background: linear-gradient(135deg, rgba(124, 108, 255, 0.34), rgba(56, 189, 248, 0.24));
+  border: 1px solid rgba(165, 180, 252, 0.48);
+  box-shadow: 0 2px 10px rgba(99, 102, 241, 0.22);
   transition: all 0.16s ease;
 }
-.usage-pill:hover { background: rgba(124, 108, 255, 0.30); border-color: var(--border-bright); color: #fff; }
-.usage-pill.warn { border-color: rgba(251, 191, 36, 0.55); color: #fde68a; }
+.usage-pill:hover {
+  background: linear-gradient(135deg, rgba(124, 108, 255, 0.50), rgba(56, 189, 248, 0.36));
+  border-color: rgba(125, 211, 252, 0.72); color: #fff;
+}
+.usage-pill-star { color: var(--gold); font-size: 11px; }
+.usage-pill.warn { border-color: rgba(251, 191, 36, 0.65); color: #fde68a; }
 
 .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
 .kpi {
@@ -404,15 +447,29 @@ html, body {
 .modal-mask {
   position: fixed; inset: 0; z-index: 20; border-radius: 20px;
   background: rgba(5, 7, 18, 0.68); backdrop-filter: blur(10px);
-  display: none; place-items: center;
+  display: none; place-items: center; cursor: grab;
 }
+.modal-mask:active { cursor: grabbing; }
 .modal-mask.show { display: grid; }
 .modal {
-  width: 400px; padding: 20px; border-radius: 16px;
+  width: 400px; padding: 20px; border-radius: 16px; cursor: default;
   background: var(--glass-strong); border: 1px solid var(--border-bright);
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
 }
-.modal h3 { font-size: 15px; margin-bottom: 6px; }
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 6px; cursor: grab;
+}
+.modal-head:active { cursor: grabbing; }
+.modal-head h3 { margin-bottom: 0; }
+.modal-x {
+  width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05); color: var(--muted); cursor: pointer;
+  font-size: 15px; display: grid; place-items: center; transition: all 0.15s ease;
+}
+.modal-x:hover { background: rgba(244, 63, 94, 0.72); border-color: rgba(251, 113, 133, 0.85); color: #fff; }
+.modal h3 { font-size: 15px; margin-bottom: 6px; cursor: grab; }
+.modal h3:active { cursor: grabbing; }
 .modal p { font-size: 12px; color: var(--muted); line-height: 1.5; margin-bottom: 12px; }
 .modal input[type="password"] {
   width: 100%; padding: 9px 12px; border-radius: 10px;

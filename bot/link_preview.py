@@ -282,3 +282,82 @@ def fetch_link_preview_sync(url: str, *, timeout: float = 4.5, proxy: str = "") 
     except Exception as exc:
         logger.debug("[link] 抓取链接简介跳过 (%s): %s", host, exc)
         return ""
+
+
+_STRIP_TAG_RE = re.compile(r"<(?:script|style|noscript|svg)[^>]*>.*?</(?:script|style|noscript|svg)>", re.DOTALL | re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_JS_CONTENT_RE = re.compile(r'<div[^>]+id=["\']js_content["\'][^>]*>(.*?)</div>\s*(?:<script|<div[^>]+class=["\']ct_mpda)', re.DOTALL | re.IGNORECASE)
+_P_TAG_RE = re.compile(r"<p[^>]*>(.*?)</p>", re.DOTALL | re.IGNORECASE)
+
+
+def extract_article_body(raw_html: str, max_chars: int = 2400) -> str:
+    """从公众号或普通新闻网页 HTML 中提取干净正文片段，供「太长不看」深度总结使用。"""
+    cleaned = _STRIP_TAG_RE.sub(" ", raw_html or "")
+    m_wx = _JS_CONTENT_RE.search(cleaned)
+    block = m_wx.group(1) if m_wx else cleaned
+    paras = []
+    for p in _P_TAG_RE.findall(block):
+        t = html.unescape(re.sub(r"\s+", " ", _HTML_TAG_RE.sub(" ", p))).strip()
+        if len(t) >= 8:
+            paras.append(t)
+    if paras:
+        return "\n".join(paras)[:max_chars]
+    plain = html.unescape(re.sub(r"\s+", " ", _HTML_TAG_RE.sub(" ", block))).strip()
+    return plain[:max_chars]
+
+
+def fetch_tldr_source_sync(url: str, *, timeout: float = 6.0, proxy: str = "", max_chars: int = 2400) -> str:
+    """「太长不看」深度内容抓取：B 站补抓分 P/标签+完整简介，公众号/网页抽取正文。"""
+    clean_url = (url or "").strip()
+    if not clean_url or not _is_public_url(clean_url):
+        return ""
+    host = (urllib.parse.urlparse(clean_url).hostname or "").lower()
+    try:
+        if any(d in host for d in ("bilibili.com", "b23.tv")):
+            opener = _build_opener()
+            bvid, aid = _resolve_bilibili_id(clean_url, opener, timeout)
+            if not bvid and not aid:
+                return ""
+            q = f"bvid={bvid}" if bvid else f"aid={aid}"
+            req = urllib.request.Request(
+                f"https://api.bilibili.com/x/web-interface/view?{q}",
+                headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+            )
+            with opener.open(req, timeout=timeout) as resp:
+                data = (json.loads(_read_decoded_resp(resp, 131072)) or {}).get("data") or {}
+            lines = [format_bilibili_view(data)] if data else []
+            pages = [str(p.get("part") or "").strip() for p in (data.get("pages") or [])[:8] if isinstance(p, dict)]
+            if len(pages) > 1:
+                lines.append("分P目录：" + " / ".join(pages))
+            if bvid:
+                try:
+                    treq = urllib.request.Request(
+                        f"https://api.bilibili.com/x/tag/archive/tags?bvid={bvid}",
+                        headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+                    )
+                    with opener.open(treq, timeout=3.0) as tresp:
+                        tdata = (json.loads(_read_decoded_resp(tresp, 32768)) or {}).get("data") or []
+                    tags = [str(x.get("tag_name") or "").strip() for x in tdata[:8] if isinstance(x, dict) and x.get("tag_name")]
+                    if tags:
+                        lines.append("标签：" + "、".join(tags))
+                except Exception:
+                    pass
+            return "\n".join(x for x in lines if x)[:max_chars]
+
+        opener = _build_opener(proxy)
+        req = urllib.request.Request(
+            clean_url,
+            headers={"User-Agent": _UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+        )
+        with opener.open(req, timeout=timeout) as resp:
+            final_url = resp.geturl() or ""
+            if final_url and not _is_public_url(final_url):
+                return ""
+            raw = _read_decoded_resp(resp, 262144)
+        meta = parse_html_metadata(raw)
+        body = extract_article_body(raw, max_chars=max_chars - 240)
+        head = "\n".join(x for x in (f"标题：{meta['title']}" if meta["title"] else "", f"作者：{meta['author']}" if meta["author"] else "") if x)
+        return f"{head}\n正文：\n{body}".strip()[:max_chars]
+    except Exception as exc:
+        logger.debug("[tldr] 深度抓取失败 (%s): %s", host, exc)
+        return ""

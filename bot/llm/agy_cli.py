@@ -32,7 +32,7 @@ _IMAGE_GEN_HINTS = (
 
 def needs_web_search(text: str) -> bool:
     low = (text or "").lower()
-    return any(h in low for h in _WEB_SEARCH_HINTS)
+    return "[allow_web_search]" in low or any(h in low for h in _WEB_SEARCH_HINTS)
 
 
 def needs_image_gen(text: str) -> bool:
@@ -134,8 +134,13 @@ class AgyCLILLM(BaseLLM):
         staged_auds = self._stage_images(user_message.audio_paths)
         has_media = bool(staged_imgs or staged_auds)
         want_img_gen = "[ALLOW_IMAGE_GEN]" in (user_message.content or "")
-        clean_user_text = (user_message.content or "").replace("[ALLOW_IMAGE_GEN]", "").strip()
-        want_web = needs_web_search(clean_user_text)
+        clean_user_text = (
+            (user_message.content or "")
+            .replace("[ALLOW_IMAGE_GEN]", "")
+            .replace("[ALLOW_WEB_SEARCH]", "")
+            .strip()
+        )
+        want_web = needs_web_search(user_message.content or "")
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（仅用于查看/收听下方指定图片或音频）")
@@ -277,8 +282,13 @@ class AgyCLILLM(BaseLLM):
         staged_auds = self._stage_images(user_message.audio_paths)
         has_media = bool(staged_imgs or staged_auds)
         want_img_gen = "[ALLOW_IMAGE_GEN]" in (user_message.content or "")
-        clean_user_text = (user_message.content or "").replace("[ALLOW_IMAGE_GEN]", "").strip()
-        want_web = needs_web_search(clean_user_text)
+        clean_user_text = (
+            (user_message.content or "")
+            .replace("[ALLOW_IMAGE_GEN]", "")
+            .replace("[ALLOW_WEB_SEARCH]", "")
+            .strip()
+        )
+        want_web = needs_web_search(user_message.content or "")
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（查看/收听下方指定文件）")

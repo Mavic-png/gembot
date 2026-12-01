@@ -1208,6 +1208,125 @@ class TestCore(unittest.TestCase):
 
             self.assertIn("中文测试", _read_decoded_resp(GzipGbkResp()))
 
+    def test_five_new_features_12356(self) -> None:
+        import datetime
+        from unittest import mock
+        from bot.channels.wx4_channel import WX4DesktopChannel
+        from bot.daily_brief import DailyBriefScheduler, format_wttr_json
+        from bot.link_preview import extract_article_body
+        from bot.meme_maker import _wrap_caption, make_captioned_meme
+
+        # #1 撤回抓包 + 拍一拍反击
+        cfg_wx = BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["顶级被杀者"], wx4_self_name="hydrogen")
+        wx = WX4DesktopChannel(cfg_wx)
+        wx._chat_recent_msgs["顶级被杀者"] = __import__("collections").deque([(1000.0, "555", "修勾勾", "其实我喜欢氢基米")])
+        ev_r = wx.parse_sys_event("顶级被杀者", "recall", '"修勾勾"撤回了一条消息', now_ts=1010.0)
+        self.assertIsNotNone(ev_r)
+        self.assertEqual(ev_r[0], "recall")
+        self.assertIn("其实我喜欢氢基米", ev_r[2])
+        self.assertIsNone(wx.parse_sys_event("顶级被杀者", "recall", "你撤回了一条消息", now_ts=1050.0))
+        wx.set_recall_mode("tease")
+        ev_t = wx.parse_sys_event("顶级被杀者", "recall", '"修勾勾"撤回了一条消息', now_ts=1050.0)
+        self.assertIsNotNone(ev_t)
+        self.assertNotIn("其实我喜欢氢基米", ev_t[2])
+
+        ev_p = wx.parse_sys_event("顶级被杀者", "sys", '"修勾勾" 拍了拍我', now_ts=1010.0)
+        self.assertIsNotNone(ev_p)
+        self.assertEqual(ev_p[0], "pat")
+        self.assertIsNone(wx.parse_sys_event("顶级被杀者", "sys", '"修勾勾" 拍了拍 "憨憨"', now_ts=1060.0))
+
+        # #5 天气解析 + #6 公众号正文抽取 & Pillow 现做表情包（含全角斜杠分上下行）
+        wt = format_wttr_json("上海", {
+            "current_condition": [{"temp_C": "16", "FeelsLikeC": "15", "lang_zh": [{"value": "小雨"}]}],
+            "weather": [{"mintempC": "12", "maxtempC": "18", "hourly": [{"chanceofrain": "75"}]}],
+        })
+        self.assertIn("12~18°C", wt)
+        self.assertIn("带伞", wt)
+        body = extract_article_body('<div id="js_content"><script>bad()</script><p>第一段很长的测试正文内容在这里。</p><p>第二段也是关键要点汇总内容。</p></div><script>')
+        self.assertIn("第一段很长的测试正文", body)
+        self.assertNotIn("bad()", body)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+            src_img = root / "base.png"
+            src_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(len(_wrap_caption("今天又是十连跪坐牢的一天哈哈哈哈", max_units=8)), 2)
+            has_real_pil = False
+            try:
+                from PIL import Image
+
+                Image.new("RGB", (300, 300), (80, 120, 200)).save(src_img)
+                made = make_captioned_meme(src_img, "上面一行／下面一行", root / "made")
+                self.assertTrue(made.is_file() and made.stat().st_size > 1000)
+                has_real_pil = True
+            except ImportError:
+                pass
+
+            # 端到端：#2 入典/群报 + #3 黑话防误触 + #5 订阅/天气调度 + #6 配字指令
+            class BriefLLM(BaseLLM):
+                provider_name = "brief"
+
+                async def generate(self, *, system_prompt, history, user_message):
+                    if "无瓜话题" in user_message.content:
+                        return LLMResult(text="[NO_NEWS]", provider="brief", model="m1")
+                    return LLMResult(text="今日水群王修勾勾，别熬夜快滚去睡！", provider="brief", model="m1")
+
+            async def _run() -> None:
+                c = BotConfig(
+                    root_dir=root, channel="wx4", db_path=root / "f5.db", debounce_seconds=0.0,
+                    min_reply_delay=0.0, max_reply_delay=0.0, admin_users=["xw"],
+                    wx4_listen_chats=["顶级被杀者", "xw"],
+                )
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=BriefLLM())
+
+                # #2 引用入典 + 非管理员禁删
+                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u2", "修勾勾", "入典！", is_group=True, quoted_text="叶: 今晚必上神话"))
+                self.assertIn("耻辱柱", ch.sent_texts[-1][1])
+                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u2", "修勾勾", "/quote del 1", is_group=True))
+                self.assertIn("管理员", ch.sent_texts[-1][1])
+                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "/quote 叶", is_group=True))
+                self.assertIn("今晚必上神话", ch.sent_texts[-1][1])
+
+                # #3 黑话教学 & 防误触
+                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "记住以后说坐牢就是打排位连跪", is_group=True))
+                self.assertIn("坐牢", ch.sent_texts[-1][1])
+                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "你记住我就是最强的", is_group=True))
+                self.assertEqual([s["term"] for s in app.memory.list_slang("顶级被杀者")], ["坐牢"])
+
+                # #6 发图配字直接回发新图
+                if has_real_pil:
+                    await app.on_incoming(IncomingMessage("wx4", "xw", "u1", "xw", "帮我配字：哈哈哈哈", image_paths=[src_img]))
+                else:
+                    fake_out = root / "made_stub.png"
+                    fake_out.write_bytes(b"\x89PNG\r\n\x1a\n")
+                    with mock.patch("bot.app.make_captioned_meme", return_value=fake_out):
+                        await app.on_incoming(IncomingMessage("wx4", "xw", "u1", "xw", "帮我配字：哈哈哈哈", image_paths=[src_img]))
+                self.assertEqual(len(ch.sent_images), 1)
+
+                # #2 群报 + #5 早安天气 + 订阅调度（含防重发与 [NO_NEWS] 静默）
+                for i in range(9):
+                    app.memory.add_group_log("顶级被杀者", "修勾勾", f"今晚打瓦第{i}把")
+                await app.on_incoming(IncomingMessage("wx4", "xw", "u1", "xw", "/weather set 上海 08:30"))
+                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "/sub add VCT赛程 18", is_group=True))
+                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "/sub add 无瓜话题 18", is_group=True))
+
+                st23 = await app.daily_brief.check_once(now_dt=datetime.datetime(2026, 12, 1, 23, 5))
+                self.assertEqual(st23["newspaper"], 1)
+                st23_again = await app.daily_brief.check_once(now_dt=datetime.datetime(2026, 12, 1, 23, 10))
+                self.assertEqual(st23_again["newspaper"], 0)
+
+                ch.sent_texts.clear()
+                st18 = await app.daily_brief.check_once(now_dt=datetime.datetime(2026, 12, 1, 18, 5))
+                self.assertEqual(st18["subs"], 2)
+                self.assertEqual(len(ch.sent_texts), 1)  # 无瓜话题 [NO_NEWS] 静默跳过，只发了 VCT赛程
+
+                await app.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

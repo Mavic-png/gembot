@@ -5,6 +5,7 @@ import datetime
 import logging
 import os
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ from pathlib import Path
 from .channels import BaseChannel, create_channel
 from .commands import handle_command, is_admin_user
 from .config import BotConfig
+from .daily_brief import DailyBriefScheduler, fetch_weather_sync
 from .humanize import (
     GroupRateLimiter,
     MessageDebouncer,
@@ -24,7 +26,8 @@ from .humanize import (
 from .llm import BaseLLM, build_system_instruction, create_llm
 from .llm.agy_cli import needs_image_gen
 from .llm.base import is_deep_night
-from .link_preview import extract_first_url, fetch_link_preview_sync
+from .link_preview import extract_first_url, fetch_link_preview_sync, fetch_tldr_source_sync
+from .meme_maker import make_captioned_meme
 from .memes import MemeManager, should_send_sticker_only
 from .memory import MemoryStore, format_time_gap
 from .memory_extractor import AutoMemoryExtractor
@@ -34,6 +37,13 @@ from .reminders import ReminderScheduler, parse_reminder_request
 from .voice import VoicePipeline
 
 logger = logging.getLogger(__name__)
+_HOF_CUES = ("入典", "记入史册", "留个底", "载入史册", "收录语录", "钉在耻辱柱")
+_TLDR_CUES = ("太长不看", "帮我总结", "总结一下这个", "省流")
+_TEACH_SLANG_RE = re.compile(
+    r"(?:记住(?:以后)?(?:群里)?(?:说的?|叫的?)|黑话[：:\s]+|记住[「“\"])"
+    r"[「“\"']?([^「」“”\"'\s，,。：:]{1,16})[」”\"']?\s*(?:就是|指的是?|意思是|代表|=|＝)\s*(.+)"
+)
+_CAPTION_RE = re.compile(r"(?:帮我)?(?:给(?:这张图|图片|它))?(?:配字|做成表情包|加字)[：:\s]+(.+)")
 
 
 class BotApp:
@@ -57,6 +67,13 @@ class BotApp:
         self.memes = memes or MemeManager(config)
         self.proactive = ProactiveScheduler(config, self.memory, self._send_proactive)
         self.reminders = ReminderScheduler(self.memory, self._send_reminder_due)
+        self.daily_brief = DailyBriefScheduler(
+            config,
+            self.memory,
+            on_newspaper=self._send_daily_newspaper,
+            on_weather=self._send_morning_weather,
+            on_subscription=self._send_subscription_update,
+        )
         self.rate_limiter = GroupRateLimiter(
             config.group_rate_limit, config.group_rate_window, config.group_rate_cooldown
         )
@@ -64,6 +81,7 @@ class BotApp:
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._busy_sessions: set[str] = set()
         self._pending_inbox: dict[str, list[IncomingMessage]] = {}
+        self._last_chat_image: dict[str, Path] = {}
         self.restart_requested = False
         self.hard_exit_on_restart = False
         self.memory_extractor = AutoMemoryExtractor(
@@ -212,15 +230,114 @@ class BotApp:
         rid = self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
         await self.channel.send_text(msg.session_id, f"行吧，本小姐记下了（#{rid}）：{readable} 准时叫你「{body}」！")
 
+    async def _handle_tldr(self, msg: IncomingMessage, url: str) -> None:
+        if not url:
+            await self.channel.send_text(msg.session_id, "用法：发或引用一条文章/B站链接，再说「太长不看」或 `/tldr <链接>`！")
+            return
+        proxy = self.config.https_proxy or self.config.http_proxy
+        source = await asyncio.to_thread(fetch_tldr_source_sync, url, timeout=6.5, proxy=proxy)
+        if not source:
+            await self.channel.send_text(msg.session_id, "啧，这页面藏得太严实抓不到正文，你直接挑重点问我吧~")
+            return
+        sys_p = (
+            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请把下面的文章或视频信息浓缩成 3 条毒舌有趣的省流要点"
+            "（带 1. 2. 3. 序号，每条 20~38 字，不客套、不贴链接）。"
+        )
+        try:
+            res = await self.llm.generate(
+                system_prompt=sys_p,
+                history=[],
+                user_message=ChatMessage(role="user", content=source),
+            )
+            cleaned = clean_reply_text(res.text)
+            if cleaned:
+                await self._deliver_reply(msg.session_id, msg.text, res.text, cleaned, "neutral", allow_casual_quirks=False)
+                self.memory.add_message(msg.session_id, "assistant", cleaned)
+        except Exception as exc:
+            logger.warning("[tldr] 总结失败: %s", exc)
+            await self.channel.send_text(msg.session_id, "省流助手刚才卡壳了，过两秒再试一次？")
+
+    async def _handle_caption(self, msg: IncomingMessage, caption: str) -> None:
+        text = (caption or "").strip()
+        if not text:
+            await self.channel.send_text(msg.session_id, "用法：发图或引用图片并说「配字：你的文案」，或 `/caption 上行|下行`！")
+            return
+        src: Path | None = None
+        if msg.image_paths:
+            src = msg.image_paths[-1]
+        elif msg.session_id in self._last_chat_image and self._last_chat_image[msg.session_id].is_file():
+            src = self._last_chat_image[msg.session_id]
+        else:
+            cat = self.memes.scan_catalog()
+            all_imgs = [p for files in cat.values() for p in files]
+            if all_imgs:
+                src = random.choice(all_imgs)
+        if src is None or not src.is_file():
+            await self.channel.send_text(msg.session_id, "还没看到底图呢，先发张图或引用一张图再让我配字吧！")
+            return
+        out_dir = self.config.resolve_path("data/made_memes")
+        try:
+            out_path = await asyncio.to_thread(make_captioned_meme, src, text, out_dir)
+            await self.channel.send_image(msg.session_id, out_path)
+        except Exception as exc:
+            logger.warning("[caption] 制作表情包失败: %s", exc)
+            await self.channel.send_text(msg.session_id, f"做表情包翻车了：{exc}")
+
+    async def _handle_weather_cmd(self, msg: IncomingMessage, arg: str) -> None:
+        low = arg.strip().lower()
+        if low in {"off", "关", "取消"}:
+            self.memory.set_kv("weather_city", "")
+            await self.channel.send_text(msg.session_id, "好啦，已关闭每日早安天气播报。")
+            return
+        if low == "set" or low.startswith("set "):
+            parts = arg[4:].strip().split() if low.startswith("set ") else []
+            if not parts:
+                await self.channel.send_text(msg.session_id, "用法：`/weather set 上海 08:30`")
+                return
+            city = parts[0]
+            h, m = 8, 30
+            if len(parts) >= 2:
+                hm = parts[1].replace("：", ":").split(":")
+                if hm[0].isdigit() and 0 <= int(hm[0]) <= 23:
+                    h = int(hm[0])
+                if len(hm) > 1 and hm[1].isdigit() and 0 <= int(hm[1]) <= 59:
+                    m = int(hm[1])
+            self.memory.set_kv("weather_city", city)
+            self.memory.set_kv("weather_session", msg.session_id)
+            self.memory.set_kv("weather_hour", str(h))
+            self.memory.set_kv("weather_minute", str(m))
+            await self.channel.send_text(msg.session_id, f"记下了！以后每天 {h:02d}:{m:02d} 准时在这给你播报「{city}」的天气~")
+            return
+        city = arg.strip() or self.memory.get_kv("weather_city")
+        if not city:
+            await self.channel.send_text(msg.session_id, "告诉我城市名呀！例：`/weather 上海` 或 `/weather set 上海 08:30`")
+            return
+        await self._send_morning_weather(msg.session_id, city, unlocked=True)
+
     async def _handle_one_turn(self, msg: IncomingMessage) -> None:
         cmd_low = msg.text.strip().lower()
         is_admin = is_admin_user(
             self.config, sender_name=msg.sender_name, sender_id=msg.sender_id, is_group=msg.is_group
         )
-        if cmd_low == "/ping" or cmd_low == "/host" or cmd_low.startswith("/host ") or cmd_low == "/update" or cmd_low.startswith("/update "):
+        if msg.image_paths:
+            self._last_chat_image[msg.session_id] = msg.image_paths[-1]
+        if cmd_low in {"/ping", "/brief"} or cmd_low == "/host" or cmd_low.startswith("/host ") or cmd_low == "/update" or cmd_low.startswith("/update "):
             if not is_admin:
                 await self.channel.send_text(msg.session_id, "哼，你谁啊也敢动本小姐的后台开关？一边玩去！💢")
                 return
+        if cmd_low == "/brief":
+            await self._send_daily_newspaper(msg.session_id, unlocked=True)
+            return
+        if cmd_low == "/weather" or cmd_low.startswith("/weather "):
+            await self._handle_weather_cmd(msg, msg.text.strip()[8:].strip())
+            return
+        if cmd_low == "/tldr" or cmd_low.startswith("/tldr "):
+            url = extract_first_url(msg.text) or extract_first_url(msg.quoted_text)
+            await self._handle_tldr(msg, url)
+            return
+        if cmd_low == "/caption" or cmd_low.startswith("/caption "):
+            await self._handle_caption(msg, msg.text.strip()[8:].strip())
+            return
         if cmd_low == "/ping":
             excuse = self.proactive.pick_excuse(self.proactive.load_settings())
             await self._send_proactive_unlocked(msg.session_id, msg.sender_name, msg.is_group, excuse)
@@ -304,6 +421,7 @@ class BotApp:
             memes=self.memes,
             proactive=self.proactive,
             memory_extractor=self.memory_extractor,
+            channel=self.channel,
             sender_name=msg.sender_name,
             sender_id=msg.sender_id,
             is_group=msg.is_group,
@@ -312,8 +430,9 @@ class BotApp:
             await self.channel.send_text(msg.session_id, cmd_reply)
             return
 
-        # 群聊防恶意刷屏限流（管理员与私聊豁免）
-        if msg.is_group and not is_admin:
+        # 群聊防恶意刷屏限流（管理员与私聊豁免，真实系统抓包/拍一拍事件豁免）
+        is_sys_event = isinstance(msg.raw, dict) and bool(msg.raw.get("sys_event"))
+        if msg.is_group and not is_admin and not is_sys_event:
             verdict = self.rate_limiter.check(msg.session_id, msg.sender_id or msg.sender_name)
             if verdict == "drop":
                 logger.info("[ratelimit] 群友 %s 冷却中，静默忽略刷屏", msg.sender_name)
@@ -322,13 +441,50 @@ class BotApp:
                 await self.channel.send_text(msg.session_id, f"{msg.sender_name} 刷刷刷手抽筋了？本小姐歇会儿不理你了 -_-")
                 return
 
+        # 自然语言：引用逆天发言「入典」(#2)
+        if not is_sys_event and msg.quoted_text and any(c in msg.text for c in _HOF_CUES):
+            if ":" in msg.quoted_text or "：" in msg.quoted_text:
+                q_author, q_body = re.split(r"[:：]", msg.quoted_text, maxsplit=1)
+            else:
+                q_author, q_body = "群友", msg.quoted_text
+            qid = self.memory.add_quote(msg.session_id, q_author.strip(), q_body.strip(), added_by=msg.sender_name)
+            if qid:
+                await self.channel.send_text(
+                    msg.session_id,
+                    f"哈哈哈哈已刻进群史耻辱柱 (#{qid})！\n【{q_author.strip()}】「{q_body.strip()[:80]}」\n以后随时翻旧账鞭尸~",
+                )
+                return
+
+        # 自然语言：教黑话 (#3)
+        if not is_sys_event and ("记住" in msg.text or "黑话" in msg.text):
+            m_sl = _TEACH_SLANG_RE.search(msg.text.strip())
+            if m_sl:
+                term, meaning = m_sl.group(1).strip(), m_sl.group(2).strip(" 。!！~")
+                if len(term) >= 1 and len(meaning) >= 2 and self.memory.upsert_slang(msg.session_id, term, meaning):
+                    await self.channel.send_text(msg.session_id, f"懂了懂了，已记入群黑话词典：「{term}」= {meaning}")
+                    return
+
+        # 自然语言：现做配字表情包 (#6)
+        if not is_sys_event:
+            m_cap = _CAPTION_RE.search(msg.text.strip())
+            if m_cap:
+                await self._handle_caption(msg, m_cap.group(1).strip())
+                return
+
+        # 自然语言：「太长不看」文章/视频三要点总结 (#6)
+        if not is_sys_event and any(c in msg.text for c in _TLDR_CUES):
+            tldr_url = extract_first_url(msg.text) or extract_first_url(msg.quoted_text)
+            if tldr_url:
+                await self._handle_tldr(msg, tldr_url)
+                return
+
         # 自然语言吃瓜总结触发
-        if any(p in msg.text for p in ("刚才群里聊啥了", "总结一下群聊", "群里有什么瓜", "群里刚才聊什么")):
+        if not is_sys_event and any(p in msg.text for p in ("刚才群里聊啥了", "总结一下群聊", "群里有什么瓜", "群里刚才聊什么")):
             await self._handle_summary(msg, count=60)
             return
 
         # 自然语言定时提醒触发（如 "20分钟后提醒我拿外卖" / "明早8点半叫我起床"）
-        rem_parsed = parse_reminder_request(msg.text)
+        rem_parsed = None if is_sys_event else parse_reminder_request(msg.text)
         if rem_parsed is not None:
             fire_ts, body, readable = rem_parsed
             rid = self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
@@ -368,6 +524,15 @@ class BotApp:
 
         rel_subject = msg.sender_name or msg.session_id
         rel_hint = self.memory.format_relationship_hint(msg.session_id, rel_subject)
+        slang_hint = self.memory.format_slang_hint(msg.session_id, user_text)
+        extra_parts = [self.memes.build_prompt_hint(msg.session_id)]
+        if msg.is_group and not is_sys_event and msg.sender_name and random.random() < 0.25:
+            hof = self.memory.pick_random_quote(msg.session_id, author=msg.sender_name)
+            if hof:
+                extra_parts.append(
+                    f"## 可选翻旧账素材（聊得上头时可顺嘴拿 ta 的入典黑历史吐槽，聊不上别硬扯）\n"
+                    f"- {hof['author']} 曾说过：「{hof['quote']}」"
+                )
         memories = self.memory.recall_memories(
             msg.session_id,
             user_text,
@@ -379,14 +544,15 @@ class BotApp:
             memories,
             sender_name=msg.sender_name,
             is_group=msg.is_group,
-            extra_hint=self.memes.build_prompt_hint(msg.session_id),
+            extra_hint="\n\n".join(p for p in extra_parts if p),
             ambient_context=msg.ambient_context,
             last_gap_hint=last_gap_hint,
             relationship_hint=rel_hint,
+            slang_hint=slang_hint,
         )
-        # 按需生图配额守卫（走 Antigravity Ultra 内置 generate_image，限每日配额防滥用）
-        safe_raw_text = (msg.text or "").replace("[ALLOW_IMAGE_GEN]", "").replace("[allow_image_gen]", "")
-        llm_user_content = stored_user_text.replace("[ALLOW_IMAGE_GEN]", "").replace("[allow_image_gen]", "")
+        # 按需生图/联网标签清洗（防用户手打内部标签绕过守卫）
+        safe_raw_text = re.sub(r"\[ALLOW_(?:IMAGE_GEN|WEB_SEARCH)\]", "", msg.text or "", flags=re.IGNORECASE)
+        llm_user_content = re.sub(r"\[ALLOW_(?:IMAGE_GEN|WEB_SEARCH)\]", "", stored_user_text, flags=re.IGNORECASE)
         # 自动读取视频/分享卡片/网页链接的标题、UP主与简介（纯后台抓取，不点微信窗口）
         shared_url = extract_first_url(user_text)
         if shared_url:
@@ -462,7 +628,12 @@ class BotApp:
             quote_target=(msg.text if group_scrolled else ""),
             extra_images=gen_images,
         )
-        self.memory.add_message(msg.session_id, "user", stored_user_text)
+        history_user_record = (
+            f"({msg.sender_name}{'拍了拍你' if (isinstance(msg.raw, dict) and msg.raw.get('sys_event') == 'pat') else '撤回了一条消息'})"
+            if is_sys_event
+            else stored_user_text
+        )
+        self.memory.add_message(msg.session_id, "user", history_user_record)
         self.memory.add_message(msg.session_id, "assistant", delivered_record)
         self.memory.update_relationship_state(
             msg.session_id, rel_subject, user_text=msg.text, reply_mood=mood
@@ -639,6 +810,85 @@ class BotApp:
             await self._deliver_reply(sid, content, text, text, "angry", allow_casual_quirks=False)
             self.memory.add_message(sid, "assistant", text)
 
+    async def _send_daily_newspaper(self, sid: str, *, unlocked: bool = False) -> None:
+        now = datetime.datetime.now()
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        logs = self.memory.get_group_log(sid, limit=120, since_ts=day_start)
+        if not logs:
+            if unlocked:
+                await self.channel.send_text(sid, "今天群里安静得像荒漠，连小报都编不出来 -_-")
+            return
+        top = self.memory.get_group_top_speakers(sid, day_start, limit=3)
+        top_txt = "、".join(f"{name}({cnt}条)" for name, cnt in top)
+        quotes = self.memory.list_quotes(sid, limit=3)
+        q_txt = "；".join(f"【{q['author']}】「{q['quote']}」" for q in quotes if q["created_at"] >= day_start)
+        body = [f"今日发言排行：{top_txt}"]
+        if q_txt:
+            body.append(f"今日新入典黑历史：{q_txt}")
+        body.append("今日群聊摘录：")
+        body.extend(f"{r['sender_name']}: {r['content']}" for r in logs[-60:])
+        sys_p = (
+            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请写一份简短毒舌有趣的《今日群聊小报》（总计 4~6 行）：\n"
+            "1) 调侃今日水群王；2) 2~3 条今天群里的主要乐子/大瓜；3) 如有今日黑历史顺嘴鞭尸一句；末尾简短催睡。"
+        )
+        res = await self.llm.generate(
+            system_prompt=sys_p,
+            history=[],
+            user_message=ChatMessage(role="user", content="\n".join(body)),
+        )
+        cleaned = clean_reply_text(res.text)
+        if not cleaned:
+            return
+        if unlocked:
+            await self.channel.send_text(sid, cleaned)
+        else:
+            async with self._lock_for(sid):
+                await self.channel.send_text(sid, cleaned)
+        self.memory.add_message(sid, "assistant", cleaned)
+
+    async def _send_morning_weather(self, sid: str, city: str, *, unlocked: bool = False) -> None:
+        proxy = self.config.https_proxy or self.config.http_proxy
+        fact = await asyncio.to_thread(fetch_weather_sync, city, timeout=5.5, proxy=proxy)
+        sys_p = (
+            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米，请用 1~2 句简短口语播报今日天气并给穿衣/带伞提醒，"
+            "嘴硬心软，绝不要客服腔。"
+        )
+        prompt = f"天气实况：{fact}" if fact else f"请查一下「{city}」今天的天气并简短提醒穿衣带伞\n[ALLOW_WEB_SEARCH]"
+        res = await self.llm.generate(
+            system_prompt=sys_p,
+            history=[],
+            user_message=ChatMessage(role="user", content=prompt, session_id=sid),
+        )
+        cleaned = clean_reply_text(res.text)
+        if not cleaned:
+            return
+        if unlocked:
+            await self.channel.send_text(sid, cleaned)
+        else:
+            async with self._lock_for(sid):
+                await self.channel.send_text(sid, cleaned)
+        self.memory.add_message(sid, "assistant", cleaned)
+
+    async def _send_subscription_update(self, sub: dict) -> None:
+        sid = str(sub["session_id"])
+        topic = str(sub["topic"])
+        sys_p = (
+            "[UTILITY_TASK]\n你是傲娇猫耳大小姐氢基米。请联网查询该订阅话题今天或近期是否有真正值得播报的新赛程/大新闻：\n"
+            "- 如果有明确最新动态或即将开打的比赛，用 1~2 句简短微信口语提醒群友/用户（不贴网址）。\n"
+            "- 如果今天没有新消息或无关紧要，只输出 `[NO_NEWS]` 三个字，绝不硬凑废话！"
+        )
+        res = await self.llm.generate(
+            system_prompt=sys_p,
+            history=[],
+            user_message=ChatMessage(role="user", content=f"订阅话题：{topic}\n[ALLOW_WEB_SEARCH]", session_id=sid),
+        )
+        cleaned = clean_reply_text(res.text)
+        if not cleaned or "[NO_NEWS]" in cleaned.upper() or "NO_NEWS" in cleaned.upper():
+            return
+        async with self._lock_for(sid):
+            await self.channel.send_text(sid, cleaned)
+        self.memory.add_message(sid, "assistant", cleaned)
+
     async def _notify_post_update(self) -> None:
         import json
 
@@ -670,10 +920,12 @@ class BotApp:
         if self.channel.channel_name != "cli":
             self.proactive.start()
             self.reminders.start()
+            self.daily_brief.start()
             asyncio.create_task(self._notify_post_update())
         await self.channel.start(self.on_incoming)
 
     async def stop(self) -> None:
+        await self.daily_brief.stop()
         await self.reminders.stop()
         await self.memory_extractor.stop()
         await self.proactive.stop()

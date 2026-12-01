@@ -1,0 +1,12 @@
+{
+  "group_newspaper_enabled": true,
+  "group_newspaper_hour": 23,
+  "group_newspaper_min_msgs": 8,
+  "weather_enabled": true,
+  "weather_city": "",
+  "weather_session_id": "",
+  "weather_hour": 8,
+  "weather_minute": 30,
+  "subscriptions_enabled": true,
+  "check_interval_sec": 60
+}

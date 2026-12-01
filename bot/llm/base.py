@@ -45,6 +45,7 @@ def build_system_instruction(
     ambient_context: list[str] | None = None,
     last_gap_hint: str = "",
     relationship_hint: str = "",
+    slang_hint: str = "",
     now_dt: datetime.datetime | None = None,
 ) -> str:
     """将人设、长期记忆、旁听上下文、情绪关系与实时时间感组装为统一系统提示词。"""
@@ -59,6 +60,8 @@ def build_system_instruction(
         sections.append(f"{title}\n{mem_lines}")
     if relationship_hint:
         sections.append(f"## 当前情绪与关系状态（自然体现在语气里，绝不要报出具体数字）\n{relationship_hint}")
+    if slang_hint:
+        sections.append(f"## 群内黑话与专属梗词典（懂梗自然接话，不用生硬科普）\n{slang_hint}")
     if ambient_context:
         amb_lines = "\n".join(ambient_context[-8:])
         sections.append(

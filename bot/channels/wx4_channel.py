@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 _GROUP_PREFIX_RE = re.compile(r"^wxid_[0-9a-zA-Z_]+:\s*\n")
 _GROUP_COUNT_TAIL_RE = re.compile(r"\s*[(\（]\d+[)\）]$")
 _UIA_QUOTE_RE = re.compile(r"^(.*?)\s*\n引用\s+(.+?)\s+的消息\s*:\s*(.*)$", re.DOTALL)
+_RECALL_ACTOR_RE = re.compile(r'^[“"「]?(.+?)[”"」]?\s*撤回了一条消息')
+_PAT_ACTOR_RE = re.compile(r'^[“"「]?(.+?)[”"」]?\s*拍了拍\s*[“"「]?(.+?)[”"」]?(?:的.*)?$')
 _MEDIA_REF_HINTS = ("图", "截", "照片", "看", "评", "评价", "上面", "刚发", "这个", "这啥", "语音", "听", "声音", "说的啥")
 _CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康", "zmjjkk", "cxy", "基米", "氢基米", "克娘", "deepseek", "十连跪", "排位连跪")
 
@@ -196,6 +198,11 @@ class WX4DesktopChannel(BaseChannel):
         self._group_ambient: dict[str, deque[tuple[float, str, str]]] = {}
         self._group_recent_media: dict[str, deque[tuple[float, str, str, Any, Any]]] = {}
         self._chat_media_index: dict[str, deque[tuple[float, str, str, str, Any, Any]]] = {}
+        self._chat_recent_msgs: dict[str, deque[tuple[float, str, str, str]]] = {}
+        self._recall_mode: str = config.recall_catch_mode
+        self._pat_enabled: bool = config.pat_reply_enabled
+        self._recall_last_at: dict[str, float] = {}
+        self._pat_last_at: dict[str, float] = {}
         self._group_last_chime: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
         self._group_logger: Any = None
@@ -277,6 +284,86 @@ class WX4DesktopChannel(BaseChannel):
 
     def set_group_logger(self, fn: Any) -> None:
         self._group_logger = fn
+
+    def set_recall_mode(self, mode: str) -> str:
+        m = (mode or "expose").strip().lower()
+        if m in {"on", "expose", "1", "true", "开"}:
+            self._recall_mode = "expose"
+        elif m in {"tease", "soft", "含蓄"}:
+            self._recall_mode = "tease"
+        elif m in {"off", "0", "false", "关"}:
+            self._recall_mode = "off"
+        return self._recall_mode
+
+    def parse_sys_event(
+        self, chat_name: str, mtype: str, raw_content: str, *, now_ts: float | None = None
+    ) -> tuple[str, str, str] | None:
+        """解析撤回消息与拍一拍系统事件，返回 (kind, actor, synthetic_prompt) 或 None。"""
+        raw = _GROUP_PREFIX_RE.sub("", raw_content or "").strip()
+        if not raw:
+            return None
+        now = now_ts if now_ts is not None else time.time()
+        plain = re.sub(r"<[^>]+>", "", _xml_tag(raw, "replacemsg") or raw).strip()
+
+        # 1. 撤回抓包
+        if mtype == "recall" or "撤回了一条消息" in plain or "<revokemsg" in raw.lower():
+            if self._recall_mode == "off":
+                return None
+            if plain.startswith(("你撤回", "我撤回")):
+                return None
+            if now - self._recall_last_at.get(chat_name, 0.0) < 25.0:
+                return None
+            m_act = _RECALL_ACTOR_RE.match(plain)
+            actor = (m_act.group(1) if m_act else "").strip(' "\'“”「」') or "某人"
+            if self.self_name and actor.lower() == self.self_name.lower():
+                return None
+            svrid = _xml_tag(raw, "newmsgid").strip()
+            orig = ""
+            cutoff = now - 300.0
+            for ts, sid, s, txt in reversed(self._chat_recent_msgs.get(chat_name) or ()):
+                if ts < cutoff:
+                    continue
+                if svrid and sid and sid == svrid:
+                    orig = txt
+                    break
+                if not svrid and actor != "某人" and (actor in s or s in actor):
+                    orig = txt
+                    break
+            self._recall_last_at[chat_name] = now
+            if self._recall_mode == "expose" and orig:
+                prompt = (
+                    f"[系统事件: 「{actor}」刚刚秒撤回了一条消息，原话是「{orig[:100]}」。"
+                    "请用傲娇吃瓜抓现行的口吻简短调侃一句，别写长篇大论！]"
+                )
+            else:
+                prompt = (
+                    f"[系统事件: 「{actor}」刚刚偷偷撤回了一条消息，显得很心虚。"
+                    "请用傲娇看热闹的口吻简短起哄调侃一句！]"
+                )
+            return "recall", actor, prompt
+
+        # 2. 拍一拍反击
+        if "拍了拍" in plain and self._pat_enabled:
+            if plain.startswith(("我拍了拍", "你拍了拍")):
+                return None
+            m_pat = _PAT_ACTOR_RE.match(plain)
+            if not m_pat:
+                return None
+            actor = m_pat.group(1).strip(' "\'“”「」')
+            target = m_pat.group(2).strip(' "\'“”「」')
+            self_low = (self.self_name or "").strip().lower()
+            hit_self = target in {"我", "自己"} or (self_low and self_low in target.lower())
+            if not hit_self or (self_low and actor.lower() == self_low):
+                return None
+            if now - self._pat_last_at.get(chat_name, 0.0) < 20.0:
+                return None
+            self._pat_last_at[chat_name] = now
+            prompt = (
+                f"[系统事件: 「{actor}」刚刚拍了拍你（戳到了你的猫耳/脑袋）。"
+                "请结合当前对ta的好感度与怒气值，回一句 15~30 字的傲娇反击！]"
+            )
+            return "pat", actor, prompt
+        return None
 
     def group_message_seq(self, session_id: str) -> int:
         return self._group_msg_seq.get(session_id, 0)
@@ -676,7 +763,7 @@ class WX4DesktopChannel(BaseChannel):
     ) -> None:
         attr = str(getattr(msg, "attr", "") or "").lower()
         mtype = str(getattr(msg, "type", "") or "").lower()
-        if attr == "self" or mtype in {"self", "sys", "system", "time", "recall"}:
+        if attr == "self" or mtype in {"self", "time"}:
             return
         chat_name = chat_label or str(getattr(chat, "nickname", None) or getattr(chat, "who", "") or "")
         wxid = str(getattr(chat, "_wxid", "") or "")
@@ -686,15 +773,53 @@ class WX4DesktopChannel(BaseChannel):
                 is_group = chat.ChatInfo().get("chat_type") == "group"
             except Exception:
                 pass
+        raw_content = str(getattr(msg, "content", "") or "")
+        if mtype in {"sys", "system", "recall"}:
+            if not self.listen_chats or chat_name in self.listen_chats:
+                ev = self.parse_sys_event(chat_name, mtype, raw_content)
+                if ev is not None:
+                    kind, actor, syn_prompt = ev
+                    logger.info("[wx4] 捕获系统互动事件 (%s) chat=%s actor=%s", kind, chat_name, actor)
+                    inc = IncomingMessage(
+                        channel=self.channel_name,
+                        session_id=chat_name,
+                        sender_id=actor,
+                        sender_name=actor,
+                        text=syn_prompt,
+                        is_group=is_group,
+                        message_id=str(getattr(msg, "local_id", "") or uuid.uuid4().hex),
+                        raw={"sys_event": kind},
+                    )
+
+                    async def _dispatch_sys(item: IncomingMessage = inc, k: str = kind) -> None:
+                        try:
+                            await on_message(item)
+                        except Exception:
+                            logger.exception("[wx4] 系统事件分发异常 (%s, session=%s)", k, chat_name)
+
+                    if not loop.is_closed():
+                        loop.call_soon_threadsafe(lambda: asyncio.create_task(_dispatch_sys()))
+            return
         sender = self._resolve_sender_name(msg, chat, chat_name, is_group)
         if not self.listen_chats or chat_name in self.listen_chats:
             self._record_chat_media(chat_name, sender, mtype, msg, chat)
-        raw_content = str(getattr(msg, "content", "") or "")
         parsed_text, quoted_text, is_reply_to_self = parse_quote_and_card(
             msg, raw_content, self_name=self.self_name, self_wxid=self._self_wxid
         )
         quote_media_ref = extract_quote_media_ref(raw_content)
         content = self._normalize_media_text(mtype, parsed_text)
+        if content and (not self.listen_chats or chat_name in self.listen_chats):
+            svrid = str(
+                getattr(msg, "server_id", "")
+                or getattr(msg, "svr_id", "")
+                or getattr(msg, "msg_svr_id", "")
+                or ""
+            ).strip()
+            rc_txt = _GROUP_PREFIX_RE.sub("", content).strip()
+            if rc_txt:
+                self._chat_recent_msgs.setdefault(chat_name, deque(maxlen=40)).append(
+                    (time.time(), svrid, sender, rc_txt[:140])
+                )
         ok, cleaned, final_group = self._should_accept(
             chat_name, sender, content, is_group_hint=is_group, is_reply_to_self=is_reply_to_self
         )

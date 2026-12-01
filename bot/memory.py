@@ -153,6 +153,41 @@ class MemoryStore:
                     used_count INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (session_id, kind, day_str)
                 );
+
+                CREATE TABLE IF NOT EXISTS hall_of_fame (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    author TEXT NOT NULL,
+                    quote TEXT NOT NULL,
+                    added_by TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_hof_session
+                    ON hall_of_fame(session_id, id);
+
+                CREATE TABLE IF NOT EXISTS slang_dict (
+                    session_id TEXT NOT NULL,
+                    term TEXT NOT NULL,
+                    meaning TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (session_id, term)
+                );
+
+                CREATE TABLE IF NOT EXISTS subscriptions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    check_hour INTEGER NOT NULL DEFAULT 18,
+                    last_sent_date TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    UNIQUE(session_id, topic)
+                );
+
+                CREATE TABLE IF NOT EXISTS kv_state (
+                    k TEXT PRIMARY KEY,
+                    v TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 """
             )
             # 无损迁移旧版 data/memory.db
@@ -680,3 +715,192 @@ class MemoryStore:
                 (session_id, kind, day_str),
             ).fetchone()
         return int(row["used_count"]) if row else 1
+
+    # ---- 群友「黑历史入典」语录馆 (#2) ----
+    def add_quote(self, session_id: str, author: str, quote: str, added_by: str = "") -> int:
+        clean_q = (quote or "").strip()[:220]
+        clean_a = (author or "神秘群友").strip()[:32]
+        if not clean_q:
+            return 0
+        with self._lock, self._connect() as conn:
+            dup = conn.execute(
+                "SELECT id FROM hall_of_fame WHERE session_id = ? AND author = ? AND quote = ? LIMIT 1",
+                (session_id, clean_a, clean_q),
+            ).fetchone()
+            if dup:
+                return int(dup["id"])
+            cur = conn.execute(
+                "INSERT INTO hall_of_fame(session_id, author, quote, added_by, created_at) VALUES (?, ?, ?, ?, ?)",
+                (session_id, clean_a, clean_q, (added_by or "").strip()[:32], time.time()),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_quotes(self, session_id: str, author: str = "", limit: int = 12) -> list[dict[str, Any]]:
+        a = (author or "").strip()
+        with self._lock, self._connect() as conn:
+            if a:
+                rows = conn.execute(
+                    "SELECT * FROM hall_of_fame WHERE session_id = ? AND author LIKE ? ORDER BY id DESC LIMIT ?",
+                    (session_id, f"%{a}%", max(1, min(limit, 50))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM hall_of_fame WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                    (session_id, max(1, min(limit, 50))),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def pick_random_quote(self, session_id: str, author: str = "") -> dict[str, Any] | None:
+        a = (author or "").strip()
+        with self._lock, self._connect() as conn:
+            if a:
+                row = conn.execute(
+                    "SELECT * FROM hall_of_fame WHERE session_id = ? AND author LIKE ? ORDER BY RANDOM() LIMIT 1",
+                    (session_id, f"%{a}%"),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM hall_of_fame WHERE session_id = ? ORDER BY RANDOM() LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+        return dict(row) if row else None
+
+    def delete_quote(self, session_id: str, quote_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM hall_of_fame WHERE session_id = ? AND id = ?",
+                (session_id, quote_id),
+            )
+            return cur.rowcount > 0
+
+    # ---- 群黑话 / 圈内梗词典 (#3) ----
+    def upsert_slang(self, session_id: str, term: str, meaning: str) -> bool:
+        t = (term or "").strip()[:24]
+        m = (meaning or "").strip()[:120]
+        if not t or not m:
+            return False
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO slang_dict(session_id, term, meaning, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id, term) DO UPDATE SET meaning = excluded.meaning, updated_at = excluded.updated_at
+                """,
+                (session_id, t, m, time.time()),
+            )
+        return True
+
+    def list_slang(self, session_id: str, limit: int = 30) -> list[dict[str, str]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT term, meaning FROM slang_dict WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?",
+                (session_id, max(1, min(limit, 80))),
+            ).fetchall()
+        return [{"term": str(r["term"]), "meaning": str(r["meaning"])} for r in rows]
+
+    def delete_slang(self, session_id: str, term: str) -> bool:
+        t = (term or "").strip()
+        if not t:
+            return False
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM slang_dict WHERE session_id = ? AND lower(term) = lower(?)",
+                (session_id, t),
+            )
+            return cur.rowcount > 0
+
+    def format_slang_hint(self, session_id: str, text: str = "", limit: int = 12) -> str:
+        items = self.list_slang(session_id, limit=40)
+        if not items:
+            return ""
+        low = (text or "").lower()
+        hit = [it for it in items if it["term"].lower() in low]
+        rest = [it for it in items if it not in hit]
+        picked = (hit + rest)[:limit]
+        return "\n".join(f"- {it['term']}：{it['meaning']}" for it in picked)
+
+    # ---- 话题/赛事订阅 + KV 持久化状态 + 群聊日报统计 (#2 / #5) ----
+    def add_subscription(self, session_id: str, topic: str, check_hour: int = 18) -> bool:
+        t = (topic or "").strip()[:60]
+        if not t:
+            return False
+        h = max(0, min(23, int(check_hour)))
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO subscriptions(session_id, topic, check_hour, last_sent_date, created_at)
+                VALUES (?, ?, ?, '', ?)
+                ON CONFLICT(session_id, topic) DO UPDATE SET check_hour = excluded.check_hour
+                """,
+                (session_id, t, h, time.time()),
+            )
+        return True
+
+    def list_subscriptions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if session_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM subscriptions WHERE session_id = ? ORDER BY id ASC",
+                    (session_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM subscriptions ORDER BY id ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_subscription(self, session_id: str, topic_or_id: str) -> bool:
+        arg = (topic_or_id or "").strip()
+        if not arg:
+            return False
+        with self._lock, self._connect() as conn:
+            if arg.isdigit():
+                cur = conn.execute(
+                    "DELETE FROM subscriptions WHERE session_id = ? AND id = ?",
+                    (session_id, int(arg)),
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM subscriptions WHERE session_id = ? AND lower(topic) LIKE lower(?)",
+                    (session_id, f"%{arg}%"),
+                )
+            return cur.rowcount > 0
+
+    def mark_subscription_sent(self, sub_id: int, day_str: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE subscriptions SET last_sent_date = ? WHERE id = ?", (day_str, sub_id))
+
+    def get_kv(self, key: str, default: str = "") -> str:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (key,)).fetchone()
+        return str(row["v"]) if row else default
+
+    def set_kv(self, key: str, value: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO kv_state(k, v, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at
+                """,
+                (key, str(value), time.time()),
+            )
+
+    def get_group_top_speakers(self, session_id: str, since_ts: float, limit: int = 3) -> list[tuple[str, int]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT sender_name, COUNT(*) AS cnt FROM group_log
+                WHERE session_id = ? AND created_at >= ?
+                GROUP BY sender_name ORDER BY cnt DESC LIMIT ?
+                """,
+                (session_id, since_ts, max(1, min(limit, 10))),
+            ).fetchall()
+        return [(str(r["sender_name"]), int(r["cnt"])) for r in rows]
+
+    def list_active_group_sessions(self, since_ts: float, min_msgs: int = 8) -> list[str]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT session_id, COUNT(*) AS cnt FROM group_log
+                WHERE created_at >= ? GROUP BY session_id HAVING cnt >= ?
+                """,
+                (since_ts, max(1, min_msgs)),
+            ).fetchall()
+        return [str(r["session_id"]) for r in rows]

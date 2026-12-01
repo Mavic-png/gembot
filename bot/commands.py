@@ -7,7 +7,7 @@ from .memory import MemoryStore
 from .voice import VoicePipeline
 
 
-_ADMIN_ONLY_CMDS = {"/clear", "/forget", "/model", "/meme", "/proactive", "/memory", "/ping", "/update", "/host"}
+_ADMIN_ONLY_CMDS = {"/clear", "/forget", "/model", "/meme", "/proactive", "/memory", "/ping", "/update", "/host", "/recall", "/brief"}
 
 
 def is_admin_user(
@@ -34,6 +34,7 @@ def handle_command(
     memes: Any = None,
     proactive: Any = None,
     memory_extractor: Any = None,
+    channel: Any = None,
     sender_name: str = "",
     sender_id: str = "",
     is_group: bool = False,
@@ -69,6 +70,14 @@ def handle_command(
             "/mood - 查看氢大小姐当前对你的好感度与情绪\n"
             "/remind [list|del 序号|时间 事项] - 定时提醒（或直接说「20分钟后叫我...」）\n"
             "/summary [条数] - 总结最近群聊吃瓜要点\n"
+            "/quote [昵称|list|del 序号] - 翻群友黑历史语录（引用消息说「入典」自动收录）\n"
+            "/slang [词 解释|del 词] - 群黑话/梗词典（或说「记住以后说XX就是YY」）\n"
+            "/weather [城市|set 城市 [时:分]|off] - 查天气或开启每日早安天气播报\n"
+            "/sub [add 话题 [小时]|list|del 词] - 订阅电竞/热点每日推送\n"
+            "/tldr [链接] - 「太长不看」文章/B站视频三要点速读\n"
+            "/caption <文案> - 给最近/引用的图片现场压字做表情包\n"
+            "/recall [on|tease|off] - 开关群撤回抓包模式（管理员）\n"
+            "/brief - 立即生成并发送今日毒舌群报（管理员）\n"
             "/host [restart|audio on|audio off|audio auto] - 宿主机体检与远程遥控（管理员）\n"
             "/update [force] - 虚拟机一键同步最新代码并自动重启（管理员）"
         )
@@ -77,6 +86,72 @@ def handle_command(
         st = memory.get_relationship_state(session_id, subj)
         anger_txt = f"余怒未消 ({st['anger']:.1f}/10)" if st["anger"] >= 2.0 else "心情平稳"
         return f"当前对「{st['subject']}」的态度：{st['label']}\n好感度：{st['affinity']}/100 | 情绪：{anger_txt}"
+    if cmd == "/quote":
+        low = arg.lower()
+        if low in {"list", "列表"}:
+            items = memory.list_quotes(session_id, limit=12)
+            if not items:
+                return "群史耻辱柱还是空的！引用谁的逆天发言说一句「入典」就能收录~"
+            return "群友黑历史入典榜：\n" + "\n".join(
+                f"#{it['id']} 【{it['author']}】「{it['quote']}」" for it in items
+            )
+        if low.startswith("del ") or low.startswith("删"):
+            if not is_admin_user(config, sender_name=sender_name, sender_id=sender_id, is_group=is_group):
+                return "想偷偷销号毁灭证据？门儿都没有，只有管理员能删黑历史！💢"
+            num = "".join(ch for ch in low.split(maxsplit=1)[-1] if ch.isdigit())
+            if num and memory.delete_quote(session_id, int(num)):
+                return f"行吧，把 #{num} 号黑历史从耻辱柱上抹掉了。"
+            return "没找到这条入典语录（发 `/quote list` 看编号）。"
+        picked = memory.pick_random_quote(session_id, author=arg)
+        if not picked:
+            return f"暂时还没攒到{'「' + arg + '」的' if arg else ''}黑历史呢，快引用逆天发言说「入典」！"
+        return f"翻旧账时间 (#{picked['id']})！\n【{picked['author']}】曾说过：「{picked['quote']}」"
+    if cmd == "/slang":
+        low = arg.lower()
+        if not arg or low in {"list", "列表"}:
+            items = memory.list_slang(session_id, limit=25)
+            if not items:
+                return "群黑话词典还是空的~ 用法：`/slang 词 解释`，或直接说「记住以后说XX就是YY」。"
+            return "本群黑话词典：\n" + "\n".join(f"- {it['term']}：{it['meaning']}" for it in items)
+        if low.startswith("del ") or low.startswith("删 "):
+            if not is_admin_user(config, sender_name=sender_name, sender_id=sender_id, is_group=is_group):
+                return "群黑话词典只有管理员能删哦~"
+            term = arg.split(maxsplit=1)[-1].strip()
+            return f"已忘掉黑话「{term}」。" if memory.delete_slang(session_id, term) else f"词典里没找到「{term}」。"
+        kv = arg.split(maxsplit=1)
+        if len(kv) < 2:
+            return "用法：`/slang 词 解释`（例：`/slang 坐牢 打排位一直连跪`）"
+        memory.upsert_slang(session_id, kv[0], kv[1])
+        return f"懂啦，已记进群黑话词典：「{kv[0]}」= {kv[1]}"
+    if cmd == "/recall":
+        if channel is None or not hasattr(channel, "set_recall_mode"):
+            return "当前通道不支持撤回抓包。"
+        if not arg:
+            return f"当前撤回抓包模式：{getattr(channel, '_recall_mode', 'expose')}（可选：`/recall on` 公开原话 / `/recall tease` 含蓄起哄 / `/recall off` 关闭）"
+        mode = channel.set_recall_mode(arg)
+        return f"已将撤回抓包模式切换为：{mode}"
+    if cmd == "/sub":
+        low = arg.lower()
+        if not arg or low in {"list", "列表"}:
+            subs = memory.list_subscriptions(session_id)
+            if not subs:
+                return "当前没有订阅话题~ 用法：`/sub add VCT EDG赛程 18`（每天18点联网查动态，没新闻不打扰）"
+            return "当前订阅列表：\n" + "\n".join(
+                f"#{s['id']} {s['topic']}（每日 {int(s['check_hour']):02d}:00 巡检）" for s in subs
+            )
+        if low.startswith("del ") or low.startswith("删 "):
+            key = arg.split(maxsplit=1)[-1].strip()
+            return f"已退订「{key}」。" if memory.delete_subscription(session_id, key) else f"没找到订阅「{key}」。"
+        body = arg[4:].strip() if low.startswith("add ") else arg.strip()
+        toks = body.rsplit(maxsplit=1)
+        hour = 18
+        topic = body
+        if len(toks) == 2 and toks[1].isdigit() and 0 <= int(toks[1]) <= 23:
+            topic, hour = toks[0].strip(), int(toks[1])
+        if not topic:
+            return "用法：`/sub add <话题> [巡检小时]`"
+        memory.add_subscription(session_id, topic, check_hour=hour)
+        return f"已订阅「{topic}」（每天 {hour:02d}:00 联网检查，有新动态就喊你，没消息不刷屏）~"
     if cmd == "/clear":
         n = memory.clear_history(session_id)
         return f"已清空当前会话上下文（共清理 {n} 条消息）。"

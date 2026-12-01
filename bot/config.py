@@ -78,6 +78,8 @@ class BotConfig:
     group_rate_window: int = 60
     group_rate_cooldown: int = 60
     image_gen_daily_limit: int = 3
+    recall_catch_mode: str = "expose"  # expose | tease | off
+    pat_reply_enabled: bool = True
 
     voice_enabled: bool = False
     wx4_listen_chats: list[str] = field(default_factory=list)
@@ -154,6 +156,8 @@ def load_config(root_dir: Path | None = None) -> BotConfig:
         group_rate_window=max(10, int(env.get("GROUP_RATE_WINDOW", "60") or "60")),
         group_rate_cooldown=max(10, int(env.get("GROUP_RATE_COOLDOWN", "60") or "60")),
         image_gen_daily_limit=max(0, int(env.get("IMAGE_GEN_DAILY_LIMIT", "3") or "3")),
+        recall_catch_mode=(env.get("RECALL_CATCH_MODE", "expose").strip().lower() or "expose"),
+        pat_reply_enabled=_as_bool(env.get("PAT_REPLY_ENABLED"), True),
         voice_enabled=_as_bool(env.get("VOICE_ENABLED"), False),
         wx4_listen_chats=_as_csv(env.get("WX4_LISTEN_CHATS")),
         wx4_group_at_only=_as_bool(env.get("WX4_GROUP_AT_ONLY"), True),

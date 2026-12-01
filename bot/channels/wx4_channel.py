@@ -122,7 +122,7 @@ def _format_appmsg_card(xml_text: str) -> str:
         ff = _xml_tag(xml_text, "finderFeed") or xml_text
         nick = _xml_tag(ff, "nickname")
         desc = re.sub(r"\s+", " ", _xml_tag(ff, "desc")).strip()
-        head = f"微信视频号({nick})" if nick else "微信视频号"
+        head = f"微信视频号(转发他人·博主:{nick})" if nick else "微信视频号(转发他人)"
         return f"[{head}: {desc[:140]}]" if desc else f"[{head}]"
     title = re.sub(r"\s+", " ", _xml_tag(xml_text, "title")).strip()
     des = re.sub(r"\s+", " ", _xml_tag(xml_text, "des")).strip()
@@ -135,7 +135,9 @@ def _format_appmsg_card(xml_text: str) -> str:
         return ""
     bits = [f"分享卡片: {title[:90]}" if title else "分享卡片"]
     if source and source not in title:
-        bits.append(f"来源: {source[:24]}")
+        bits.append(f"转发自他人/公众号: {source[:24]}")
+    else:
+        bits.append("转发他人内容")
     if des and des != title:
         bits.append(f"简介: {des[:140]}")
     if url:

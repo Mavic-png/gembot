@@ -585,6 +585,7 @@ class BotApp:
             relationship_hint=rel_hint,
             slang_hint=slang_hint,
             allow_no_reply=allow_no_reply,
+            user_city=self.memory.get_kv("weather_city"),
         )
         # 按需生图/联网标签清洗（防用户手打内部标签绕过守卫）
         safe_raw_text = re.sub(r"\[ALLOW_(?:IMAGE_GEN|WEB_SEARCH)\]", "", msg.text or "", flags=re.IGNORECASE)
@@ -598,7 +599,7 @@ class BotApp:
             )
             if preview:
                 logger.info("[link] 已抓取分享视频/链接简介 (%s): %s", shared_url[:50], preview.splitlines()[0][:60])
-                llm_user_content = f"{llm_user_content}\n[自动读取的视频/链接详情]\n{preview}"
+                llm_user_content = f"{llm_user_content}\n[用户转发的第三方文章/视频详情（非用户本人创作）]\n{preview}"
         # 非直接点名的群聊旁观消息（allow_no_reply=True）绝不擅自触发画图或弹限额提醒
         image_gen_requested = (not allow_no_reply) and needs_image_gen(safe_raw_text)
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")

@@ -47,6 +47,7 @@ def build_system_instruction(
     relationship_hint: str = "",
     slang_hint: str = "",
     allow_no_reply: bool = False,
+    user_city: str = "",
     now_dt: datetime.datetime | None = None,
 ) -> str:
     """将人设、长期记忆、旁听上下文、情绪关系与实时时间感组装为统一系统提示词。"""
@@ -92,8 +93,14 @@ def build_system_instruction(
         if (is_group and allow_no_reply)
         else ""
     )
+    city_txt = f"已知对方常驻地区：{user_city}。" if user_city else ""
+    sense_note = (
+        "【常识边界】1) 对方发来的 `[分享卡片]`、`[微信视频号]` 或第三方文章/视频链接均属于顺手转发的别人/公众号内容，"
+        "评价作品本身即可，绝不要误以为是发送者本人拍的、写的或本人出镜（除非对方明确说明是自己的）；"
+        "2) 不要仅凭当前月份（如 12 月/7 月）想当然脑补对方那儿“大冬天很冷/大热天”，各地气候差异很大，除非对方主动提到天气冷暖或已知当地实况。"
+    )
     sections.append(
-        f"## 当前场景\n当前时间：{now_txt}。{gap_txt}{sleepy_txt}你正在{scene}中回复消息{who}。{group_note}{no_reply_note}直接给出回复正文，不要解释你的思考过程。"
+        f"## 当前场景\n当前时间：{now_txt}。{city_txt}{gap_txt}{sleepy_txt}你正在{scene}中回复消息{who}。{group_note}{sense_note}{no_reply_note}直接给出回复正文，不要解释你的思考过程。"
     )
     return "\n\n".join(s for s in sections if s)
 

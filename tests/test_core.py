@@ -256,7 +256,8 @@ class TestCore(unittest.TestCase):
         self.assertIn("炸毛", VoicePipeline.pick_tone_instruction("angry", vconf))
         self.assertEqual(VoicePipeline.detect_timbre_request("能不能温柔一点说话", vconf), "温柔")
         self.assertEqual(VoicePipeline.detect_timbre_request("换个御姐音听听", vconf), "御姐")
-        self.assertEqual(VoicePipeline.detect_timbre_request("换回原来声音", vconf), "甜美")
+        self.assertEqual(VoicePipeline.detect_timbre_request("换回原来声音", vconf), "温柔")
+        self.assertEqual(VoicePipeline.detect_timbre_request("甜美一点说话", vconf), "甜美")
         # 情绪优先于音色默认语气；无情绪标签或当轮显式点名音色时走音色基准语气
         self.assertIn("炸毛", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔"))
         self.assertIn("温柔平和", VoicePipeline.pick_tone_instruction(None, vconf, preferred_tone="温柔"))

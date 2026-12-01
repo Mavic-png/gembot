@@ -197,6 +197,14 @@ html, body {
 }
 .chip.cfg-btn:hover { background: rgba(56, 189, 248, 0.24); color: #fff; border-style: solid; }
 
+.panel-head-r { display: flex; align-items: center; gap: 6px; }
+.mini-cfg {
+  padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 600; cursor: pointer;
+  border: 1px dashed rgba(125, 211, 252, 0.42); color: #93c5fd;
+  background: rgba(14, 116, 144, 0.16); transition: all 0.15s ease;
+}
+.mini-cfg:hover { background: rgba(56, 189, 248, 0.28); color: #fff; border-style: solid; }
+
 .sub-row {
   display: flex; align-items: center; gap: 7px;
 }
@@ -204,7 +212,7 @@ html, body {
   font-size: 10.5px; color: var(--muted); white-space: nowrap; flex-shrink: 0;
 }
 .sub-seg {
-  flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 3px;
+  flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 3px;
   border-radius: 9px; background: rgba(8, 10, 26, 0.72); border: 1px solid var(--border);
 }
 .sub-seg.cols-2 { grid-template-columns: repeat(2, 1fr); }

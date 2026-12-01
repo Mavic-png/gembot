@@ -102,22 +102,26 @@
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title"><span>✦</span><span>AI 对话主力模型</span></div>
-            <div class="panel-sub" id="modelCurLabel">--</div>
+            <div class="panel-head-r">
+              <div class="panel-sub" id="modelCurLabel">--</div>
+              <button class="mini-cfg" id="btnDsCfg" title="配置 DeepSeek API 地址与密钥">⚙ DS 接口</button>
+            </div>
           </div>
           <div class="model-grid" id="modelGrid">
             <button class="chip" data-fam="gemini-4-hydrogen">4-Hydrogen</button>
             <button class="chip" data-fam="gemini-4-neon">4-Neon</button>
-            <button class="chip" data-fam="gemini-3.6-flash">3.6-Flash</button>
-            <button class="chip" data-fam="gemini-3.1-pro">3.1-Pro</button>
+            <button class="chip" data-fam="gemini-4-carbon">4-Carbon</button>
+            <button class="chip" data-fam="gemini-4-argon">4-Argon</button>
+            <button class="chip" data-fam="gemini-3.8-flash">3.8-Flash</button>
             <button class="chip" data-fam="deepseek" id="btnFamDs">DeepSeek</button>
-            <button class="chip cfg-btn" id="btnDsCfg" title="配置 DeepSeek API 地址与密钥">⚙ DS 接口</button>
           </div>
           <div class="sub-row" id="effortRow">
             <span class="sub-label">思考强度</span>
             <div class="sub-seg" id="effortSeg">
-              <button class="seg-btn" data-eff="low">Low 快</button>
-              <button class="seg-btn" data-eff="medium">Med 衡</button>
-              <button class="seg-btn" data-eff="high">High 深</button>
+              <button class="seg-btn" data-eff="low">Low</button>
+              <button class="seg-btn" data-eff="medium">Med</button>
+              <button class="seg-btn" data-eff="high">High</button>
+              <button class="seg-btn" data-eff="xhigh">XHigh</button>
             </div>
           </div>
           <div class="sub-row" id="dsModeRow" style="display:none">

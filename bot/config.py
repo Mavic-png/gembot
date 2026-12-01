@@ -117,8 +117,9 @@ def load_config(root_dir: Path | None = None) -> BotConfig:
     default_models = [
         "gemini-4-hydrogen-low",
         "gemini-4-neon-low",
-        "gemini-4-hydrogen-medium",
-        "gemini-3.1-pro-low",
+        "gemini-4-carbon-low",
+        "gemini-4-argon-low",
+        "gemini-3.8-flash-low",
     ]
     return BotConfig(
         root_dir=root,

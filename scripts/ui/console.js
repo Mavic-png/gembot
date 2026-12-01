@@ -31,11 +31,12 @@ function renderModelControls(st) {
   $("effortRow").style.display = isDs ? "none" : "flex";
   $("dsModeRow").style.display = isDs ? "flex" : "none";
 
+  const xhighFams = new Set(["gemini-4-hydrogen", "gemini-4-neon"]);
   document.querySelectorAll("#effortSeg .seg-btn").forEach((btn) => {
     const e = btn.dataset.eff;
-    const unsupported = fam === "gemini-3.1-pro" && e === "medium";
+    const unsupported = e === "xhigh" && !xhighFams.has(fam);
     btn.disabled = unsupported;
-    btn.title = unsupported ? "3.1-Pro 仅支持 Low / High" : "";
+    btn.title = unsupported ? "仅 4-Hydrogen / 4-Neon 支持 XHigh" : "";
     btn.classList.toggle("active", !isDs && e === eff);
   });
 
@@ -190,7 +191,7 @@ document.querySelectorAll("#modelGrid .chip[data-fam]").forEach((btn) => {
       return;
     }
     let eff = (lastStatus && lastStatus.thinking_effort) || "low";
-    if (fam === "gemini-3.1-pro" && eff === "medium") eff = "low";
+    if (eff === "xhigh" && fam !== "gemini-4-hydrogen" && fam !== "gemini-4-neon") eff = "high";
     switchModel(`${fam}-${eff}`);
   };
 });

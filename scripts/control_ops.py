@@ -227,11 +227,10 @@ def run_ps_script(
 _GPU_CACHE: tuple[float, dict] = (0.0, {})
 _PRESET_MODELS = [
     "gemini-4-hydrogen-low",
-    "gemini-4-hydrogen-medium",
     "gemini-4-neon-low",
-    "gemini-3.6-flash-low",
-    "gemini-3.1-pro-low",
-    "gemini-3.1-pro-high",
+    "gemini-4-carbon-low",
+    "gemini-4-argon-low",
+    "gemini-3.8-flash-low",
 ]
 _DEFAULT_TIMBRE_KWS = ("默认音色", "换回原来", "恢复音色")
 

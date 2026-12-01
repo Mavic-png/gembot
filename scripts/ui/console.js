@@ -128,6 +128,8 @@ function applyState(data) {
   renderModelControls(st);
   renderTimbres(st.timbres || [], st.timbre || "");
   renderGroupSettings(st.group_settings || {});
+  const rc = Number(st.rel_count || 0);
+  $("btnRelList").textContent = rc > 0 ? `♥ 好感度 ${rc}` : "♥ 好感度";
   const ub = st.usage_brief || {};
   const uCalls = ub.calls || 0;
   const uTok = ub.tokens || 0;
@@ -377,13 +379,14 @@ if (portraitEl) {
 }
 document.querySelectorAll(".modal-mask").forEach((mask) => {
   mask.addEventListener("mousedown", (e) => {
-    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box")) return;
+    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list")) return;
     triggerWinDrag(e);
   });
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if ($("usageModal").classList.contains("show")) $("usageModal").classList.remove("show");
+  if ($("relModal").classList.contains("show")) $("relModal").classList.remove("show");
+  else if ($("usageModal").classList.contains("show")) $("usageModal").classList.remove("show");
   else if ($("dsModal").classList.contains("show")) $("dsModal").classList.remove("show");
   else if ($("grpModal").classList.contains("show")) $("grpModal").classList.remove("show");
   else if ($("pwdModal").classList.contains("show")) closeModal({ mode: "cancel" });
@@ -663,3 +666,132 @@ $("uResetBtn").onclick = async () => {
 };
 $("uCloseBtn").onclick = () => $("usageModal").classList.remove("show");
 $("uTopCloseBtn").onclick = () => $("usageModal").classList.remove("show");
+
+// === 用户好感度与情绪档案弹窗 ===
+let relCache = { items: [], updated_at: 0, source: "" };
+let relFilterSess = "__all__";
+
+function renderRelModal(snap) {
+  relCache = snap || { items: [], updated_at: 0, source: "" };
+  const all = relCache.items || [];
+  const avg = all.length ? Math.round(all.reduce((s, x) => s + Number(x.affinity || 55), 0) / all.length) : 0;
+  const srcTxt = relCache.source === "vm" ? "虚拟机实时同步" : (relCache.source === "local" ? "本机记忆库" : "等待首次同步");
+  $("relSub").textContent = all.length
+    ? `已记录 ${all.length} 位用户 · 平均好感度 ${avg}/100 · 来源：${srcTxt}`
+    : "暂未同步到用户好感度记录（聊天互动后或推送更新到虚拟机后自动显示）";
+
+  const sessions = Array.from(new Set(all.map((x) => x.session_id).filter(Boolean)));
+  if (relFilterSess !== "__all__" && !sessions.includes(relFilterSess)) relFilterSess = "__all__";
+  const tabs = $("relTabs");
+  tabs.innerHTML = "";
+  if (sessions.length > 1) {
+    for (const [key, lbl] of [["__all__", `全部 (${all.length})`], ...sessions.map((s) => [s, s])]) {
+      const b = document.createElement("button");
+      b.className = "rel-tab" + (relFilterSess === key ? " active" : "");
+      b.textContent = lbl;
+      b.onclick = () => { relFilterSess = key; renderRelModal(relCache); };
+      tabs.appendChild(b);
+    }
+  }
+
+  const list = $("relList");
+  list.innerHTML = "";
+  const shown = relFilterSess === "__all__" ? all : all.filter((x) => x.session_id === relFilterSess);
+  if (!shown.length) {
+    list.innerHTML = '<div class="log-line log-dim" style="padding:10px 4px">还没有用户互动记录，在微信群或私聊说两句话就会实时同步到这里~</div>';
+    return;
+  }
+  for (const it of shown) {
+    const aff = Math.max(0, Math.min(100, Number(it.affinity ?? 55)));
+    const ang = Number(it.anger || 0);
+    const tier = aff >= 80 ? "t-high" : (aff >= 65 ? "t-good" : (aff >= 45 ? "t-mid" : "t-low"));
+    const isDm = it.session_id === it.subject;
+    const card = document.createElement("div");
+    card.className = "rel-item";
+
+    const top = document.createElement("div");
+    top.className = "rel-top";
+    const who = document.createElement("div");
+    who.className = "rel-who";
+    const nm = document.createElement("span");
+    nm.className = "rel-name";
+    nm.textContent = it.subject || it.session_id || "未知";
+    const sess = document.createElement("span");
+    sess.className = "rel-sess";
+    sess.textContent = isDm ? "私聊" : (it.session_id || "群聊");
+    who.append(nm, sess);
+
+    const right = document.createElement("div");
+    right.className = "rel-who";
+    if (ang >= 1.0) {
+      const ab = document.createElement("span");
+      ab.className = "rel-anger";
+      ab.textContent = `怒气 ${ang.toFixed(1)}`;
+      right.appendChild(ab);
+    }
+    const lbl = document.createElement("span");
+    lbl.className = "rel-lbl";
+    lbl.textContent = it.label || "";
+    right.appendChild(lbl);
+    top.append(who, right);
+
+    const mid = document.createElement("div");
+    mid.className = "rel-mid";
+    const track = document.createElement("div");
+    track.className = "rel-track";
+    const fill = document.createElement("div");
+    fill.className = `rel-fill ${tier}`;
+    fill.style.width = `${Math.max(3, aff)}%`;
+    track.appendChild(fill);
+    const sc = document.createElement("span");
+    sc.className = "rel-score";
+    sc.textContent = `${aff} / 100`;
+    mid.append(track, sc);
+
+    const bot = document.createElement("div");
+    bot.className = "rel-bot";
+    const ev = document.createElement("span");
+    ev.className = "rel-ev";
+    ev.textContent = it.last_event || "近期互动正常";
+    const ops = document.createElement("div");
+    ops.className = "rel-ops";
+    for (const [txt, nextAff, nextAng] of [["-5", Math.max(0, aff - 5), null], ["+5", Math.min(100, aff + 5), 0], ["重置", 55, 0]]) {
+      const ob = document.createElement("button");
+      ob.className = "rel-op";
+      ob.textContent = txt;
+      ob.onclick = () => tweakAffinity(it.session_id, it.subject, nextAff, nextAng);
+      ops.appendChild(ob);
+    }
+    bot.append(ev, ops);
+
+    card.append(top, mid, bot);
+    list.appendChild(card);
+  }
+}
+
+async function refreshRelModal() {
+  try {
+    const res = await fetch("/api/relationships");
+    if (res.ok) renderRelModal(await res.json());
+  } catch (_) {}
+}
+
+async function tweakAffinity(session_id, subject, affinity, anger) {
+  try {
+    const res = await fetch("/api/relationships/set", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id, subject, affinity, anger }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.relationships) renderRelModal(d.relationships);
+      poll();
+    }
+  } catch (_) {}
+}
+
+$("btnRelList").onclick = async () => { $("relModal").classList.add("show"); await refreshRelModal(); };
+$("relRefreshBtn").onclick = refreshRelModal;
+$("relCloseBtn").onclick = () => $("relModal").classList.remove("show");
+$("relTopCloseBtn").onclick = () => $("relModal").classList.remove("show");

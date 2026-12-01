@@ -187,6 +187,7 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "timbres": timbres,
         "group_settings": get_group_settings(root),
         "usage_brief": _usage_brief(root),
+        "rel_count": len((get_relationships_snapshot(root).get("items") or [])),
         "gpu": query_gpu_info(),
     }
 
@@ -777,3 +778,85 @@ def _usage_brief(root: Path = ROOT_DIR) -> dict:
             "images": 0, "voice_calls": 0, "quota_429": 0,
             "cooling": 0, "cooling_max_sec": 0, "total_calls": 0,
         }
+
+
+def get_relationships_snapshot(root: Path = ROOT_DIR) -> dict:
+    """获取各用户好感度列表（优先读取宿主机网关/虚拟机实时缓存，若为空则回退读取本机 SQLite 记忆库）。"""
+    cache_p = root / "data" / "relationships_cache.json"
+    if cache_p.is_file():
+        try:
+            obj = json.loads(cache_p.read_text(encoding="utf-8"))
+            if isinstance(obj, dict) and isinstance(obj.get("items"), list) and obj["items"]:
+                return obj
+        except Exception:
+            pass
+    db_p = root / "data" / "bot_memory.db"
+    if db_p.is_file():
+        try:
+            import sys as _sys
+
+            if str(root) not in _sys.path:
+                _sys.path.insert(0, str(root))
+            from bot.memory import MemoryStore
+
+            items = MemoryStore(db_p).list_all_relationships()
+            return {"items": items, "updated_at": _dt.datetime.now().timestamp(), "source": "local"}
+        except Exception:
+            pass
+    return {"items": [], "updated_at": 0, "source": ""}
+
+
+def set_relationship_override(
+    session_id: str,
+    subject: str,
+    affinity: int,
+    *,
+    anger: float | None = None,
+    root: Path = ROOT_DIR,
+) -> tuple[bool, str, dict]:
+    """调整指定用户好感度（同时同步给宿主机网关队列待虚拟机 5 秒内落库，及本机记忆库）。"""
+    import sys as _sys
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    aff = max(0, min(100, int(affinity)))
+    sid = (session_id or "").strip()
+    subj = (subject or sid).strip()
+    if not sid or not subj:
+        return False, "缺少会话或用户名称", get_relationships_snapshot(root)
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    snap: dict | None = None
+    if port_open(gw_port):
+        import urllib.request
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        body = json.dumps(
+            {"session_id": sid, "subject": subj, "affinity": aff, "anger": anger},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{gw_port}/host/relationships/set",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with opener.open(req, timeout=2.0) as resp:
+                if resp.status == 200:
+                    snap = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            pass
+    if snap is None:
+        from bot.voice.gateway import queue_relationship_edit
+
+        snap = queue_relationship_edit(sid, subj, aff, anger=anger, root=root)
+    db_p = root / "data" / "bot_memory.db"
+    if db_p.is_file():
+        try:
+            from bot.memory import MemoryStore
+
+            MemoryStore(db_p).set_relationship_affinity(sid, subj, aff, anger=anger)
+        except Exception:
+            pass
+    return True, f"已将「{subj}」的好感度调整为 {aff}/100（5 秒内自动同步到虚拟机）", snap

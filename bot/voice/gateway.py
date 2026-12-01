@@ -46,6 +46,121 @@ _CHAT_CFG: dict[str, str] | None = None
 _VM_HB_LOCK = threading.Lock()
 _VM_HB: dict = {"ts": 0.0, "channel": "", "chats": [], "ip": ""}
 _VM_SYNC_TOKEN: int = 0
+_REL_LOCK = threading.Lock()
+
+
+def _rel_cache_path(root: Path | None = None) -> Path:
+    return (root or ROOT_DIR) / "data" / "relationships_cache.json"
+
+
+def _affinity_label_local(aff: int) -> str:
+    if aff >= 80:
+        return "极度偏爱/嘴硬心软"
+    if aff >= 65:
+        return "熟络信任/关系很铁"
+    if aff >= 45:
+        return "普通熟人/轻松拌嘴"
+    if aff >= 25:
+        return "略带嫌弃/有点冷淡"
+    return "拉黑边缘/懒得搭理"
+
+
+def load_relationships_cache(root: Path | None = None) -> dict:
+    p = _rel_cache_path(root)
+    with _REL_LOCK:
+        if p.is_file():
+            try:
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(obj, dict) and isinstance(obj.get("items"), list):
+                    return obj
+            except Exception:
+                pass
+    return {"items": [], "updated_at": 0, "source": "", "pending_edits": []}
+
+
+def _write_rel_cache_unlocked(obj: dict, root: Path | None = None) -> None:
+    p = _rel_cache_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(p)
+
+
+def save_relationships_from_vm(
+    items: list[dict], *, ack_edit_id: int = 0, root: Path | None = None
+) -> dict:
+    with _REL_LOCK:
+        cur = {"items": [], "updated_at": 0, "source": "", "pending_edits": []}
+        p = _rel_cache_path(root)
+        if p.is_file():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cur.update(raw)
+            except Exception:
+                pass
+        pending = [
+            e for e in (cur.get("pending_edits") or [])
+            if isinstance(e, dict) and int(e.get("edit_id") or 0) > int(ack_edit_id or 0)
+        ]
+        cur["items"] = [it for it in (items or []) if isinstance(it, dict)][:100]
+        cur["updated_at"] = time.time()
+        cur["source"] = "vm"
+        cur["pending_edits"] = pending
+        _write_rel_cache_unlocked(cur, root)
+        return dict(cur)
+
+
+def queue_relationship_edit(
+    session_id: str,
+    subject: str,
+    affinity: int,
+    *,
+    anger: float | None = None,
+    root: Path | None = None,
+) -> dict:
+    sid = (session_id or "").strip()
+    subj = (subject or sid).strip()
+    aff = max(0, min(100, int(affinity)))
+    ang = None if anger is None else max(0.0, min(10.0, round(float(anger), 2)))
+    with _REL_LOCK:
+        cur = {"items": [], "updated_at": 0, "source": "", "pending_edits": []}
+        p = _rel_cache_path(root)
+        if p.is_file():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cur.update(raw)
+            except Exception:
+                pass
+        eid = int(time.time() * 1000)
+        pending = list(cur.get("pending_edits") or [])
+        pending.append({"edit_id": eid, "session_id": sid, "subject": subj, "affinity": aff, "anger": ang})
+        cur["pending_edits"] = pending[-30:]
+        items = list(cur.get("items") or [])
+        hit = False
+        for it in items:
+            if str(it.get("session_id") or "") == sid and str(it.get("subject") or "") == subj:
+                it["affinity"] = aff
+                if ang is not None:
+                    it["anger"] = ang
+                it["label"] = _affinity_label_local(aff)
+                it["last_event"] = "控制台手动调整"
+                it["updated_at"] = time.time()
+                hit = True
+                break
+        if not hit and sid and subj:
+            items.append({
+                "session_id": sid, "subject": subj, "affinity": aff,
+                "anger": 0.0 if ang is None else ang, "mood": "neutral",
+                "last_event": "控制台手动调整", "label": _affinity_label_local(aff),
+                "updated_at": time.time(),
+            })
+        items.sort(key=lambda x: (-int(x.get("affinity") or 0), -float(x.get("updated_at") or 0)))
+        cur["items"] = items
+        cur["updated_at"] = time.time()
+        _write_rel_cache_unlocked(cur, root)
+        return dict(cur)
 
 
 def trigger_vm_sync_token() -> int:
@@ -544,6 +659,7 @@ def load_host_group_settings(root: Path | None = None) -> dict:
             if mode in {"on", "off"} and (exp == 0 or time.time() <= exp):
                 defaults["audio_mode"] = mode
     defaults["vm_sync_token"] = get_vm_sync_token()
+    defaults["rel_pending_count"] = len(load_relationships_cache(base).get("pending_edits") or [])
     return defaults
 
 
@@ -678,6 +794,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
             return
+        if self.path.startswith("/host/relationships"):
+            data = load_relationships_cache()
+            self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
         if self.path.startswith("/host/usage"):
             from bot.usage_stats import get_usage_summary
 
@@ -716,6 +836,31 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not _is_allowed_client(self.client_address[0]):
             self.send_error(403)
+            return
+        if self.path.startswith("/host/relationships/set"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                data = queue_relationship_edit(
+                    str(req_obj.get("session_id") or ""),
+                    str(req_obj.get("subject") or ""),
+                    int(req_obj.get("affinity", 55)),
+                    anger=(None if req_obj.get("anger") is None else float(req_obj.get("anger"))),
+                )
+                self._send(200, json.dumps({"ok": True, **data}, ensure_ascii=False).encode("utf-8"), "application/json")
+            except Exception as exc:
+                self._send(400, json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
+        if self.path.startswith("/host/relationships"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                items = req_obj.get("items") if isinstance(req_obj.get("items"), list) else []
+                ack_id = int(req_obj.get("ack_edit_id") or 0)
+                data = save_relationships_from_vm(items, ack_edit_id=ack_id)
+                self._send(200, json.dumps({"ok": True, "pending_edits": data.get("pending_edits") or []}, ensure_ascii=False).encode("utf-8"), "application/json")
+            except Exception as exc:
+                self._send(400, json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False).encode("utf-8"), "application/json")
             return
         if self.path.startswith("/host/usage/reset"):
             from bot.usage_stats import reset_today_usage

@@ -1782,6 +1782,42 @@ class TestCore(unittest.TestCase):
                 )
             self.assertEqual(chan.sent_texts, [])
 
+    def test_relationships_list_sync_and_override(self) -> None:
+        from bot.voice.gateway import (
+            load_relationships_cache,
+            queue_relationship_edit,
+            save_relationships_from_vm,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mem = MemoryStore(root / "t.db")
+            mem.update_relationship_state("顶级被杀者", "xw", user_text="你真厉害爱了")
+            mem.update_relationship_state("顶级被杀者", "损友B", user_text="傻逼闭嘴")
+            mem.set_relationship_affinity("xw", "xw", 86, anger=0.0)
+
+            items = mem.list_all_relationships()
+            self.assertEqual(len(items), 3)
+            self.assertEqual(items[0]["subject"], "xw")
+            self.assertEqual(items[0]["affinity"], 86)
+            self.assertEqual(items[-1]["subject"], "损友B")
+            self.assertGreater(items[-1]["anger"], 0.0)
+
+            saved = save_relationships_from_vm(items, root=root)
+            self.assertEqual(len(saved["items"]), 3)
+            self.assertEqual(saved["source"], "vm")
+
+            edited = queue_relationship_edit("顶级被杀者", "损友B", 65, anger=0.0, root=root)
+            self.assertEqual(len(edited["pending_edits"]), 1)
+            eid = edited["pending_edits"][0]["edit_id"]
+            hit = [x for x in edited["items"] if x["subject"] == "损友B"][0]
+            self.assertEqual(hit["affinity"], 65)
+            self.assertEqual(hit["anger"], 0.0)
+
+            after_ack = save_relationships_from_vm(edited["items"], ack_edit_id=eid, root=root)
+            self.assertEqual(after_ack["pending_edits"], [])
+            self.assertEqual(len(load_relationships_cache(root)["items"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

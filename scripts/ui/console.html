@@ -176,6 +176,7 @@
           <div class="panel-title"><span>✦</span><span>群聊回复设置</span></div>
           <div class="panel-head-r">
             <div class="panel-sub" id="imgLimitBadge">生图上限 3张/天</div>
+            <button class="mini-cfg pink" id="btnRelList" title="查看并微调每个群友/私聊对象的好感度与怒气值">♥ 好感度</button>
             <button class="mini-cfg" id="btnGrpAdv" title="配置分群独立开关与每日生图上限">⚙ 分群/限额</button>
           </div>
         </div>
@@ -317,6 +318,22 @@
         <button class="m-btn primary" id="uRefreshBtn">刷新数据</button>
         <button class="m-btn" id="uResetBtn" style="flex:0.7">清零今日</button>
         <button class="m-btn" id="uCloseBtn" style="flex:0.55">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="relModal">
+    <div class="modal" style="width:540px">
+      <div class="modal-head">
+        <h3>♥ 用户好感度与情绪档案</h3>
+        <button class="modal-x" id="relTopCloseBtn" title="关闭（Esc）">×</button>
+      </div>
+      <p id="relSub">实时同步各群友与私聊对象的好感度（0~100）、关系等级与当前情绪状态。</p>
+      <div class="rel-tabs" id="relTabs"></div>
+      <div class="rel-list" id="relList"></div>
+      <div class="modal-actions">
+        <button class="m-btn primary" id="relRefreshBtn">刷新同步</button>
+        <button class="m-btn" id="relCloseBtn" style="flex:0.55">关闭</button>
       </div>
     </div>
   </div>

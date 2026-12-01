@@ -692,6 +692,8 @@ class BotApp:
         self.memory.update_relationship_state(
             msg.session_id, rel_subject, user_text=msg.text, reply_mood=mood
         )
+        if msg.channel not in {"cli", "fake"} and (self.config.openai_api_base or "").strip():
+            asyncio.create_task(asyncio.to_thread(self._sync_relationships_sync))
         self.memory_extractor.record_turn(
             msg.session_id, is_group=msg.is_group, sender_name=msg.sender_name
         )
@@ -1069,13 +1071,69 @@ class BotApp:
                 return None
         return None
 
+    def _sync_relationships_sync(self) -> None:
+        """向宿主机网关上报全部用户好感度快照，并拉取控制台发出的手动微调指令。"""
+        import json
+        import urllib.request
+        from .sync_client import derive_gateway_origin
+
+        origin = derive_gateway_origin(self.config.openai_api_base)
+        if not origin:
+            return
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def _post(ack_id: int) -> list[dict]:
+            payload = {
+                "items": self.memory.list_all_relationships(),
+                "ack_edit_id": ack_id,
+            }
+            req = urllib.request.Request(
+                f"{origin}/host/relationships",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=2.5) as resp:
+                if resp.status == 200:
+                    d = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    return list(d.get("pending_edits") or [])
+            return []
+
+        try:
+            pending = _post(0)
+            if pending:
+                max_eid = 0
+                for ed in pending:
+                    if not isinstance(ed, dict):
+                        continue
+                    eid = int(ed.get("edit_id") or 0)
+                    max_eid = max(max_eid, eid)
+                    sid = str(ed.get("session_id") or "").strip()
+                    subj = str(ed.get("subject") or "").strip()
+                    if sid and subj:
+                        self.memory.set_relationship_affinity(
+                            sid,
+                            subj,
+                            int(ed.get("affinity", 55)),
+                            anger=(None if ed.get("anger") is None else float(ed.get("anger"))),
+                        )
+                        logger.info("[rel] 已同步宿主机控制台好感度调整: %s/%s -> %s", sid, subj, ed.get("affinity"))
+                if max_eid > 0:
+                    _post(max_eid)
+        except Exception:
+            pass
+
     async def _group_settings_sync_loop(self) -> None:
         import json
 
+        rel_pushed_once = False
         while True:
             try:
                 data = await asyncio.to_thread(self._fetch_group_settings_sync)
                 if isinstance(data, dict):
+                    if (not rel_pushed_once) or int(data.get("rel_pending_count") or 0) > 0:
+                        await asyncio.to_thread(self._sync_relationships_sync)
+                        rel_pushed_once = True
                     sync_tok = int(data.get("vm_sync_token") or 0)
                     if self._seen_sync_token is None:
                         self._seen_sync_token = sync_tok
@@ -1095,7 +1153,9 @@ class BotApp:
                                 os._exit(42)
                             asyncio.create_task(self.stop())
                             return
-                    clean_for_sig = {k: v for k, v in data.items() if k != "vm_sync_token"}
+                    clean_for_sig = {
+                        k: v for k, v in data.items() if k not in {"vm_sync_token", "rel_pending_count"}
+                    }
                     sig = json.dumps(clean_for_sig, sort_keys=True, ensure_ascii=False)
                     if sig != self._last_group_sync_sig:
                         first = not self._last_group_sync_sig

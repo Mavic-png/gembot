@@ -503,12 +503,12 @@ class MemoryStore:
         if affinity >= 80:
             return "极度偏爱/嘴硬心软"
         if affinity >= 65:
-            return "熟络信任/暗戳戳黏人"
+            return "熟络信任/关系很铁"
         if affinity >= 45:
-            return "普通熟人/傲娇拌嘴"
+            return "普通熟人/轻松拌嘴"
         if affinity >= 25:
-            return "略带嫌弃/高冷带刺"
-        return "拉黑边缘/毒舌不留情"
+            return "略带嫌弃/有点冷淡"
+        return "拉黑边缘/懒得搭理"
 
     def get_relationship_state(
         self, session_id: str, subject: str, *, now_ts: float | None = None
@@ -602,6 +602,70 @@ class MemoryStore:
                 (session_id, subj, aff, round(anger, 2), mood, last_event, now),
             )
         return self.get_relationship_state(session_id, subj, now_ts=now)
+
+    def list_all_relationships(self, *, now_ts: float | None = None, limit: int = 80) -> list[dict[str, Any]]:
+        """列出所有会话中记录过的用户好感度与实时衰减后怒气值。"""
+        now = now_ts if now_ts is not None else time.time()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT session_id, subject, affinity, anger, mood, last_event, updated_at "
+                "FROM relationship_state ORDER BY affinity DESC, updated_at DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            upd = float(row["updated_at"] or now)
+            elapsed_h = max(0.0, (now - upd) / 3600.0)
+            decayed_anger = max(0.0, round(float(row["anger"] or 0.0) - elapsed_h * 2.0, 2))
+            aff = int(row["affinity"] or 55)
+            mood = str(row["mood"] or "neutral")
+            if decayed_anger <= 0.5 and mood == "angry":
+                mood = "neutral"
+            out.append({
+                "session_id": str(row["session_id"] or ""),
+                "subject": str(row["subject"] or ""),
+                "affinity": aff,
+                "anger": decayed_anger,
+                "mood": mood,
+                "last_event": str(row["last_event"] or ""),
+                "label": self._affinity_label(aff),
+                "updated_at": upd,
+            })
+        return out
+
+    def set_relationship_affinity(
+        self,
+        session_id: str,
+        subject: str,
+        affinity: int,
+        *,
+        anger: float | None = None,
+        last_event: str = "控制台手动调整",
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        """手动设置指定用户的好感度（0~100）与可选怒气值，供控制台实时微调或清零。"""
+        sid = (session_id or "").strip()
+        subj = (subject or sid or "对方").strip()
+        now = now_ts if now_ts is not None else time.time()
+        aff = max(0, min(100, int(affinity)))
+        cur = self.get_relationship_state(sid, subj, now_ts=now)
+        ang = max(0.0, min(10.0, round(float(cur["anger"] if anger is None else anger), 2)))
+        mood = "angry" if ang >= 2.5 else ("happy" if aff >= 75 else "neutral")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO relationship_state(session_id, subject, affinity, anger, mood, last_event, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, subject) DO UPDATE SET
+                    affinity = excluded.affinity,
+                    anger = excluded.anger,
+                    mood = excluded.mood,
+                    last_event = excluded.last_event,
+                    updated_at = excluded.updated_at
+                """,
+                (sid, subj, aff, ang, mood, last_event, now),
+            )
+        return self.get_relationship_state(sid, subj, now_ts=now)
 
     def format_relationship_hint(self, session_id: str, subject: str) -> str:
         st = self.get_relationship_state(session_id, subject)

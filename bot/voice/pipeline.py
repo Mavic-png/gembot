@@ -169,18 +169,50 @@ class VoicePipeline:
         return conf
 
     @staticmethod
+    def infer_fallback_mood(
+        reply_text: str,
+        *,
+        anger: float = 0.0,
+        deep_night: bool = False,
+    ) -> str | None:
+        """当模型未输出 &&mood&& 标签时，按深夜作息、关系怒气值与正文情绪词/标点自动兜底推断语音情绪。"""
+        txt = (reply_text or "").strip()
+        if not txt:
+            return None
+        if deep_night:
+            return "sad"
+        if anger >= 3.5 or any(k in txt for k in ("💢", "找打", "闭嘴", "滚", "气死", "有病", "扬了", "照照镜子", "谁稀罕", "不准叫")):
+            return "angry"
+        if any(k in txt for k in ("><", "才、才没有", "才不是", "笨蛋", "别乱说", "晃得", "红温", "讨厌啦")):
+            return "shy"
+        if any(k in txt for k in ("哈哈", "嘿嘿", "笑死", "好耶", "不错嘛", "冠军级", "本小姐最")):
+            return "happy"
+        if any(k in txt for k in ("-_-", "无语", "懒得理", "切，", "啧", "敷衍")):
+            return "cold"
+        if any(k in txt for k in ("早点睡", "记得吃饭", "注意休息", "辛苦啦", "真拿你没办法", "别难过", "摸摸", "好好休息")):
+            return "tender"
+        return None
+
+    @staticmethod
     def pick_tone_instruction(
-        mood_tag: str | None, conf: dict[str, Any], preferred_tone: str = ""
+        mood_tag: str | None,
+        conf: dict[str, Any],
+        preferred_tone: str = "",
+        *,
+        force_preferred: bool = False,
     ) -> str:
+        """选语气优先级：用户当轮点名音色语气(force_preferred) > 当轮情绪标签(mood_tag) > 音色基准语气 > 默认语气。"""
         tones: dict[str, str] = conf.get("tones") or {}
         mood_map: dict[str, str] = conf.get("mood_map") or {}
-        if preferred_tone and preferred_tone in tones:
+        if force_preferred and preferred_tone and preferred_tone in tones:
             return tones[preferred_tone]
-        tone_name = str(conf.get("default_tone") or "温柔")
         if mood_tag:
             mapped = mood_map.get(mood_tag.lower()) or mood_map.get(mood_tag)
             if mapped and mapped in tones:
-                tone_name = mapped
+                return tones[mapped]
+        if preferred_tone and preferred_tone in tones:
+            return tones[preferred_tone]
+        tone_name = str(conf.get("default_tone") or "温柔")
         return tones.get(tone_name, "")
 
     async def _call_tts(
@@ -340,9 +372,14 @@ class VoicePipeline:
         rvc_model = str(profile.get("rvc_model") or "").strip()
         rvc_pitch = int(profile.get("pitch", conf.get("rvc_pitch", 0)))
         preferred_tone = str(profile.get("tone") or "") if (requested_timbre or timbre_name != conf.get("default_timbre")) else ""
-        instruction = self.pick_tone_instruction(mood_tag, conf, preferred_tone=preferred_tone)
+        instruction = self.pick_tone_instruction(
+            mood_tag, conf, preferred_tone=preferred_tone, force_preferred=bool(requested_timbre)
+        )
         provider = str(conf.get("provider") or "openai_tts").lower()
-        logger.info("[voice] 开始合成语音 (provider=%s, 音色=%s, 字数=%d)", provider, timbre_name or "默认", len(spoken))
+        logger.info(
+            "[voice] 开始合成语音 (provider=%s, 音色=%s, 情绪=%s, 字数=%d)",
+            provider, timbre_name or "默认", mood_tag or (preferred_tone or "默认"), len(spoken),
+        )
         try:
             raw_audio = await self._call_tts(
                 spoken, instruction, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch

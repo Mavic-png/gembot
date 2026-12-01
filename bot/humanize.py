@@ -81,14 +81,26 @@ def extract_mood_tag(text: str) -> str | None:
     return match.group(1).strip().lower() if match else None
 
 
+def strip_casual_periods(text: str) -> str:
+    """去掉微信日常回复中的中文句号「。」（保留代码块与英文小数点/序号），更像真人打字。"""
+    s = (text or "").strip()
+    if not s or "。" not in s or "```" in s:
+        return s
+    # 行尾句号直接删除，句中句号换成自然停顿空格，避免词句粘连
+    s = re.sub(r"。+(?=\s*(?:\n|$))", "", s)
+    s = re.sub(r"。+", " ", s)
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    return s.strip()
+
+
 def clean_reply_text(text: str) -> str:
-    """清洗模型回复：剥离内部思考标签、情绪标签与 [meme:xxx] 标记。"""
+    """清洗模型回复：剥离内部思考标签、情绪标签、[meme:xxx] 标记以及生硬中文句号。"""
     cleaned = _INTERNAL_TAG_RE.sub("", text or "")
     cleaned = _DSML_RE.sub("", cleaned)
     cleaned = _MOOD_TAG_RE.sub("", cleaned)
     cleaned = _MEME_TAG_RE.sub("", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()
+    return strip_casual_periods(cleaned)
 
 
 def _split_long_clause(seg: str, target_len: int = 38) -> list[str]:
@@ -118,7 +130,8 @@ def split_reply_segments(text: str, max_segments: int = 3) -> list[str]:
         return []
     cap = min(max(1, max_segments), 3)
     if "```" in cleaned or len(cleaned) <= 16 or cap <= 1:
-        return [cleaned]
+        res = strip_casual_periods(cleaned)
+        return [res] if res else []
 
     strong_parts = [p.strip() for p in _SPLIT_PAT.split(cleaned) if p.strip()]
     expanded: list[str] = []
@@ -126,7 +139,8 @@ def split_reply_segments(text: str, max_segments: int = 3) -> list[str]:
         expanded.extend(_split_long_clause(part, target_len=38))
 
     if len(expanded) <= 1:
-        return [cleaned]
+        res = strip_casual_periods(cleaned)
+        return [res] if res else []
 
     merged: list[str] = []
     for part in expanded:
@@ -137,11 +151,11 @@ def split_reply_segments(text: str, max_segments: int = 3) -> list[str]:
             merged.append(part)
 
     if len(merged) <= cap:
-        return merged
+        return [strip_casual_periods(x) for x in merged if strip_casual_periods(x)]
 
     head = merged[: cap - 1]
     tail = "".join(merged[cap - 1 :])
-    return [*head, tail]
+    return [strip_casual_periods(x) for x in (*head, tail) if strip_casual_periods(x)]
 
 
 def calc_typing_delay(text: str, min_delay: float, max_delay: float) -> float:

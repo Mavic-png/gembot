@@ -257,7 +257,18 @@ class TestCore(unittest.TestCase):
         self.assertEqual(VoicePipeline.detect_timbre_request("能不能温柔一点说话", vconf), "温柔")
         self.assertEqual(VoicePipeline.detect_timbre_request("换个御姐音听听", vconf), "御姐")
         self.assertEqual(VoicePipeline.detect_timbre_request("换回原来声音", vconf), "甜美")
-        self.assertIn("温柔平和", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔"))
+        # 情绪优先于音色默认语气；无情绪标签或当轮显式点名音色时走音色基准语气
+        self.assertIn("炸毛", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔"))
+        self.assertIn("温柔平和", VoicePipeline.pick_tone_instruction(None, vconf, preferred_tone="温柔"))
+        self.assertIn("温柔平和", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔", force_preferred=True))
+        # 自动兜底情绪推断：深夜 -> 疲惫、高怒气/💢 -> 炸毛、>< -> 撒娇
+        self.assertEqual(VoicePipeline.infer_fallback_mood("嗯嗯知道了", deep_night=True), "sad")
+        self.assertEqual(VoicePipeline.infer_fallback_mood("懒得理你", anger=4.2), "angry")
+        self.assertEqual(VoicePipeline.infer_fallback_mood("才不是呢 ><"), "shy")
+        self.assertEqual(VoicePipeline.infer_fallback_mood("本小姐才没等你呢。"), None)
+        # 微信日常回复自动去掉中文句号，代码块原样保留
+        self.assertEqual(clean_reply_text("知道了。这就去。"), "知道了 这就去")
+        self.assertIn("。", clean_reply_text("```python\n# 注释。\n```"))
         vm_vp = VoicePipeline(BotConfig(root_dir=cfg.root_dir, openai_api_base="http://192.168.48.1:8142/v1"))
         eff = vm_vp._effective_voice_conf({"provider": "openai_tts", "tts_url": "http://127.0.0.1:8137/v1/audio/speech"})
         self.assertEqual(eff["provider"], "voice_gateway")

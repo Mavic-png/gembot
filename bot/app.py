@@ -608,6 +608,13 @@ class BotApp:
         cleaned = clean_reply_text(result.text)
         if not cleaned:
             return
+        if not mood:
+            rel_state = self.memory.get_relationship_state(msg.session_id, rel_subject)
+            mood = VoicePipeline.infer_fallback_mood(
+                cleaned,
+                anger=float(rel_state.get("anger") or 0.0),
+                deep_night=is_deep_night(),
+            )
 
         gen_images = [Path(str(p)) for p in ((result.raw_meta or {}).get("generated_images") or []) if Path(str(p)).is_file()]
         if gen_images:
@@ -795,6 +802,13 @@ class BotApp:
         cleaned = clean_reply_text(result.text)
         if not cleaned:
             return
+        if not mood:
+            rel_state = self.memory.get_relationship_state(session_id, rel_subject)
+            mood = VoicePipeline.infer_fallback_mood(
+                cleaned,
+                anger=float(rel_state.get("anger") or 0.0),
+                deep_night=is_deep_night(),
+            )
         logger.info("[proactive] 主动搭话 session=%s: %s", session_id, cleaned[:80])
         await self._deliver_reply(session_id, "", result.text, cleaned, mood)
         self.memory.add_message(session_id, "assistant", cleaned)

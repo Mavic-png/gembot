@@ -681,3 +681,13 @@ def synthesize_preview(timbre_name: str = "", root: Path = ROOT_DIR) -> tuple[bo
             return True, resp.read(), f"已生成「{tname}」音色试听"
     except Exception as exc:
         return False, b"", f"试听合成失败: {exc}"
+
+
+def trigger_vm_sync(root: Path = ROOT_DIR) -> tuple[bool, str]:
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if not port_open(gw_port):
+        return False, "宿主机网关 (:8142) 未运行，请先点「仅重启网关」或「启动氢基米」。"
+    if _post_gateway_control({"action": "sync_vm"}, root):
+        return True, "已下发远程更新指令：虚拟机将在 5 秒内自动拉取最新代码并重启生效（无需微信发 /update）。"
+    return False, "当前运行中的旧版网关尚未加载同步接口，请先点一次「仅重启网关」。"

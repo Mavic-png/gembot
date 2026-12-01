@@ -30,6 +30,7 @@ from control_ops import (
     set_primary_model,
     synthesize_preview,
     test_deepseek_connection,
+    trigger_vm_sync,
 )
 
 UI_DIR = SCRIPT_DIR / "ui"
@@ -223,6 +224,10 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 ok, msg = set_default_timbre(str(data.get("timbre") or ""), ROOT_DIR)
                 state.add_log(msg, "ok" if ok else "err")
                 state.refresh_now()
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/sync_vm":
+                ok, msg = trigger_vm_sync(ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "warn")
                 self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/group_settings":
                 ok, msg, cur = save_group_settings(data if isinstance(data, dict) else {}, ROOT_DIR)
@@ -421,6 +426,7 @@ def main() -> None:
         menu.addSeparator()
         _add_act("▶  启动氢基米", lambda: state.start_action("start", False, "", False))
         _add_act("↻  仅重启网关 · 保显存", lambda: state.start_action("restart_gateway", False, "", False))
+        _add_act("↑  推送最新代码到虚拟机", lambda: state.add_log(trigger_vm_sync(ROOT_DIR)[1], "ok"))
         _add_act("■  停止氢基米", lambda: state.start_action("stop", False, "", False))
         menu.addSeparator()
         _add_act("☾  游戏省显存 · 休眠语音", lambda: (state.add_log(set_audio_override("off", ROOT_DIR)[1], "ok"), state.refresh_now()))

@@ -45,6 +45,19 @@ _CHAT_CFG_LOCK = threading.Lock()
 _CHAT_CFG: dict[str, str] | None = None
 _VM_HB_LOCK = threading.Lock()
 _VM_HB: dict = {"ts": 0.0, "channel": "", "chats": [], "ip": ""}
+_VM_SYNC_TOKEN: int = 0
+
+
+def trigger_vm_sync_token() -> int:
+    global _VM_SYNC_TOKEN
+    with _VM_HB_LOCK:
+        _VM_SYNC_TOKEN = max(_VM_SYNC_TOKEN + 1, int(time.time() * 1000))
+        return _VM_SYNC_TOKEN
+
+
+def get_vm_sync_token() -> int:
+    with _VM_HB_LOCK:
+        return _VM_SYNC_TOKEN
 
 
 def _record_vm_heartbeat(ip: str, *, channel: str = "", chats: list[str] | None = None) -> None:
@@ -521,6 +534,7 @@ def load_host_group_settings(root: Path | None = None) -> dict:
             exp = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
             if mode in {"on", "off"} and (exp == 0 or time.time() <= exp):
                 defaults["audio_mode"] = mode
+    defaults["vm_sync_token"] = get_vm_sync_token()
     return defaults
 
 
@@ -693,6 +707,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     chosen = llm.set_primary_model(target_m)
                     print(f"[host-gateway] 热切换主力模型 -> {chosen} (候选链: {llm.models})", flush=True)
                     body = json.dumps({"ok": True, "model": chosen, "models": list(llm.models), "message": f"网关已实时切换主力模型为 {chosen}"}, ensure_ascii=False).encode("utf-8")
+                    self._send(200, body, "application/json")
+                    return
+                if act == "sync_vm":
+                    tok = trigger_vm_sync_token()
+                    print(f"[host-gateway] 已下发虚拟机远程代码同步指令 token={tok}", flush=True)
+                    body = json.dumps({"ok": True, "token": tok, "message": "已通知虚拟机拉取最新代码并重启（约 5 秒内自动执行，无需在微信发 /update）。"}, ensure_ascii=False).encode("utf-8")
                     self._send(200, body, "application/json")
                     return
                 if act == "set_deepseek":

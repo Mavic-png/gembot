@@ -87,6 +87,7 @@ class BotApp:
         self.hard_exit_on_restart = False
         self._group_sync_task: asyncio.Task | None = None
         self._last_group_sync_sig: str = ""
+        self._seen_sync_token: int | None = None
         self.memory_extractor = AutoMemoryExtractor(
             config,
             self.memory,
@@ -1027,7 +1028,27 @@ class BotApp:
             try:
                 data = await asyncio.to_thread(self._fetch_group_settings_sync)
                 if isinstance(data, dict):
-                    sig = json.dumps(data, sort_keys=True, ensure_ascii=False)
+                    sync_tok = int(data.get("vm_sync_token") or 0)
+                    if self._seen_sync_token is None:
+                        self._seen_sync_token = sync_tok
+                    elif sync_tok > self._seen_sync_token and not self._busy_sessions:
+                        self._seen_sync_token = sync_tok
+                        from .sync_client import derive_gateway_origin, sync_from_gateway
+
+                        origin = derive_gateway_origin(self.config.openai_api_base)
+                        ok_s, updated_s, summary_s = await asyncio.to_thread(
+                            sync_from_gateway, self.config.root_dir, origin
+                        )
+                        logger.info("[sync] 收到宿主机远程推送更新: ok=%s updated=%d (%s)", ok_s, len(updated_s), summary_s)
+                        if ok_s and updated_s:
+                            self.restart_requested = True
+                            if self.hard_exit_on_restart:
+                                logging.shutdown()
+                                os._exit(42)
+                            asyncio.create_task(self.stop())
+                            return
+                    clean_for_sig = {k: v for k, v in data.items() if k != "vm_sync_token"}
+                    sig = json.dumps(clean_for_sig, sort_keys=True, ensure_ascii=False)
                     if sig != self._last_group_sync_sig:
                         first = not self._last_group_sync_sig
                         self._last_group_sync_sig = sig

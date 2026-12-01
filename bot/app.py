@@ -942,6 +942,11 @@ class BotApp:
                 ch.group_at_only = new_at_only
                 if hasattr(ch, "_group_free_chat") and isinstance(ch._group_free_chat, dict):
                     ch._group_free_chat.clear()
+        if isinstance(data.get("group_overrides"), dict) and hasattr(ch, "_group_free_chat"):
+            for gname, val in data["group_overrides"].items():
+                g = str(gname or "").strip()
+                if g and isinstance(val, bool):
+                    ch._group_free_chat[g] = val
         if "group_chime_in" in data and hasattr(ch, "group_chime_in"):
             ch.group_chime_in = bool(data["group_chime_in"])
         if "group_chime_prob" in data and hasattr(ch, "group_chime_prob"):
@@ -971,9 +976,13 @@ class BotApp:
 
         origin = derive_gateway_origin(self.config.openai_api_base)
         if origin:
+            from urllib.parse import urlencode
+
+            chats_csv = ",".join(getattr(self.channel, "listen_chats", None) or self.config.wx4_listen_chats or [])
+            qs = urlencode({"bot_alive": "1", "channel": self.channel.channel_name, "chats": chats_csv})
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
-                with opener.open(f"{origin}/host/group_settings", timeout=2.5) as resp:
+                with opener.open(f"{origin}/host/group_settings?{qs}", timeout=2.5) as resp:
                     if resp.status == 200:
                         return json.loads(resp.read().decode("utf-8", errors="replace"))
             except Exception:

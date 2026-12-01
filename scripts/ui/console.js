@@ -92,7 +92,20 @@ function applyState(data) {
 
   setPill("dGw", "tGw", st.gateway ? "ok" : "", st.gateway ? "运行中" : "未运行");
   setPill("dWd", "tWd", st.watchdog_pid ? "ok" : "", st.watchdog_pid ? "守护中" : "未运行");
-  setPill("dVm", "tVm", st.vm_running ? "ok" : "", st.vm_running ? "运行中" : (st.vm_enabled ? "已挂起" : "未启用"));
+  if (!st.vm_enabled) {
+    setPill("dVm", "tVm", "", "未启用");
+    $("svcVmCard").title = "";
+  } else if (!st.vm_running) {
+    setPill("dVm", "tVm", "", "已挂起");
+    $("svcVmCard").title = "VMware 虚拟机未运行";
+  } else if (st.vm_bot_online) {
+    setPill("dVm", "tVm", "ok", "在线");
+    const chats = (st.vm_bot_chats || []).join("、");
+    $("svcVmCard").title = `微信机器人心跳正常（${st.vm_bot_last_seen}s前）${chats ? " | 监听：" + chats : ""}`;
+  } else {
+    setPill("dVm", "tVm", "warn", "VM在·未连");
+    $("svcVmCard").title = "虚拟机已开机，但未收到微信机器人心跳（可能未登录微信或未启动机器人）";
+  }
   setPill("dBr", "tBr", st.breeze ? "ok" : (st.quiet ? "warn" : ""), st.breeze ? "运行中" : (st.quiet ? "休眠中" : "未运行"));
   setPill("dRv", "tRv", st.rvc ? "ok" : (st.quiet ? "warn" : ""), st.rvc ? "运行中" : (st.quiet ? "休眠中" : "未运行"));
 
@@ -160,6 +173,9 @@ function renderGroupSettings(gs) {
   $("togChime").classList.toggle("on", gs.group_chime_in !== false);
   $("togPat").classList.toggle("on", gs.pat_reply_enabled !== false);
   $("togSplit").classList.toggle("on", gs.split_reply !== false);
+  const lim = Number(gs.image_gen_daily_limit ?? 3);
+  const ovCount = Object.keys(gs.group_overrides || {}).length;
+  $("imgLimitBadge").textContent = (lim > 0 ? `生图 ${lim}张/天` : "生图关") + (ovCount ? ` · ${ovCount}群定制` : "");
 }
 
 async function patchGroup(patch) {
@@ -340,3 +356,181 @@ $("titlebar").addEventListener("mousedown", (e) => {
 
 poll();
 setInterval(poll, 1400);
+
+
+// === Log Tabs (操作日志 | 网关实时日志) ===
+let activeLogTab = "op";
+let lastGwLogSig = "";
+
+function setLogTab(tab) {
+  activeLogTab = tab;
+  $("tabOpLog").classList.toggle("active", tab === "op");
+  $("tabGwLog").classList.toggle("active", tab === "gw");
+  $("logBody").style.display = tab === "op" ? "block" : "none";
+  $("gwLogBody").style.display = tab === "gw" ? "block" : "none";
+  $("btnClear").textContent = tab === "op" ? "清空" : "刷新";
+  if (tab === "gw") fetchGatewayLog();
+}
+
+async function fetchGatewayLog() {
+  try {
+    const res = await fetch("/api/gateway_log");
+    if (!res.ok) return;
+    const data = await res.json();
+    const lines = data.lines || [];
+    const sig = lines.length + "|" + (lines[lines.length - 1] || "");
+    if (sig === lastGwLogSig) return;
+    lastGwLogSig = sig;
+    const box = $("gwLogBody");
+    box.innerHTML = "";
+    if (!lines.length) {
+      box.innerHTML = '<div class="log-line log-dim">暂无网关日志（收到微信请求后实时显示）</div>';
+      return;
+    }
+    for (const ln of lines) {
+      const div = document.createElement("div");
+      div.className = "log-line " + (ln.includes("ERR") || ln.includes("异常") ? "log-err" : (ln.includes("OK") || ln.includes("预热完成") ? "log-ok" : "log-dim"));
+      div.textContent = ln;
+      box.appendChild(div);
+    }
+    box.scrollTop = box.scrollHeight;
+  } catch (_) {}
+}
+
+$("tabOpLog").onclick = () => setLogTab("op");
+$("tabGwLog").onclick = () => setLogTab("gw");
+$("btnClear").onclick = () => {
+  if (activeLogTab === "op") $("logBody").innerHTML = "";
+  else { lastGwLogSig = ""; fetchGatewayLog(); }
+};
+setInterval(() => { if (activeLogTab === "gw") fetchGatewayLog(); }, 2200);
+
+// === 音色试听 ===
+let previewAudio = null;
+$("btnPreviewVoice").onclick = async () => {
+  const btn = $("btnPreviewVoice");
+  if (previewAudio && !previewAudio.paused) {
+    previewAudio.pause();
+    previewAudio = null;
+    btn.textContent = "▶ 试听";
+    return;
+  }
+  const timbre = (lastStatus && lastStatus.timbre) || "温柔";
+  btn.disabled = true;
+  btn.textContent = "◌ 合成中";
+  try {
+    const res = await fetch("/api/preview_voice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ timbre }),
+    });
+    if (!res.ok) { poll(); return; }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    previewAudio = new Audio(url);
+    btn.disabled = false;
+    btn.textContent = "■ 停止";
+    previewAudio.onended = () => { URL.revokeObjectURL(url); previewAudio = null; btn.textContent = "▶ 试听"; };
+    previewAudio.play();
+  } catch (_) {
+    poll();
+  } finally {
+    if (!previewAudio) { btn.disabled = false; btn.textContent = "▶ 试听"; }
+  }
+};
+
+
+// === DeepSeek 连通性一键测试 ===
+$("dsTestBtn").onclick = async () => {
+  const msg = $("dsTestMsg");
+  msg.className = "ds-test-msg dim";
+  msg.textContent = "正在测试 DeepSeek 接口连通性...";
+  $("dsTestBtn").disabled = true;
+  try {
+    const res = await fetch("/api/deepseek/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_base: $("dsBaseInput").value.trim(),
+        api_key: $("dsKeyInput").value.trim(),
+        model: $("dsModelInput").value.trim(),
+      }),
+    });
+    const d = await res.json();
+    msg.className = "ds-test-msg " + (d.ok ? "ok" : "err");
+    msg.textContent = (d.ok ? "✓ " : "✕ ") + (d.message || "");
+    poll();
+  } catch (e) {
+    msg.className = "ds-test-msg err";
+    msg.textContent = "✕ 测试请求异常";
+  } finally {
+    $("dsTestBtn").disabled = false;
+  }
+};
+
+// === 分群独立开关 & 每日生图上限弹窗 ===
+let draftOverrides = {};
+let draftGroups = [];
+let draftImgLim = 3;
+
+function renderGrpModalList() {
+  document.querySelectorAll("#imgLimSeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.lim) === draftImgLim);
+  });
+  const list = $("grpOverrideList");
+  list.innerHTML = "";
+  if (!draftGroups.length) {
+    list.innerHTML = '<div class="log-line log-dim" style="padding:6px">暂未检测到活跃群聊，可在下方手动添加群名（如：顶级被杀者）</div>';
+    return;
+  }
+  for (const g of draftGroups) {
+    const row = document.createElement("div");
+    row.className = "grp-item";
+    const name = document.createElement("span");
+    name.className = "grp-item-name";
+    name.textContent = g;
+    const seg = document.createElement("div");
+    seg.className = "grp-item-seg";
+    const cur = (g in draftOverrides) ? (draftOverrides[g] ? "free" : "at") : "inherit";
+    for (const [val, lbl] of [["inherit", "跟随全局"], ["at", "仅 @"], ["free", "自由聊"]]) {
+      const btn = document.createElement("button");
+      btn.textContent = lbl;
+      btn.className = cur === val ? "active" : "";
+      btn.onclick = () => {
+        if (val === "inherit") delete draftOverrides[g];
+        else draftOverrides[g] = (val === "free");
+        renderGrpModalList();
+      };
+      seg.appendChild(btn);
+    }
+    row.appendChild(name);
+    row.appendChild(seg);
+    list.appendChild(row);
+  }
+}
+
+$("btnGrpAdv").onclick = () => {
+  const gs = (lastStatus && lastStatus.group_settings) || {};
+  draftImgLim = Number(gs.image_gen_daily_limit ?? 3);
+  draftOverrides = Object.assign({}, gs.group_overrides || {});
+  const set = new Set([...(lastStatus && lastStatus.vm_bot_chats || []), ...Object.keys(draftOverrides)]);
+  draftGroups = Array.from(set);
+  $("grpNewInput").value = "";
+  renderGrpModalList();
+  $("grpModal").classList.add("show");
+};
+
+document.querySelectorAll("#imgLimSeg .seg-btn").forEach((b) => {
+  b.onclick = () => { draftImgLim = Number(b.dataset.lim); renderGrpModalList(); };
+});
+$("grpAddBtn").onclick = () => {
+  const name = $("grpNewInput").value.trim();
+  if (name && !draftGroups.includes(name)) draftGroups.push(name);
+  $("grpNewInput").value = "";
+  renderGrpModalList();
+};
+$("grpSaveBtn").onclick = async () => {
+  await patchGroup({ image_gen_daily_limit: draftImgLim, group_overrides: draftOverrides });
+  $("grpModal").classList.remove("show");
+};
+$("grpCancelBtn").onclick = () => $("grpModal").classList.remove("show");

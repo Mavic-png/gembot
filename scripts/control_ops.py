@@ -156,15 +156,21 @@ def get_status(root: Path = ROOT_DIR) -> dict:
     if backend == "deepseek" and not ds_info["has_key"]:
         backend = "agy"
     cur_timbre, timbres = _read_voice_timbres(root)
+    gw_up = port_open(gw_port)
+    gw_health = _fetch_gateway_health(gw_port) if gw_up else {}
+    vm_bot = gw_health.get("vm_bot") if isinstance(gw_health.get("vm_bot"), dict) else {}
     return {
         "gateway_port": gw_port,
-        "gateway": port_open(gw_port),
+        "gateway": gw_up,
         "watchdog_pid": _read_pid_alive(root / "data" / "watchdog.pid"),
         "bot_pid": _read_pid_alive(root / "data" / "bot.pid"),
         "breeze": port_open(8137),
         "rvc": port_open(8141),
         "vm_enabled": vm_enabled,
         "vm_running": is_vm_running(vmx_path) if vm_enabled else False,
+        "vm_bot_online": bool(vm_bot.get("online", False)),
+        "vm_bot_last_seen": vm_bot.get("last_seen_sec", -1),
+        "vm_bot_chats": list(vm_bot.get("chats") or []),
         "vm_password_set": bool(env.get("VMWARE_PASSWORD")),
         "vm_only": env.get("VMWARE_ONLY", "true").lower() != "false",
         "quiet": quiet,
@@ -497,6 +503,7 @@ _GROUP_DEFAULTS = {
     "split_reply": True,
     "voice_probability": 0.38,
     "image_gen_daily_limit": 3,
+    "group_overrides": {},
     "updated_at": 0,
 }
 
@@ -534,6 +541,13 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
         cur["voice_probability"] = max(0.0, min(1.0, round(float(patch["voice_probability"]), 2)))
     if "image_gen_daily_limit" in patch:
         cur["image_gen_daily_limit"] = max(0, min(50, int(patch["image_gen_daily_limit"])))
+    if isinstance(patch.get("group_overrides"), dict):
+        cleaned: dict[str, bool] = {}
+        for k, v in patch["group_overrides"].items():
+            g = str(k or "").strip()
+            if g and isinstance(v, bool):
+                cleaned[g] = v
+        cur["group_overrides"] = cleaned
     cur["updated_at"] = int(_dt.datetime.now().timestamp() * 1000)
 
     p = root / "config" / "group_settings.json"
@@ -559,3 +573,111 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
         f"拍一拍:{'开' if cur['pat_reply_enabled'] else '关'} | 分段:{'开' if cur['split_reply'] else '关'}"
     )
     return True, msg, cur
+
+
+def _fetch_gateway_health(gw_port: int) -> dict:
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{gw_port}/health", timeout=0.6) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        pass
+    return {}
+
+
+def read_gateway_log_tail(limit: int = 120, root: Path = ROOT_DIR) -> list[str]:
+    p = root / "logs" / "gateway.log"
+    if not p.is_file():
+        return []
+    raw = p.read_bytes()
+    if len(raw) > 120_000:
+        raw = raw[-120_000:]
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("gbk", errors="replace")
+    lines = [ln.rstrip("\r") for ln in text.splitlines() if ln.strip()]
+    return lines[-limit:]
+
+
+def test_deepseek_connection(
+    api_base: str = "",
+    api_key: str = "",
+    model: str = "",
+    root: Path = ROOT_DIR,
+) -> tuple[bool, str]:
+    import time
+    import urllib.error
+    import urllib.request
+
+    env = read_dotenv(root)
+    base = (api_base or env.get("DEEPSEEK_API_BASE") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    key = (api_key or env.get("DEEPSEEK_API_KEY") or "").strip()
+    mdl = (model or env.get("DEEPSEEK_MODEL") or "deepseek-chat").strip()
+    if not key:
+        return False, "请先输入 API Key 再测试连接。"
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    body = json.dumps(
+        {"model": mdl, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 8, "stream": False}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"}, method="POST"
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    t0 = time.perf_counter()
+    try:
+        with opener.open(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            ms = int((time.perf_counter() - t0) * 1000)
+            used = str(data.get("model") or mdl)
+            return True, f"连接成功！模型 {used} · 延迟 {ms}ms"
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:140]
+        except Exception:
+            pass
+        return False, f"HTTP {exc.code}: {detail or exc.reason}"
+    except Exception as exc:
+        return False, f"连接失败: {exc}"
+
+
+def synthesize_preview(timbre_name: str = "", root: Path = ROOT_DIR) -> tuple[bool, bytes, str]:
+    import urllib.request
+
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if not port_open(gw_port):
+        return False, b"", "宿主机网关 (:8142) 未运行，请先启动网关。"
+    if not port_open(8137):
+        return False, b"", "Breeze 语音服务 (:8137) 当前处于休眠/未运行状态，请先点「强制开启」等待约 15 秒加载后再试听。"
+    vconf_p = root / "config" / "voice_style.json"
+    vconf = json.loads(vconf_p.read_text(encoding="utf-8")) if vconf_p.is_file() else {}
+    tname = (timbre_name or vconf.get("default_timbre") or "温柔").strip()
+    prof = (vconf.get("timbre_profiles") or {}).get(tname) or {}
+    tone_name = str(prof.get("tone") or vconf.get("default_tone") or "温柔")
+    instr = str((vconf.get("tones") or {}).get(tone_name) or "")
+    payload = {
+        "text": f"哼，听清楚了没？本小姐现在是{tname}音色，好听吧！",
+        "instruction": instr,
+        "voice": str(vconf.get("voice") or "dafeiyu"),
+        "rvc_enabled": bool(vconf.get("rvc_enabled", True)),
+        "rvc_model": str(prof.get("rvc_model") or ""),
+        "rvc_pitch": int(prof.get("pitch") or 0),
+        "convert_to_mp3": False,
+    }
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{gw_port}/synthesize",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=45) as resp:
+            return True, resp.read(), f"已生成「{tname}」音色试听"
+    except Exception as exc:
+        return False, b"", f"试听合成失败: {exc}"

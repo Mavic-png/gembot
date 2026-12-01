@@ -20,6 +20,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from control_ops import (
     ROOT_DIR,
     get_status,
+    read_gateway_log_tail,
     run_ps_script,
     save_deepseek_config,
     save_dotenv_key,
@@ -27,6 +28,8 @@ from control_ops import (
     set_audio_override,
     set_default_timbre,
     set_primary_model,
+    synthesize_preview,
+    test_deepseek_connection,
 )
 
 UI_DIR = SCRIPT_DIR / "ui"
@@ -167,6 +170,9 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
             elif u.path == "/api/state":
                 since = int((parse_qs(u.query).get("since") or ["0"])[0] or "0")
                 self._send_bytes(json.dumps(state.snapshot(since), ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/gateway_log":
+                lines = read_gateway_log_tail(140, ROOT_DIR)
+                self._send_bytes(json.dumps({"lines": lines}, ensure_ascii=False).encode("utf-8"), "application/json")
             else:
                 self._send_bytes(b"Not Found", "text/plain", 404)
 
@@ -197,6 +203,22 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 state.add_log(msg, "ok" if ok else "err")
                 state.refresh_now()
                 self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/deepseek/test":
+                ok, msg = test_deepseek_connection(
+                    api_base=str(data.get("api_base") or ""),
+                    api_key=str(data.get("api_key") or ""),
+                    model=str(data.get("model") or ""),
+                    root=ROOT_DIR,
+                )
+                state.add_log(f"[DeepSeek 测速] {msg}", "ok" if ok else "err")
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/preview_voice":
+                ok, wav_bytes, msg = synthesize_preview(str(data.get("timbre") or ""), ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "warn")
+                if ok and wav_bytes:
+                    self._send_bytes(wav_bytes, "audio/wav", 200)
+                else:
+                    self._send_bytes(json.dumps({"ok": False, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json", 400)
             elif u.path == "/api/timbre":
                 ok, msg = set_default_timbre(str(data.get("timbre") or ""), ROOT_DIR)
                 state.add_log(msg, "ok" if ok else "err")
@@ -237,6 +259,26 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
     return srv, port
 
 
+PORT_FILE = ROOT_DIR / "data" / "console_port.txt"
+
+
+def _wake_existing_console() -> bool:
+    if not PORT_FILE.is_file():
+        return False
+    raw = PORT_FILE.read_text(encoding="ascii", errors="ignore").strip()
+    if not raw.isdigit():
+        return False
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(f"http://127.0.0.1:{raw}/api/win/show", data=b"{}", method="POST")
+    try:
+        with opener.open(req, timeout=1.2) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def _acquire_single_instance(title: str) -> object | None:
     if os.name != "nt":
         return object()
@@ -244,10 +286,11 @@ def _acquire_single_instance(title: str) -> object | None:
     u32 = ctypes.windll.user32
     mutex = k32.CreateMutexW(None, False, "Local\\HydrogenGeminiBotConsoleV2")
     if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        hwnd = u32.FindWindowW(None, title)
-        if hwnd:
-            u32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            u32.SetForegroundWindow(hwnd)
+        if not _wake_existing_console():
+            hwnd = u32.FindWindowW(None, title)
+            if hwnd:
+                u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                u32.SetForegroundWindow(hwnd)
         if mutex:
             k32.CloseHandle(mutex)
         return None
@@ -268,18 +311,21 @@ def main() -> None:
     from PyQt5.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
     from PyQt5.QtGui import QIcon
     from PyQt5.QtWebEngineWidgets import QWebEngineView
-    from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
+    from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget
 
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     app.setApplicationName("氢基米 控制台")
+    if not is_shot:
+        app.setQuitOnLastWindowClosed(False)
 
     ico_path = Path(os.path.expandvars(r"%LOCALAPPDATA%\HydrogenConsole\hydrogen_v2.ico"))
     if not ico_path.is_file():
         ico_path = ASSETS_DIR / "hydrogen_anime.ico"
-    if ico_path.is_file():
-        app.setWindowIcon(QIcon(str(ico_path)))
+    app_icon = QIcon(str(ico_path)) if ico_path.is_file() else QIcon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
 
     class Bridge(QObject):
         win_cmd = pyqtSignal(str)
@@ -287,9 +333,10 @@ def main() -> None:
     class LauncherWindow(QWidget):
         def __init__(self, url: str, bridge: Bridge) -> None:
             super().__init__()
+            self._tray_notified = False
             self.setWindowTitle("氢基米 控制台")
-            if ico_path.is_file():
-                self.setWindowIcon(QIcon(str(ico_path)))
+            if not app_icon.isNull():
+                self.setWindowIcon(app_icon)
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
             self.setAttribute(Qt.WA_TranslucentBackground, True)
             self.resize(960, 690)
@@ -311,11 +358,26 @@ def main() -> None:
             geo = QApplication.primaryScreen().availableGeometry()
             self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
 
+        def reveal(self) -> None:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
         def _on_win_cmd(self, cmd: str) -> None:
             if cmd == "minimize":
                 self.showMinimized()
+            elif cmd == "show":
+                self.reveal()
             elif cmd == "close":
-                self.close()
+                if not is_shot and QSystemTrayIcon.isSystemTrayAvailable():
+                    self.hide()
+                    if not self._tray_notified:
+                        self._tray_notified = True
+                        state.add_log("已收起至右下角系统托盘（双击托盘图标恢复，右键可快捷操作或彻底退出）。", "dim")
+                else:
+                    app.quit()
+            elif cmd == "quit":
+                app.quit()
             elif cmd == "drag" and os.name == "nt":
                 hwnd = int(self.winId())
                 ctypes.windll.user32.ReleaseCapture()
@@ -324,7 +386,41 @@ def main() -> None:
     state = ConsoleState()
     bridge = Bridge()
     srv, port = _start_server(state, lambda c: bridge.win_cmd.emit(c))
+    if not is_shot:
+        PORT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PORT_FILE.write_text(str(port), encoding="ascii")
     win = LauncherWindow(f"http://127.0.0.1:{port}/", bridge)
+
+    tray = None
+    if not is_shot and QSystemTrayIcon.isSystemTrayAvailable():
+        tray = QSystemTrayIcon(app_icon, app)
+        tray.setToolTip("氢基米 控制台（双击打开 / 右键快捷控制）")
+        menu = QMenu()
+        menu.setStyleSheet(
+            "QMenu{background:#12152f;color:#eef2ff;border:1px solid #4c4688;padding:4px;font-family:'Microsoft YaHei UI';font-size:12px;}"
+            "QMenu::item{padding:6px 18px;border-radius:6px;}QMenu::item:selected{background:#5b5ef5;color:#fff;}"
+            "QMenu::separator{height:1px;background:#2b2f58;margin:4px 8px;}"
+        )
+        def _add_act(label: str, fn) -> None:
+            a = QAction(label, menu)
+            a.triggered.connect(fn)
+            menu.addAction(a)
+
+        _add_act("✦ 打开氢基米控制台", win.reveal)
+        menu.addSeparator()
+        _add_act("▶ 启动氢基米（含虚拟机）", lambda: state.start_action("start", False, "", False))
+        _add_act("↻ 仅重启网关（保显存）", lambda: state.start_action("restart_gateway", False, "", False))
+        _add_act("■ 停止氢基米", lambda: state.start_action("stop", False, "", False))
+        menu.addSeparator()
+        _add_act("🎮 打游戏模式（休眠省 6.5G 显存）", lambda: (state.add_log(set_audio_override("off", ROOT_DIR)[1], "ok"), state.refresh_now()))
+        _add_act("♪ 恢复自动作息语音", lambda: (state.add_log(set_audio_override("auto", ROOT_DIR)[1], "ok"), state.refresh_now()))
+        _add_act("💬 群聊切为：自由畅聊", lambda: (state.add_log(save_group_settings({"group_at_only": False}, ROOT_DIR)[1], "ok"), state.refresh_now()))
+        _add_act("🔕 群聊切为：仅 @ 回复", lambda: (state.add_log(save_group_settings({"group_at_only": True}, ROOT_DIR)[1], "ok"), state.refresh_now()))
+        menu.addSeparator()
+        _add_act("彻底退出控制台（不影响后台机器人）", lambda: (tray.hide(), app.quit()))
+        tray.setContextMenu(menu)
+        tray.activated.connect(lambda r: win.reveal() if r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
+        tray.show()
 
     shot_path = ""
     if "--screenshot" in sys.argv:
@@ -333,13 +429,17 @@ def main() -> None:
             shot_path = sys.argv[idx + 1]
     if shot_path:
         def _take_shot() -> None:
-            QTimer.singleShot(900, lambda: (win.grab().save(shot_path), win.close()))
+            QTimer.singleShot(900, lambda: (win.grab().save(shot_path), app.quit()))
         win.view.loadFinished.connect(lambda _ok: _take_shot())
 
     win.show()
     try:
         sys.exit(app.exec_())
     finally:
+        if tray is not None:
+            tray.hide()
+        if not is_shot:
+            PORT_FILE.unlink(missing_ok=True)
         srv.shutdown()
 
 

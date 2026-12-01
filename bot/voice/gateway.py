@@ -43,6 +43,31 @@ _STARTED_AT = time.time()
 _GPU_CACHE: tuple[float, dict] = (0.0, {})
 _CHAT_CFG_LOCK = threading.Lock()
 _CHAT_CFG: dict[str, str] | None = None
+_VM_HB_LOCK = threading.Lock()
+_VM_HB: dict = {"ts": 0.0, "channel": "", "chats": [], "ip": ""}
+
+
+def _record_vm_heartbeat(ip: str, *, channel: str = "", chats: list[str] | None = None) -> None:
+    with _VM_HB_LOCK:
+        _VM_HB["ts"] = time.time()
+        _VM_HB["ip"] = ip or _VM_HB.get("ip", "")
+        if channel:
+            _VM_HB["channel"] = channel
+        if chats is not None:
+            _VM_HB["chats"] = [c for c in chats if c]
+
+
+def get_vm_heartbeat_status() -> dict:
+    with _VM_HB_LOCK:
+        ts = float(_VM_HB.get("ts") or 0.0)
+        age = (time.time() - ts) if ts > 0 else -1.0
+        return {
+            "online": (ts > 0 and age <= 18.0),
+            "last_seen_sec": round(age, 1) if age >= 0 else -1,
+            "channel": str(_VM_HB.get("channel") or ""),
+            "chats": list(_VM_HB.get("chats") or []),
+            "ip": str(_VM_HB.get("ip") or ""),
+        }
 
 
 def _read_dotenv_map(root: Path | None = None) -> dict[str, str]:
@@ -613,12 +638,21 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "breeze_8137": _probe_port(8137),
                 "rvc_8141": _probe_port(8141),
                 "watchdog_alive": _is_watchdog_alive(),
+                "vm_bot": get_vm_heartbeat_status(),
                 "uptime_sec": int(time.time() - _STARTED_AT),
                 "gpu": _query_gpu_info(),
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
             return
         if self.path.startswith("/host/group_settings"):
+            from urllib.parse import parse_qs, urlparse
+
+            qs = parse_qs(urlparse(self.path).query)
+            if (qs.get("bot_alive") or [""])[0] == "1":
+                ch_name = (qs.get("channel") or [""])[0]
+                raw_chats = (qs.get("chats") or [""])[0]
+                chat_list = [x.strip() for x in raw_chats.split(",") if x.strip()] if raw_chats else None
+                _record_vm_heartbeat(self.client_address[0], channel=ch_name, chats=chat_list)
             data = load_host_group_settings()
             self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
             return
@@ -697,6 +731,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
             return
         if self.path.startswith("/v1/chat/completions") or self.path.startswith("/chat/completions"):
+            if self.client_address[0] not in {"127.0.0.1", "::1"}:
+                _record_vm_heartbeat(self.client_address[0])
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 req_obj = json.loads(self.rfile.read(length).decode("utf-8"))

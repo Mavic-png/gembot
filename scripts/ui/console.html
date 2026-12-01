@@ -68,8 +68,8 @@
             <span id="globalText">检测中</span>
           </div>
           <div class="win-btns">
-            <button class="win-btn" id="btnMin" title="最小化">−</button>
-            <button class="win-btn close" id="btnClose" title="关闭窗口（不停止后台机器人）">×</button>
+            <button class="win-btn" id="btnMin" title="最小化到任务栏">−</button>
+            <button class="win-btn close" id="btnClose" title="收起到右下角系统托盘（右键托盘可彻底退出）">×</button>
           </div>
         </div>
       </header>
@@ -136,7 +136,10 @@
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title"><span>♪</span><span>语音显存与默认音色</span></div>
-            <div class="panel-sub" id="qhRange">01:00-08:00</div>
+            <div class="panel-head-r">
+              <div class="panel-sub" id="qhRange">01:00-08:00</div>
+              <button class="mini-cfg pink" id="btnPreviewVoice" title="用当前音色现场合成试听">▶ 试听</button>
+            </div>
           </div>
           <div class="seg">
             <button class="seg-btn" id="segAuto" data-mode="auto">自动作息</button>
@@ -150,7 +153,10 @@
       <section class="group-panel">
         <div class="panel-head">
           <div class="panel-title"><span>✦</span><span>群聊回复设置</span></div>
-          <div class="panel-sub">实时热同步至虚拟机 (5s)</div>
+          <div class="panel-head-r">
+            <div class="panel-sub" id="imgLimitBadge">生图上限 3张/天</div>
+            <button class="mini-cfg" id="btnGrpAdv" title="配置分群独立开关与每日生图上限">⚙ 分群/限额</button>
+          </div>
         </div>
         <div class="grp-grid">
           <div class="grp-col">
@@ -191,17 +197,21 @@
       <section class="svc-strip">
         <div class="svc"><div class="svc-top"><span>跨网网关</span><span id="gwPort">:8142</span></div><div class="svc-val"><span class="dot" id="dGw"></span><span id="tGw">--</span></div></div>
         <div class="svc"><div class="svc-top"><span>看门狗</span><span>Host</span></div><div class="svc-val"><span class="dot" id="dWd"></span><span id="tWd">--</span></div></div>
-        <div class="svc"><div class="svc-top"><span>虚拟机</span><span>VM</span></div><div class="svc-val"><span class="dot" id="dVm"></span><span id="tVm">--</span></div></div>
+        <div class="svc" id="svcVmCard"><div class="svc-top"><span>微信机器人</span><span>VM</span></div><div class="svc-val"><span class="dot" id="dVm"></span><span id="tVm">--</span></div></div>
         <div class="svc"><div class="svc-top"><span>Breeze</span><span>:8137</span></div><div class="svc-val"><span class="dot" id="dBr"></span><span id="tBr">--</span></div></div>
         <div class="svc"><div class="svc-top"><span>RVC</span><span>:8141</span></div><div class="svc-val"><span class="dot" id="dRv"></span><span id="tRv">--</span></div></div>
       </section>
 
       <section class="log-box">
         <div class="log-head">
-          <span>✦ 实时执行日志（关闭控制台不影响后台运行）</span>
+          <div class="log-tabs">
+            <button class="log-tab active" id="tabOpLog">✦ 操作日志</button>
+            <button class="log-tab" id="tabGwLog">⚡ 网关实时日志</button>
+          </div>
           <button class="log-clear" id="btnClear">清空</button>
         </div>
         <div class="log-body" id="logBody"></div>
+        <div class="log-body" id="gwLogBody" style="display:none"></div>
       </section>
     </main>
   </div>
@@ -230,10 +240,36 @@
       <input type="password" id="dsKeyInput" placeholder="sk-..." />
       <span class="field-lbl">模型名称</span>
       <input type="text" id="dsModelInput" placeholder="deepseek-chat 或 deepseek-reasoner" />
+      <div class="ds-test-msg dim" id="dsTestMsg">可先点「测试连接」确认接口与密钥可用</div>
       <div class="modal-actions">
-        <button class="m-btn primary" id="dsSaveUse">保存并启用 DS</button>
-        <button class="m-btn" id="dsSaveOnly">仅保存</button>
-        <button class="m-btn" id="dsCancel" style="flex:0.55">取消</button>
+        <button class="m-btn" id="dsTestBtn" style="flex:0.75">测试连接</button>
+        <button class="m-btn primary" id="dsSaveUse">保存并启用</button>
+        <button class="m-btn" id="dsSaveOnly" style="flex:0.7">仅保存</button>
+        <button class="m-btn" id="dsCancel" style="flex:0.5">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="grpModal">
+    <div class="modal" style="width:430px">
+      <h3>分群独立开关 & 每日生图上限</h3>
+      <p>可为单个群覆盖全局触发模式（5 秒内自动同步到虚拟机）。</p>
+      <span class="field-lbl">每会话每日 AI 生图/自拍上限</span>
+      <div class="g-seg c4" id="imgLimSeg" style="margin-bottom:12px">
+        <button class="seg-btn" data-lim="0">关闭</button>
+        <button class="seg-btn" data-lim="3">3 张</button>
+        <button class="seg-btn" data-lim="5">5 张</button>
+        <button class="seg-btn" data-lim="10">10 张</button>
+      </div>
+      <span class="field-lbl">分群独立模式（跟随全局 / 仅 @ / 自由聊）</span>
+      <div class="grp-list" id="grpOverrideList"></div>
+      <div class="grp-add-row">
+        <input type="text" id="grpNewInput" placeholder="输入群聊名称后点添加..." />
+        <button class="m-btn" id="grpAddBtn" style="flex:0 0 68px">添加</button>
+      </div>
+      <div class="modal-actions">
+        <button class="m-btn primary" id="grpSaveBtn">保存并实时同步</button>
+        <button class="m-btn" id="grpCancelBtn" style="flex:0.5">关闭</button>
       </div>
     </div>
   </div>

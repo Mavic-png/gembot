@@ -964,6 +964,7 @@ class TestCore(unittest.TestCase):
 
     def test_vm_stability_hardening(self) -> None:
         import io
+        import json
         import threading
         import time
         import zipfile
@@ -1029,6 +1030,39 @@ class TestCore(unittest.TestCase):
             updated = apply_sync_bundle(vm, buf.getvalue())
             self.assertEqual(updated, ["bot/demo.py"])
             self.assertEqual(bat.read_text(encoding="utf-8"), "OLD_BAT")
+
+            # 5. 主动搭话与 wx4 切窗严禁去微信搜索框查 local_user 或白名单外会话
+            import datetime
+            from bot.proactive import ProactiveScheduler
+
+            (vm / "config").mkdir(exist_ok=True)
+            (vm / "config/proactive.json").write_text(
+                json.dumps({"enabled": True, "idle_min_minutes": 5, "idle_max_minutes": 5, "quiet_hours": [0, 0]}),
+                encoding="utf-8",
+            )
+            p_cfg = BotConfig(root_dir=vm, channel="wx4", db_path=vm / "p.db", wx4_listen_chats=["顶级被杀者", "xw"])
+            mem = MemoryStore(p_cfg.db_path)
+            mem.touch_user_activity("local_user", is_group=False, sender_name="local_user")
+            mem.touch_user_activity("陌生人", is_group=False, sender_name="陌生人")
+            mem.touch_user_activity("xw", is_group=False, sender_name="xw")
+            sched = ProactiveScheduler(p_cfg, mem, lambda *_: asyncio.sleep(0))
+            due = sched.evaluate_due_sessions(now_ts=time.time() + 3600, now_dt=datetime.datetime(2026, 12, 1, 13, 30))
+            self.assertEqual([d["session_id"] for d in due], ["xw"])
+
+            opened: list[str] = []
+
+            class FakeGui:
+                def open_chat(self, who: str) -> None:
+                    opened.append(who)
+
+            class FakeWx:
+                _gui = FakeGui()
+
+            wx2 = WX4DesktopChannel(p_cfg)
+            wx2._wx = FakeWx()
+            self.assertFalse(wx2._ensure_target_chat_sync("local_user"))
+            self.assertFalse(wx2._ensure_target_chat_sync("陌生人"))
+            self.assertEqual(opened, [])
 
 
 if __name__ == "__main__":

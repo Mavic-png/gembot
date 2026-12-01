@@ -313,9 +313,10 @@ class BotApp:
             )
             return
 
-        self.memory.touch_user_activity(
-            msg.session_id, is_group=msg.is_group, sender_name=msg.sender_name
-        )
+        if msg.channel != "cli":
+            self.memory.touch_user_activity(
+                msg.session_id, is_group=msg.is_group, sender_name=msg.sender_name
+            )
 
         user_text = msg.text
         if msg.quoted_text:

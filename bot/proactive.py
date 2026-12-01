@@ -15,6 +15,7 @@ from .memory import MemoryStore
 logger = logging.getLogger(__name__)
 
 ProactiveTrigger = Callable[[str, str, bool, str], Awaitable[None]]
+_NON_WECHAT_SESSIONS = {"local_user", "cli", "__warmup__"}
 
 
 class ProactiveScheduler:
@@ -86,12 +87,21 @@ class ProactiveScheduler:
         day_str = dt.strftime("%Y-%m-%d")
         allow_groups = bool(conf.get("allow_groups", False))
         targets = set(conf.get("target_sessions") or [])
+        wx4_whitelist = (
+            set(self.config.wx4_listen_chats)
+            if (self.config.channel == "wx4" and self.config.wx4_listen_chats)
+            else set()
+        )
         max_unreplied = int(conf.get("max_consecutive_unreplied", 1))
         max_daily = int(conf.get("max_daily_per_session", 3))
 
         due: list[dict[str, Any]] = []
         for meta in self.memory.list_sessions_meta():
             sid = str(meta["session_id"])
+            if sid.strip().lower() in _NON_WECHAT_SESSIONS:
+                continue
+            if wx4_whitelist and sid not in wx4_whitelist:
+                continue
             if not self.is_enabled(sid, conf):
                 continue
             is_group = bool(meta["is_group"])

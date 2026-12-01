@@ -697,9 +697,16 @@ class WX4DesktopChannel(BaseChannel):
             self._ui_com_inited = False
 
     def _ensure_target_chat_sync(self, session_id: str) -> bool:
-        """发送前强制校验真实当前窗口：已在目标会话直接跳过搜索框，切错窗口坚决拦截不误发。"""
+        """发送前强制校验真实当前窗口：白名单拦截 + 已在目标会话跳过搜索框 + 切错坚决不误发。"""
+        sid = (session_id or "").strip()
+        if sid.lower() in {"local_user", "cli", "__warmup__"}:
+            logger.warning("[wx4] 已拦截非微信内置会话「%s」，禁止在微信搜索框查找", sid)
+            return False
+        if self.listen_chats and sid and sid not in self.listen_chats:
+            logger.warning("[wx4] 已拦截白名单外会话「%s」，禁止在微信搜索框查找", sid)
+            return False
         gui = getattr(self._wx, "_gui", None)
-        if gui is None or not session_id:
+        if gui is None or not sid:
             return True
         uia = gui._get_uia() if hasattr(gui, "_get_uia") else None
 
@@ -712,23 +719,33 @@ class WX4DesktopChannel(BaseChannel):
                 return None
 
         cur = _read_cur()
-        if _chat_name_matches(cur, session_id):
-            gui._current_chat = session_id
+        if _chat_name_matches(cur, sid):
+            gui._current_chat = sid
             return True
 
         for _ in range(2):
             if uia is not None and hasattr(uia, "open_chat"):
-                uia.open_chat(session_id)
+                uia.open_chat(sid)
             elif hasattr(gui, "open_chat"):
-                gui.open_chat(session_id)
+                gui.open_chat(sid)
             cur = _read_cur()
-            if uia is None or _chat_name_matches(cur, session_id):
-                gui._current_chat = session_id
+            if uia is None or _chat_name_matches(cur, sid):
+                gui._current_chat = sid
                 return True
 
+        # 切窗失败后发一次 Esc 关闭微信搜索下拉框，防止遮挡聊天列表
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                u32 = ctypes.windll.user32
+                u32.keybd_event(0x1B, 0x01, 0, 0)
+                u32.keybd_event(0x1B, 0x01, 2, 0)
+            except Exception:
+                pass
         logger.error(
             "[wx4] 安全拦截：目标会话「%s」，但当前微信停在「%s」，已拒绝发送以防回复错人！",
-            session_id,
+            sid,
             cur or "未知",
         )
         return False

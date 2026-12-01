@@ -319,7 +319,7 @@ def _wake_existing_console() -> bool:
     import urllib.request
 
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    req = urllib.request.Request(f"http://127.0.0.1:{raw}/api/win/show", data=b"{}", method="POST")
+    req = urllib.request.Request(f"http://127.0.0.1:{raw}/api/win/toggle", data=b"{}", method="POST")
     try:
         with opener.open(req, timeout=1.2) as resp:
             return resp.status == 200
@@ -385,8 +385,11 @@ def main() -> None:
             self.setWindowTitle("氢基米 控制台")
             if not app_icon.isNull():
                 self.setWindowIcon(app_icon)
-            self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+            self.setWindowFlags(
+                Qt.FramelessWindowHint | Qt.Window | Qt.WindowMinimizeButtonHint | Qt.WindowSystemMenuHint
+            )
             self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self._win_style_patched = False
             self.resize(960, 690)
 
             lay = QVBoxLayout(self)
@@ -402,6 +405,24 @@ def main() -> None:
             bridge.win_cmd.connect(self._on_win_cmd)
             self._center()
 
+        def showEvent(self, event) -> None:
+            super().showEvent(event)
+            if os.name == "nt" and not self._win_style_patched:
+                self._win_style_patched = True
+                try:
+                    hwnd = int(self.winId())
+                    u32 = ctypes.windll.user32
+                    GWL_STYLE = -16
+                    WS_MINIMIZEBOX = 0x00020000
+                    WS_SYSMENU = 0x00080000
+                    WS_CAPTION = 0x00C00000
+                    WS_THICKFRAME = 0x00040000
+                    style = u32.GetWindowLongW(hwnd, GWL_STYLE)
+                    new_style = (style | WS_MINIMIZEBOX | WS_SYSMENU) & ~(WS_CAPTION | WS_THICKFRAME)
+                    u32.SetWindowLongW(hwnd, GWL_STYLE, new_style)
+                except Exception:
+                    pass
+
         def _center(self) -> None:
             geo = QApplication.primaryScreen().availableGeometry()
             self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
@@ -411,11 +432,22 @@ def main() -> None:
             self.raise_()
             self.activateWindow()
 
+        def toggle_visible(self, *, hide_to_tray: bool = False) -> None:
+            if self.isVisible() and not self.isMinimized():
+                if hide_to_tray and not is_shot and QSystemTrayIcon.isSystemTrayAvailable():
+                    self.hide()
+                else:
+                    self.showMinimized()
+            else:
+                self.reveal()
+
         def _on_win_cmd(self, cmd: str) -> None:
             if cmd == "minimize":
                 self.showMinimized()
             elif cmd == "show":
                 self.reveal()
+            elif cmd == "toggle":
+                self.toggle_visible(hide_to_tray=False)
             elif cmd == "close":
                 if not is_shot and QSystemTrayIcon.isSystemTrayAvailable():
                     self.hide()
@@ -442,7 +474,7 @@ def main() -> None:
     tray = None
     if not is_shot and QSystemTrayIcon.isSystemTrayAvailable():
         tray = QSystemTrayIcon(app_icon, app)
-        tray.setToolTip("氢基米 控制台（双击打开 / 右键快捷控制）")
+        tray.setToolTip("氢基米 控制台（左键弹出/收起 · 右键快捷控制）")
         menu = QMenu()
         menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         menu.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -480,7 +512,9 @@ def main() -> None:
         menu.addSeparator()
         _add_act("×  退出控制台", lambda: (tray.hide(), app.quit()))
         tray.setContextMenu(menu)
-        tray.activated.connect(lambda r: win.reveal() if r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
+        tray.activated.connect(
+            lambda r: win.toggle_visible(hide_to_tray=True) if r == QSystemTrayIcon.Trigger else (win.reveal() if r == QSystemTrayIcon.DoubleClick else None)
+        )
         tray.show()
 
     shot_path = ""

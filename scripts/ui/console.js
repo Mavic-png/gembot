@@ -338,7 +338,6 @@ $("btnOpenDir").onclick = () => fetch("/api/open_dir", { method: "POST" });
 $("btnOpenLogs").onclick = () => fetch("/api/open_logs", { method: "POST" });
 $("btnPersona").onclick = () => fetch("/api/open_persona", { method: "POST" });
 $("btnSyncVm").onclick = async () => { await fetch("/api/sync_vm", { method: "POST" }); poll(); };
-$("btnClear").onclick = () => { $("logBody").innerHTML = ""; };
 
 for (const id of ["segAuto", "segOn", "segOff"]) {
   $(id).onclick = () => switchAudio($(id).dataset.mode);

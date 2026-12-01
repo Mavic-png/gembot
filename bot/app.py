@@ -87,6 +87,7 @@ class BotApp:
         self.hard_exit_on_restart = False
         self._group_sync_task: asyncio.Task | None = None
         self._last_group_sync_sig: str = ""
+        self._last_group_updated_at: int = -1
         self._seen_sync_token: int | None = None
         self.memory_extractor = AutoMemoryExtractor(
             config,
@@ -962,17 +963,21 @@ class BotApp:
         if not isinstance(data, dict):
             return
         ch = self.channel
-        if "group_at_only" in data and hasattr(ch, "group_at_only"):
-            new_at_only = bool(data["group_at_only"])
-            if getattr(ch, "group_at_only", None) != new_at_only or int(data.get("updated_at") or 0) > 0:
-                ch.group_at_only = new_at_only
-                if hasattr(ch, "_group_free_chat") and isinstance(ch._group_free_chat, dict):
-                    ch._group_free_chat.clear()
-        if isinstance(data.get("group_overrides"), dict) and hasattr(ch, "_group_free_chat"):
-            for gname, val in data["group_overrides"].items():
-                g = str(gname or "").strip()
-                if g and isinstance(val, bool):
-                    ch._group_free_chat[g] = val
+        upd_at = int(data.get("updated_at") or 0)
+        group_changed = (upd_at != self._last_group_updated_at)
+        self._last_group_updated_at = upd_at
+        if group_changed:
+            if "group_at_only" in data and hasattr(ch, "group_at_only"):
+                new_at_only = bool(data["group_at_only"])
+                if getattr(ch, "group_at_only", None) != new_at_only or upd_at > 0:
+                    ch.group_at_only = new_at_only
+                    if hasattr(ch, "_group_free_chat") and isinstance(ch._group_free_chat, dict):
+                        ch._group_free_chat.clear()
+            if isinstance(data.get("group_overrides"), dict) and hasattr(ch, "_group_free_chat"):
+                for gname, val in data["group_overrides"].items():
+                    g = str(gname or "").strip()
+                    if g and isinstance(val, bool):
+                        ch._group_free_chat[g] = val
         if "group_chime_in" in data and hasattr(ch, "group_chime_in"):
             ch.group_chime_in = bool(data["group_chime_in"])
         if "group_chime_prob" in data and hasattr(ch, "group_chime_prob"):

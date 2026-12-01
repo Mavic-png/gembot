@@ -163,13 +163,16 @@ def parse_quote_and_card(
                 ref_body = "[图片]"
             elif ref_type == "34" or "<voicemsg" in rb_low:
                 ref_body = "[语音]"
+            elif ref_type == "43" or "<videomsg" in rb_low:
+                ref_body = "[视频]"
             elif ref_type == "47" or "<emoji" in rb_low:
                 ref_body = "[表情包]"
             elif "<msg" in rb_low:
                 inner_title = _xml_tag(ref_body, "title")
                 ref_body = inner_title or "[图片/卡片消息]"
             quoted = f"{author}: {ref_body}" if author else ref_body
-            return title or text, quoted[:420], _is_self_ref(author, chatusr)
+            q_cap = 1200 if "[合并转发聊天记录:" in ref_body else 420
+            return title or text, quoted[:q_cap], _is_self_ref(author, chatusr)
         card = _format_appmsg_card(text)
         if card:
             return card, "", False
@@ -864,7 +867,7 @@ class WX4DesktopChannel(BaseChannel):
         body = (content or "").strip()
         is_media = (
             mtype in _FOLLOWUP_MEDIA_TYPES
-            or body.startswith(("[分享卡片:", "[微信视频号"))
+            or body.startswith(("[分享卡片:", "[微信视频号", "[合并转发聊天记录:"))
         )
         if not is_media:
             return False, "", 0.0

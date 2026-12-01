@@ -368,10 +368,13 @@ def _req_needs_multimodal(req_obj: dict) -> bool:
             for p in raw_c:
                 if isinstance(p, dict) and str(p.get("type") or "").lower() in {"image_url", "input_audio"}:
                     return True
-                if isinstance(p, dict) and "[allow_image_gen]" in str(p.get("text") or "").lower():
+                low_t = str(p.get("text") or "").lower() if isinstance(p, dict) else ""
+                if "[allow_image_gen]" in low_t or "[allow_web_search]" in low_t:
                     return True
-        elif "[allow_image_gen]" in str(raw_c or "").lower():
-            return True
+        else:
+            low_s = str(raw_c or "").lower()
+            if "[allow_image_gen]" in low_s or "[allow_web_search]" in low_s:
+                return True
     return False
 
 

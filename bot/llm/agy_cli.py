@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 _WEB_SEARCH_HINTS = (
     "天气", "赛程", "比分", "今天比赛", "明天比赛", "热搜", "新闻", "最新消息",
     "查一下", "搜一下", "帮我查", "多少钱", "股价", "汇率", "什么时候出",
-    "几点开始", "大师赛", "冠军赛", "vct", "edg", "更新公告", "版本更新",
+    "几点开始", "大师赛", "冠军赛", "vct", "edg", "xlg", "zmjjkk", "康康",
+    "转会", "官宣", "更新公告", "版本更新",
 )
 
 
@@ -172,8 +173,8 @@ class AgyCLILLM(BaseLLM):
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
                 lines.append(f"- {rel}")
-        elif "[发送了一张图片]" in user_message.content or "[发送了一个表情包]" in user_message.content:
-            lines.append("（注意：对方刚发的新图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来，绝不要拿之前聊过的旧图片来充数！）")
+        elif any(t in user_message.content for t in ("[发送了一张图片]", "[发送了一个表情包]", "[图片]", "[图片/卡片消息]")):
+            lines.append("（注意：对方发来或引用的图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来或让对方重发一下，绝不要瞎编画面内容或拿之前聊过的旧图片来充数！）")
         if staged_auds:
             lines.append("【用户刚刚发了新语音】务必调用 view_file 收听下方最新语音文件，听清内容和语气后再按人设自然回复（严禁提及工具名或路径）：")
             for rel in staged_auds:
@@ -311,8 +312,8 @@ class AgyCLILLM(BaseLLM):
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
                 lines.append(f"- {rel}")
-        elif "[发送了一张图片]" in user_message.content or "[发送了一个表情包]" in user_message.content:
-            lines.append("（注意：对方刚发的新图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来，绝不要拿之前聊过的旧图片来充数！）")
+        elif any(t in user_message.content for t in ("[发送了一张图片]", "[发送了一个表情包]", "[图片]", "[图片/卡片消息]")):
+            lines.append("（注意：对方发来或引用的图片/表情包暂未加载成功，请直接按人设轻吐槽没加载出来或让对方重发一下，绝不要瞎编画面内容或拿之前聊过的旧图片来充数！）")
         if staged_auds:
             lines.append("【用户刚刚发了新语音】务必调用 view_file 收听下方最新语音文件，听清内容和语气后再按人设自然回复（严禁提及工具名或路径）：")
             for rel in staged_auds:

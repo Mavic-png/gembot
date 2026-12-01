@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+import html
+import ipaddress
+import json
+import logging
+import re
+import socket
+import urllib.parse
+import urllib.request
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+_URL_RE = re.compile(r"https?://[^\s<>\"'\]\）\)]+", re.IGNORECASE)
+_BVID_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
+_AVID_RE = re.compile(r"/video/av(\d+)", re.IGNORECASE)
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.DOTALL | re.IGNORECASE)
+_META_TAG_RE = re.compile(r"<meta\s+[^>]+>", re.IGNORECASE)
+_ATTR_RE = re.compile(r'([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+_WX_VAR_DESC_RE = re.compile(r'var\s+msg_desc\s*=\s*["\']([^"\']+)["\']')
+_WX_VAR_NICK_RE = re.compile(r'var\s+nickname\s*=\s*htmlDecode\("([^"]+)"\)|var\s+nickname\s*=\s*["\']([^"\']+)["\']')
+
+_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def extract_first_url(text: str) -> str:
+    m = _URL_RE.search(text or "")
+    if not m:
+        return ""
+    return m.group(0).rstrip(".,;!?。，；！？）】」》")
+
+
+_BLOCKED_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip in net for net in _BLOCKED_NETS)
+
+
+def _is_public_url(url: str) -> bool:
+    """拒绝私网/回环地址（兼容代理 TUN 198.18.x.x Fake-IP），防止群友发内网链接探测宿主机。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return False
+        host = parsed.hostname.strip().lower()
+        if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            return not _is_blocked_ip(ip)
+        except ValueError:
+            pass
+        try:
+            for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP):
+                ip = ipaddress.ip_address(info[4][0])
+                if _is_blocked_ip(ip):
+                    return False
+        except OSError:
+            return True
+        return True
+    except Exception:
+        return False
+
+
+def _fmt_count(n: Any) -> str:
+    try:
+        v = int(n)
+    except (TypeError, ValueError):
+        return ""
+    if v >= 10000:
+        return f"{v / 10000:.1f}万"
+    return str(v)
+
+
+def _fmt_duration(sec: Any) -> str:
+    try:
+        s = max(0, int(sec))
+    except (TypeError, ValueError):
+        return ""
+    m, r = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{r:02d}" if h else f"{m:02d}:{r:02d}"
+
+
+def parse_html_metadata(raw_html: str) -> dict[str, str]:
+    """从网页头部提取 title / og:title / og:description / 公众号简介，零外部依赖。"""
+    metas: dict[str, str] = {}
+    for tag in _META_TAG_RE.findall(raw_html or ""):
+        attrs = {k.lower(): html.unescape(v1 or v2 or "").strip() for k, v1, v2 in _ATTR_RE.findall(tag)}
+        key = (attrs.get("property") or attrs.get("name") or "").lower()
+        content = attrs.get("content") or ""
+        if key and content and key not in metas:
+            metas[key] = content
+    title = metas.get("og:title") or metas.get("twitter:title") or ""
+    if not title:
+        mt = _TITLE_RE.search(raw_html or "")
+        if mt:
+            title = html.unescape(re.sub(r"\s+", " ", mt.group(1))).strip()
+    desc = metas.get("og:description") or metas.get("description") or metas.get("twitter:description") or ""
+    if not desc:
+        md = _WX_VAR_DESC_RE.search(raw_html or "")
+        if md:
+            desc = html.unescape(md.group(1)).strip()
+    author = metas.get("author") or ""
+    if not author:
+        mn = _WX_VAR_NICK_RE.search(raw_html or "")
+        if mn:
+            author = html.unescape(mn.group(1) or mn.group(2) or "").strip()
+    return {"title": title[:120], "desc": desc[:260], "author": author[:40]}
+
+
+def format_bilibili_view(data: dict[str, Any]) -> str:
+    """将 B 站 view API 的 data 字段格式化为简洁可读的视频详情摘要。"""
+    if not isinstance(data, dict) or not data.get("title"):
+        return ""
+    title = str(data.get("title") or "").strip()[:100]
+    owner = str((data.get("owner") or {}).get("name") or "").strip()
+    tname = str(data.get("tname") or "").strip()
+    dur = _fmt_duration(data.get("duration"))
+    stat = data.get("stat") or {}
+    views = _fmt_count(stat.get("view"))
+    likes = _fmt_count(stat.get("like"))
+    desc = re.sub(r"\s+", " ", str(data.get("desc") or "")).strip()
+    dyn = re.sub(r"\s+", " ", str(data.get("dynamic") or "")).strip()
+    if desc in {"-", "无"}:
+        desc = ""
+    parts = [f"标题：{title}"]
+    meta_bits = []
+    if owner:
+        meta_bits.append(f"UP主：{owner}")
+    if tname:
+        meta_bits.append(f"分区：{tname}")
+    if dur:
+        meta_bits.append(f"时长：{dur}")
+    if views:
+        meta_bits.append(f"播放：{views}" + (f" / 点赞：{likes}" if likes else ""))
+    if meta_bits:
+        parts.append(" | ".join(meta_bits))
+    if desc:
+        parts.append(f"简介：{desc[:220]}")
+    if dyn and dyn != desc and dyn not in title:
+        parts.append(f"动态附言：{dyn[:140]}")
+    return "\n".join(parts)
+
+
+def _build_opener(proxy: str = "") -> urllib.request.OpenerDirector:
+    if proxy:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _resolve_bilibili_id(url: str, opener: urllib.request.OpenerDirector, timeout: float) -> tuple[str, str]:
+    """解析 b23.tv 短链或 bilibili.com 链接，返回 (bvid, aid)。"""
+    mb = _BVID_RE.search(url)
+    ma = _AVID_RE.search(url)
+    if mb or ma:
+        return (mb.group(1) if mb else ""), (ma.group(1) if ma else "")
+    req = urllib.request.Request(url, headers={"User-Agent": _UA}, method="GET")
+    with opener.open(req, timeout=timeout) as resp:
+        final_url = resp.geturl() or ""
+    mb = _BVID_RE.search(final_url)
+    ma = _AVID_RE.search(final_url)
+    return (mb.group(1) if mb else ""), (ma.group(1) if ma else "")
+
+
+def _fetch_bilibili_sync(url: str, timeout: float = 4.5) -> str:
+    opener = _build_opener()
+    bvid, aid = _resolve_bilibili_id(url, opener, timeout)
+    if not bvid and not aid:
+        return ""
+    query = f"bvid={bvid}" if bvid else f"aid={aid}"
+    api_url = f"https://api.bilibili.com/x/web-interface/view?{query}"
+    req = urllib.request.Request(
+        api_url,
+        headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+    if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
+        return format_bilibili_view(payload["data"])
+    return ""
+
+
+def _fetch_youtube_sync(url: str, timeout: float = 4.0, proxy: str = "") -> str:
+    opener = _build_opener(proxy)
+    enc = urllib.parse.quote(url, safe="")
+    req = urllib.request.Request(
+        f"https://www.youtube.com/oembed?url={enc}&format=json",
+        headers={"User-Agent": _UA},
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        data = json.loads(resp.read(32768).decode("utf-8", errors="replace"))
+    title = str(data.get("title") or "").strip()
+    author = str(data.get("author_name") or "").strip()
+    if not title:
+        return ""
+    return f"标题：{title}" + (f"\n作者：{author}" if author else "")
+
+
+def _fetch_generic_page_sync(url: str, timeout: float = 4.0, proxy: str = "") -> str:
+    opener = _build_opener(proxy)
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": _UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        if ctype and not any(k in ctype for k in ("text/html", "application/xhtml", "text/plain")):
+            return ""
+        raw = resp.read(65536).decode("utf-8", errors="replace")
+    meta = parse_html_metadata(raw)
+    if not meta["title"] and not meta["desc"]:
+        return ""
+    lines = []
+    if meta["title"]:
+        lines.append(f"标题：{meta['title']}")
+    if meta["author"]:
+        lines.append(f"作者：{meta['author']}")
+    if meta["desc"] and meta["desc"] != meta["title"]:
+        lines.append(f"简介：{meta['desc']}")
+    return "\n".join(lines)
+
+
+def fetch_link_preview_sync(url: str, *, timeout: float = 4.5, proxy: str = "") -> str:
+    """拉取 B 站 / YouTube / 公众号 / 网页的视频或文章简介（带私网防护与严格超时）。"""
+    clean_url = (url or "").strip()
+    if not clean_url or not _is_public_url(clean_url):
+        return ""
+    host = (urllib.parse.urlparse(clean_url).hostname or "").lower()
+    try:
+        if any(d in host for d in ("bilibili.com", "b23.tv")):
+            res = _fetch_bilibili_sync(clean_url, timeout=timeout)
+            if res:
+                return res
+        if any(d in host for d in ("youtube.com", "youtu.be")):
+            res = _fetch_youtube_sync(clean_url, timeout=timeout, proxy=proxy)
+            if res:
+                return res
+        return _fetch_generic_page_sync(clean_url, timeout=timeout, proxy=proxy)
+    except Exception as exc:
+        logger.debug("[link] 抓取链接简介跳过 (%s): %s", host, exc)
+        return ""

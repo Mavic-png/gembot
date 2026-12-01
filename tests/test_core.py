@@ -1075,6 +1075,94 @@ class TestCore(unittest.TestCase):
             asyncio.run(wx3.stop())
             self.assertLess(time.monotonic() - t0, 0.3)
 
+    def test_quoted_media_and_video_card_preview(self) -> None:
+        from bot.channels.wx4_channel import (
+            WX4DesktopChannel,
+            extract_quote_media_ref,
+            parse_quote_and_card,
+        )
+        from bot.link_preview import (
+            extract_first_url,
+            fetch_link_preview_sync,
+            format_bilibili_view,
+            parse_html_metadata,
+        )
+
+        # 1. B 站分享卡片完整保留标题 + 来源 + 简介 + 链接；视频号保留博主 + 文案
+        bili_xml = (
+            "<msg><appmsg><title>Hello大家好，我是来自XLG的ZmjjKK</title>"
+            "<des>#ZmjjKK谈加入XLG感受# 播放: 39万</des>"
+            "<url>https://b23.tv/abc1234</url>"
+            "<appinfo><appname>哔哩哔哩</appname></appinfo></appmsg></msg>"
+        )
+        card_txt, _, _ = parse_quote_and_card(object(), bili_xml)
+        self.assertIn("ZmjjKK", card_txt)
+        self.assertIn("哔哩哔哩", card_txt)
+        self.assertIn("39万", card_txt)
+        self.assertEqual(extract_first_url(card_txt), "https://b23.tv/abc1234")
+
+        finder_xml = "<msg><appmsg><finderFeed><nickname>手谈姬</nickname><desc>GTA6居然10分了！</desc></finderFeed></appmsg></msg>"
+        ff_txt, _, _ = parse_quote_and_card(object(), finder_xml)
+        self.assertIn("手谈姬", ff_txt)
+        self.assertIn("GTA6居然10分了", ff_txt)
+
+        # 2. B 站 API 摘要 + 公众号 HTML 解析 + 私网 SSRF 防护
+        bili_summary = format_bilibili_view({
+            "title": "Hello大家好，我是来自XLG的ZmjjKK",
+            "owner": {"name": "XLG无畏契约分部"},
+            "tname": "电子竞技",
+            "duration": 185,
+            "stat": {"view": 392000, "like": 42000},
+            "desc": "欢迎康康加入XLG大家庭，畅谈新赛季目标！",
+            "dynamic": "#ZmjjKK谈加入XLG感受#",
+        })
+        self.assertIn("UP主：XLG无畏契约分部", bili_summary)
+        self.assertIn("03:05", bili_summary)
+        self.assertIn("39.2万", bili_summary)
+        self.assertIn("欢迎康康加入XLG", bili_summary)
+
+        meta = parse_html_metadata('<meta property="og:title" content="测试文章"><script>var msg_desc="这是文章摘要";var nickname="极客公园";</script>')
+        self.assertEqual(meta["title"], "测试文章")
+        self.assertEqual(meta["desc"], "这是文章摘要")
+        self.assertEqual(meta["author"], "极客公园")
+        self.assertEqual(fetch_link_preview_sync("http://192.168.48.1:8142/health"), "")
+
+        # 3. 引用图片按 <svrid> 反查微信本地库并解密
+        quote_img_xml = (
+            "<msg><appmsg><title>评价一下谁的含金量更高</title>"
+            "<refermsg><type>3</type><svrid>888001</svrid><displayname>叶</displayname>"
+            "<content>&lt;msg&gt;&lt;img /&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>"
+        )
+        ref = extract_quote_media_ref(quote_img_xml)
+        self.assertEqual(ref["svrid"], "888001")
+        self.assertEqual(ref["ref_type"], "3")
+        q_body, q_sum, _ = parse_quote_and_card(object(), quote_img_xml)
+        self.assertEqual(q_body, "评价一下谁的含金量更高")
+        self.assertIn("[图片]", q_sum)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_img = root / "quoted_origin.png"
+            fake_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            class FakeDB:
+                def get_messages(self, wxid: str, limit: int = 100):
+                    return [{"server_id": "888001", "local_id": 77}]
+
+            class FakeWx:
+                _db = FakeDB()
+
+            class FakeChat:
+                _wxid = "room@chatroom"
+
+            cfg = BotConfig(root_dir=root, wx4_listen_chats=["顶级被杀者"])
+            wx = WX4DesktopChannel(cfg)
+            wx._wx = FakeWx()
+            wx._download_db_image_sync = lambda wxid, lid: fake_img if (wxid == "room@chatroom" and lid == 77) else None  # type: ignore[method-assign]
+            imgs, auds = asyncio.run(wx._resolve_quoted_media("顶级被杀者", FakeChat(), ref, q_sum))
+            self.assertEqual(imgs, [fake_img])
+            self.assertEqual(auds, [])
+
 
 if __name__ == "__main__":
     unittest.main()

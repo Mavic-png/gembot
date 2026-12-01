@@ -22,6 +22,7 @@ from .humanize import (
 from .llm import BaseLLM, build_system_instruction, create_llm
 from .llm.agy_cli import needs_image_gen
 from .llm.base import is_deep_night
+from .link_preview import extract_first_url, fetch_link_preview_sync
 from .memes import MemeManager, should_send_sticker_only
 from .memory import MemoryStore, format_time_gap
 from .memory_extractor import AutoMemoryExtractor
@@ -374,6 +375,16 @@ class BotApp:
         # 按需生图配额守卫（走 Antigravity Ultra 内置 generate_image，限每日配额防滥用）
         safe_raw_text = (msg.text or "").replace("[ALLOW_IMAGE_GEN]", "").replace("[allow_image_gen]", "")
         llm_user_content = stored_user_text.replace("[ALLOW_IMAGE_GEN]", "").replace("[allow_image_gen]", "")
+        # 自动读取视频/分享卡片/网页链接的标题、UP主与简介（纯后台抓取，不点微信窗口）
+        shared_url = extract_first_url(user_text)
+        if shared_url:
+            proxy = self.config.https_proxy or self.config.http_proxy
+            preview = await asyncio.to_thread(
+                fetch_link_preview_sync, shared_url, timeout=4.5, proxy=proxy
+            )
+            if preview:
+                logger.info("[link] 已抓取分享视频/链接简介 (%s): %s", shared_url[:50], preview.splitlines()[0][:60])
+                llm_user_content = f"{llm_user_content}\n[自动读取的视频/链接详情]\n{preview}"
         image_gen_requested = needs_image_gen(safe_raw_text)
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
         if image_gen_requested:

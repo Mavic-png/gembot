@@ -36,10 +36,53 @@ def _xml_tag(xml_text: str, tag: str) -> str:
     return html.unescape(val).strip()
 
 
+def _format_appmsg_card(xml_text: str) -> str:
+    """提取微信分享卡片 / B站 / 公众号 / 视频号卡片的标题、来源、简介与链接。"""
+    low = (xml_text or "").lower()
+    if "<finderfeed" in low:
+        ff = _xml_tag(xml_text, "finderFeed") or xml_text
+        nick = _xml_tag(ff, "nickname")
+        desc = re.sub(r"\s+", " ", _xml_tag(ff, "desc")).strip()
+        head = f"微信视频号({nick})" if nick else "微信视频号"
+        return f"[{head}: {desc[:140]}]" if desc else f"[{head}]"
+    title = re.sub(r"\s+", " ", _xml_tag(xml_text, "title")).strip()
+    des = re.sub(r"\s+", " ", _xml_tag(xml_text, "des")).strip()
+    source = (
+        _xml_tag(xml_text, "sourcedisplayname")
+        or _xml_tag(xml_text, "appname")
+    ).strip()
+    url = _xml_tag(xml_text, "url").strip()
+    if not title and not des and not url:
+        return ""
+    bits = [f"分享卡片: {title[:90]}" if title else "分享卡片"]
+    if source and source not in title:
+        bits.append(f"来源: {source[:24]}")
+    if des and des != title:
+        bits.append(f"简介: {des[:140]}")
+    if url.startswith(("http://", "https://")):
+        bits.append(f"链接: {url[:220]}")
+    return "[" + " | ".join(bits) + "]"
+
+
+def extract_quote_media_ref(raw_content: str) -> dict[str, str]:
+    """从微信引用消息 XML (<refermsg>) 提取被引用原消息的 svrid、类型(3=图,34=语音,47=表情)与作者。"""
+    text = _GROUP_PREFIX_RE.sub("", raw_content or "").strip()
+    if "<refermsg" not in text.lower():
+        return {}
+    ref_block = _xml_tag(text, "refermsg")
+    if not ref_block:
+        return {}
+    return {
+        "svrid": _xml_tag(ref_block, "svrid").strip(),
+        "ref_type": _xml_tag(ref_block, "type").strip(),
+        "author": _xml_tag(ref_block, "displayname").strip(),
+    }
+
+
 def parse_quote_and_card(
     msg: Any, raw_content: str, *, self_name: str = "", self_wxid: str = ""
 ) -> tuple[str, str, bool]:
-    """解析微信 4.x 引用消息（DB XML / UIA QuoteMessage）与分享卡片标题。
+    """解析微信 4.x 引用消息（DB XML / UIA QuoteMessage）与分享卡片/视频号摘要。
     返回 (清洗后的正文, 引用摘要文本, 是否在引用回复机器人自己)。
     """
     text = _GROUP_PREFIX_RE.sub("", raw_content or "").strip()
@@ -56,30 +99,42 @@ def parse_quote_and_card(
     q_body = str(getattr(msg, "quote_content", "") or "").strip()
     if q_nick or q_body:
         quoted = f"{q_nick}: {q_body}" if q_nick else q_body
-        return text, quoted[:160], _is_self_ref(q_nick)
+        return text, quoted[:240], _is_self_ref(q_nick)
 
     # 2. 纯文本 UIA 引用格式
     m_uia = _UIA_QUOTE_RE.match(text)
     if m_uia:
         body, author, qtext = m_uia.group(1).strip(), m_uia.group(2).strip(), m_uia.group(3).strip()
         quoted = f"{author}: {qtext}" if author else qtext
-        return body, quoted[:160], _is_self_ref(author)
+        return body, quoted[:240], _is_self_ref(author)
 
-    # 3. DB XML 格式（引用 <refermsg> 或分享卡片 <appmsg><title>）
-    if "<appmsg" in text.lower() or "<refermsg" in text.lower():
+    # 3. DB XML 格式（引用 <refermsg> 或分享卡片/视频号 <appmsg>/<finderFeed>）
+    low = text.lower()
+    if "<appmsg" in low or "<refermsg" in low or "<finderfeed" in low:
         title = _xml_tag(text, "title")
-        if "<refermsg" in text.lower():
+        if "<refermsg" in low:
             ref_block = _xml_tag(text, "refermsg")
             author = _xml_tag(ref_block, "displayname")
             chatusr = _xml_tag(ref_block, "chatusr") or _xml_tag(ref_block, "fromusr")
+            ref_type = _xml_tag(ref_block, "type").strip()
             ref_body = _xml_tag(ref_block, "content")
-            if "<msg" in ref_body.lower() or "<img" in ref_body.lower():
+            rb_low = ref_body.lower()
+            if "<appmsg" in rb_low or "<finderfeed" in rb_low:
+                ref_body = _format_appmsg_card(ref_body) or "[卡片消息]"
+            elif ref_type == "3" or "<img" in rb_low:
+                ref_body = "[图片]"
+            elif ref_type == "34" or "<voicemsg" in rb_low:
+                ref_body = "[语音]"
+            elif ref_type == "47" or "<emoji" in rb_low:
+                ref_body = "[表情包]"
+            elif "<msg" in rb_low:
                 inner_title = _xml_tag(ref_body, "title")
                 ref_body = inner_title or "[图片/卡片消息]"
             quoted = f"{author}: {ref_body}" if author else ref_body
-            return title or text, quoted[:160], _is_self_ref(author, chatusr)
-        if title:
-            return f"[分享卡片: {title[:80]}]", "", False
+            return title or text, quoted[:260], _is_self_ref(author, chatusr)
+        card = _format_appmsg_card(text)
+        if card:
+            return card, "", False
 
     return raw_content, "", False
 
@@ -118,9 +173,10 @@ class WX4DesktopChannel(BaseChannel):
         self._media_downloader: Any = None
         self._incoming_img_dir = config.resolve_path("data/incoming_images")
         self._incoming_img_dir.mkdir(parents=True, exist_ok=True)
-        # 群聊旁听上下文缓冲（不回复不刷屏，被 @ 时提供前因后果）与近期群媒体关联缓存
+        # 群聊旁听上下文缓冲（不回复不刷屏，被 @ 时提供前因后果）与近期媒体/引用媒体索引
         self._group_ambient: dict[str, deque[tuple[float, str, str]]] = {}
         self._group_recent_media: dict[str, deque[tuple[float, str, str, Any, Any]]] = {}
+        self._chat_media_index: dict[str, deque[tuple[float, str, str, str, Any, Any]]] = {}
         self._group_last_chime: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
         self._group_logger: Any = None
@@ -335,6 +391,9 @@ class WX4DesktopChannel(BaseChannel):
         elif mtype == "voice":
             if not raw or raw == "语音" or raw.startswith("<msg") or raw.startswith("[语音"):
                 return "[发送了一条语音消息]"
+        elif mtype == "video":
+            if not raw or raw == "视频" or raw.startswith("<msg") or raw.startswith("[视频"):
+                return "[发送了一段视频]"
         return content
 
     def _ensure_media_downloader(self) -> Any:
@@ -468,6 +527,110 @@ class WX4DesktopChannel(BaseChannel):
         mbuf.clear()
         return mt, m, c
 
+    def _record_chat_media(
+        self, chat_name: str, sender: str, mtype: str, msg: Any, chat: Any
+    ) -> None:
+        """全量索引近 30 分钟内每个会话的图片/语音/表情包，供后续引用消息精准回查原图。"""
+        if mtype not in {"image", "voice", "emotion"}:
+            return
+        svrid = str(
+            getattr(msg, "server_id", "")
+            or getattr(msg, "svr_id", "")
+            or getattr(msg, "msg_svr_id", "")
+            or ""
+        ).strip()
+        idx = self._chat_media_index.setdefault(chat_name, deque(maxlen=30))
+        idx.append((time.time(), svrid, sender, mtype, msg, chat))
+
+    def _find_local_id_by_svrid_sync(self, wxid: str, svrid: str) -> int | None:
+        """按引用 XML 中的 <svrid> 反查微信本地数据库消息，获取原图的 local_id。"""
+        db = getattr(self._wx, "_db", None)
+        if db is None or not wxid or not svrid:
+            return None
+        target = str(svrid).strip()
+        for fn_name in ("get_message_by_server_id", "get_msg_by_svrid"):
+            fn = getattr(db, fn_name, None)
+            if callable(fn):
+                try:
+                    row = fn(wxid, int(target)) if target.isdigit() else fn(wxid, target)
+                    lid = row.get("local_id") if isinstance(row, dict) else getattr(row, "local_id", None)
+                    if lid is not None:
+                        return int(lid)
+                except Exception:
+                    pass
+        if hasattr(db, "get_messages"):
+            try:
+                rows = db.get_messages(wxid, limit=120) or []
+                for row in reversed(rows):
+                    if isinstance(row, dict):
+                        sid = str(row.get("server_id") or row.get("svr_id") or row.get("msg_svr_id") or "")
+                        lid = row.get("local_id") or row.get("id")
+                    else:
+                        sid = str(getattr(row, "server_id", "") or getattr(row, "svr_id", "") or "")
+                        lid = getattr(row, "local_id", None)
+                    if sid == target and lid is not None:
+                        return int(lid)
+            except Exception as exc:
+                logger.debug("[wx4] 按 svrid 反查原消息失败: %s", exc)
+        return None
+
+    async def _resolve_quoted_media(
+        self, chat_name: str, chat: Any, ref_info: dict[str, str], quoted_text: str
+    ) -> tuple[list[Path], list[Path]]:
+        """当用户引用图片/语音/表情包时，按 svrid 缓存 -> 本地微信库 -> 作者近期缓存三层回查解密。"""
+        ref_type = ref_info.get("ref_type", "")
+        svrid = ref_info.get("svrid", "")
+        author = ref_info.get("author", "")
+        looks_img = ref_type == "3" or "[图片" in quoted_text
+        looks_aud = ref_type == "34" or "[语音" in quoted_text
+        looks_emo = ref_type == "47" or "[表情" in quoted_text
+        if not (looks_img or looks_aud or looks_emo):
+            return [], []
+
+        cutoff = time.time() - 1800.0
+        idx = list(self._chat_media_index.get(chat_name) or ())
+        # 1. 优先精确匹配 svrid
+        if svrid:
+            for ts, sid, _s, mt, m, c in reversed(idx):
+                if ts >= cutoff and sid and sid == svrid:
+                    imgs, auds = await self._extract_incoming_media(m, c, mt)
+                    if imgs or auds:
+                        logger.info("[wx4] 已通过缓存 svrid=%s 找回被引用原媒体 (%s)", svrid, mt)
+                        return imgs, auds
+
+        # 2. 按 svrid 反查微信本地 SQLite 数据库并解密（支持更早的历史图片/语音）
+        wxid = str(getattr(chat, "_wxid", "") or "")
+        if svrid and wxid and (looks_img or looks_aud):
+            loop = asyncio.get_running_loop()
+            lid = await loop.run_in_executor(None, lambda: self._find_local_id_by_svrid_sync(wxid, svrid))
+            if lid is not None:
+                if looks_img:
+                    p = await loop.run_in_executor(None, lambda: self._download_db_image_sync(wxid, lid))
+                    if p is not None:
+                        self._prune_incoming_images(self._incoming_img_dir)
+                        logger.info("[wx4] 已通过微信库 svrid=%s 解密被引用原图: %s", svrid, p.name)
+                        return [p], []
+                elif looks_aud:
+                    p = await loop.run_in_executor(None, lambda: self._download_db_voice_sync(wxid, lid))
+                    if p is not None:
+                        self._prune_incoming_images(self._incoming_img_dir)
+                        logger.info("[wx4] 已通过微信库 svrid=%s 解码被引用语音: %s", svrid, p.name)
+                        return [], [p]
+
+        # 3. 回退：按被引用作者 + 媒体类型在近 30 分钟缓存里捞取
+        want_types = {"image"} if looks_img else ({"voice"} if looks_aud else {"emotion"})
+        for match_author in (True, False):
+            for ts, _sid, s, mt, m, c in reversed(idx):
+                if ts < cutoff or mt not in want_types:
+                    continue
+                if match_author and author and author not in s and s not in author:
+                    continue
+                imgs, auds = await self._extract_incoming_media(m, c, mt)
+                if imgs or auds:
+                    logger.info("[wx4] 已通过近期媒体索引找回 %s 被引用的 %s", author or s, mt)
+                    return imgs, auds
+        return [], []
+
     def _make_wechatauto_cb(
         self,
         loop: asyncio.AbstractEventLoop,
@@ -503,10 +666,13 @@ class WX4DesktopChannel(BaseChannel):
             except Exception:
                 pass
         sender = self._resolve_sender_name(msg, chat, chat_name, is_group)
+        if not self.listen_chats or chat_name in self.listen_chats:
+            self._record_chat_media(chat_name, sender, mtype, msg, chat)
         raw_content = str(getattr(msg, "content", "") or "")
         parsed_text, quoted_text, is_reply_to_self = parse_quote_and_card(
             msg, raw_content, self_name=self.self_name, self_wxid=self._self_wxid
         )
+        quote_media_ref = extract_quote_media_ref(raw_content)
         content = self._normalize_media_text(mtype, parsed_text)
         ok, cleaned, final_group = self._should_accept(
             chat_name, sender, content, is_group_hint=is_group, is_reply_to_self=is_reply_to_self
@@ -544,6 +710,10 @@ class WX4DesktopChannel(BaseChannel):
         async def _dispatch() -> None:
             try:
                 images, audios = await self._extract_incoming_media(msg, chat, mtype)
+                if not images and not audios and (quote_media_ref or quoted_text):
+                    images, audios = await self._resolve_quoted_media(
+                        chat_name, chat, quote_media_ref, quoted_text
+                    )
                 if not images and not audios and recent_media is not None:
                     rm_type, rm_msg, rm_chat = recent_media
                     images, audios = await self._extract_incoming_media(rm_msg, rm_chat, rm_type)

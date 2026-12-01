@@ -357,7 +357,7 @@ def main() -> None:
             pass
 
     from PyQt5.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
-    from PyQt5.QtGui import QIcon
+    from PyQt5.QtGui import QColor, QIcon
     from PyQt5.QtWebEngineWidgets import QWebEngineView
     from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget
 
@@ -382,22 +382,19 @@ def main() -> None:
         def __init__(self, url: str, bridge: Bridge) -> None:
             super().__init__()
             self._tray_notified = False
+            self._win_style_patched = False
             self.setWindowTitle("氢基米 控制台")
             if not app_icon.isNull():
                 self.setWindowIcon(app_icon)
-            self.setWindowFlags(
-                Qt.FramelessWindowHint | Qt.Window | Qt.WindowMinimizeButtonHint | Qt.WindowSystemMenuHint
-            )
-            self.setAttribute(Qt.WA_TranslucentBackground, True)
-            self._win_style_patched = False
+            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+            self.setStyleSheet("background: #080a18;")
             self.resize(960, 690)
 
             lay = QVBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)
             self.view = QWebEngineView(self)
-            self.view.setAttribute(Qt.WA_TranslucentBackground, True)
-            self.view.setStyleSheet("background: transparent;")
-            self.view.page().setBackgroundColor(Qt.transparent)
+            self.view.setStyleSheet("background: #080a18;")
+            self.view.page().setBackgroundColor(QColor("#080a18"))
             self.view.setContextMenuPolicy(Qt.NoContextMenu)
             self.view.load(QUrl(url))
             lay.addWidget(self.view)
@@ -412,23 +409,57 @@ def main() -> None:
                 try:
                     hwnd = int(self.winId())
                     u32 = ctypes.windll.user32
+                    dwm = ctypes.windll.dwmapi
                     GWL_STYLE = -16
+                    WS_CAPTION = 0x00C00000
                     WS_MINIMIZEBOX = 0x00020000
                     WS_SYSMENU = 0x00080000
-                    WS_CAPTION = 0x00C00000
-                    WS_THICKFRAME = 0x00040000
                     style = u32.GetWindowLongW(hwnd, GWL_STYLE)
-                    new_style = (style | WS_MINIMIZEBOX | WS_SYSMENU) & ~(WS_CAPTION | WS_THICKFRAME)
-                    u32.SetWindowLongW(hwnd, GWL_STYLE, new_style)
+                    u32.SetWindowLongW(hwnd, GWL_STYLE, style | WS_CAPTION | WS_MINIMIZEBOX | WS_SYSMENU)
+                    # Win11 原生圆角 (DWMWCP_ROUND=2) + 星空紫边框 + 启用 DWM 过渡动画
+                    pref = ctypes.c_int(2)
+                    dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+                    bcol = ctypes.c_int(0x00b47888)
+                    dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(bcol), ctypes.sizeof(bcol))
+                    trans_off = ctypes.c_int(0)
+                    dwm.DwmSetWindowAttribute(hwnd, 3, ctypes.byref(trans_off), ctypes.sizeof(trans_off))
+                    u32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
                 except Exception:
                     pass
+
+        def nativeEvent(self, eventType, message):
+            if os.name == "nt" and eventType == b"windows_generic_MSG":
+                try:
+                    import ctypes.wintypes as wt
+
+                    msg = wt.MSG.from_address(int(message))
+                    if msg.message == 0x0083:  # WM_NCCALCSIZE: 客户区占满整窗，彻底消除原生标题栏
+                        return True, 0
+                    if msg.message == 0x0086:  # WM_NCACTIVATE: 禁止切换焦点/最小化时闪烁绘制经典标题栏
+                        return True, 1
+                except Exception:
+                    pass
+            return super().nativeEvent(eventType, message)
 
         def _center(self) -> None:
             geo = QApplication.primaryScreen().availableGeometry()
             self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
 
+        def _minimize_native(self) -> None:
+            if os.name == "nt":
+                ctypes.windll.user32.PostMessageW(int(self.winId()), 0x0112, 0xF020, 0)
+            else:
+                self.showMinimized()
+
         def reveal(self) -> None:
-            self.showNormal()
+            if os.name == "nt":
+                hwnd = int(self.winId())
+                if not self.isVisible():
+                    self.show()
+                ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE (触发 DWM 原生弹出动画)
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+            else:
+                self.showNormal()
             self.raise_()
             self.activateWindow()
 
@@ -437,13 +468,13 @@ def main() -> None:
                 if hide_to_tray and not is_shot and QSystemTrayIcon.isSystemTrayAvailable():
                     self.hide()
                 else:
-                    self.showMinimized()
+                    self._minimize_native()
             else:
                 self.reveal()
 
         def _on_win_cmd(self, cmd: str) -> None:
             if cmd == "minimize":
-                self.showMinimized()
+                self._minimize_native()
             elif cmd == "show":
                 self.reveal()
             elif cmd == "toggle":

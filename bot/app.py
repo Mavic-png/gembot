@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+import os
 import random
+import sys
 import time
 from pathlib import Path
 
@@ -63,6 +65,7 @@ class BotApp:
         self._busy_sessions: set[str] = set()
         self._pending_inbox: dict[str, list[IncomingMessage]] = {}
         self.restart_requested = False
+        self.hard_exit_on_restart = False
         self.memory_extractor = AutoMemoryExtractor(
             config,
             self.memory,
@@ -275,8 +278,17 @@ class BotApp:
                 )
             except Exception:
                 pass
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.6)
             self.restart_requested = True
+            logger.info("[update] 同步完成，立即退出 (exit=42) 交由看门狗重启新版本...")
+            if self.hard_exit_on_restart:
+                logging.shutdown()
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                except Exception:
+                    pass
+                os._exit(42)
             asyncio.create_task(self.stop())
             return
 

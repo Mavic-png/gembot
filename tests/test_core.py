@@ -1075,6 +1075,24 @@ class TestCore(unittest.TestCase):
             asyncio.run(wx3.stop())
             self.assertLess(time.monotonic() - t0, 0.3)
 
+            # 7. 即使第三方库清空 root logger，bot.log 依然持续落盘
+            import logging
+            import main as entry_main
+
+            entry_main.setup_logging(vm, to_console=False)
+            try:
+                logging.getLogger().handlers.clear()
+                logging.getLogger("bot.probe").info("bot-log-still-alive")
+                for h in logging.getLogger("bot").handlers:
+                    h.flush()
+                self.assertIn("bot-log-still-alive", (vm / "logs/bot.log").read_text(encoding="utf-8"))
+            finally:
+                for lg in (logging.getLogger("bot"), logging.getLogger()):
+                    for h in list(lg.handlers):
+                        h.close()
+                    lg.handlers.clear()
+                logging.getLogger("bot").propagate = True
+
     def test_quoted_media_and_video_card_preview(self) -> None:
         from bot.channels.wx4_channel import (
             WX4DesktopChannel,

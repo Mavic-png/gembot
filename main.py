@@ -37,16 +37,27 @@ def _harden_windows_runtime() -> None:
 def setup_logging(root_dir: Path, to_console: bool = True) -> None:
     log_dir = root_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    handlers: list[logging.Handler] = [
-        logging.FileHandler(log_dir / "bot.log", encoding="utf-8"),
-    ]
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    fh = logging.FileHandler(log_dir / "bot.log", encoding="utf-8")
+    fh.setFormatter(fmt)
+    handlers: list[logging.Handler] = [fh]
     if to_console:
-        handlers.append(logging.StreamHandler(sys.stdout))
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setFormatter(fmt)
+        handlers.append(sh)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         handlers=handlers,
+        force=True,
     )
+    # 独立挂载到 bot 命名空间并关闭 propagate，防止 wechatauto 内部重置 root logger 导致 bot.log 彻底停写
+    bot_logger = logging.getLogger("bot")
+    bot_logger.setLevel(logging.INFO)
+    bot_logger.handlers.clear()
+    for h in handlers:
+        bot_logger.addHandler(h)
+    bot_logger.propagate = False
 
     def _log_unhandled(exc_type, exc_value, exc_tb) -> None:
         if issubclass(exc_type, KeyboardInterrupt):
@@ -85,6 +96,7 @@ async def run_bot(args: argparse.Namespace) -> int:
 
     channel = create_channel(cfg)
     app = BotApp(cfg, channel=channel)
+    app.hard_exit_on_restart = True
 
     loop = asyncio.get_running_loop()
 
@@ -110,12 +122,14 @@ async def run_bot(args: argparse.Namespace) -> int:
         await app.stop()
         return 0
     except Exception:
-        logging.getLogger("bot.crash").critical("主循环异常退出，交由看门狗重启:", exc_info=True)
+        logging.getLogger("bot.crash").critical("主循环异常退出，立即交由看门狗重启:", exc_info=True)
+        logging.shutdown()
         try:
-            await asyncio.wait_for(app.stop(), timeout=3.0)
+            sys.stdout.flush()
+            sys.stderr.flush()
         except Exception:
             pass
-        return 1
+        os._exit(1)
     return 42 if getattr(app, "restart_requested", False) else 0
 
 

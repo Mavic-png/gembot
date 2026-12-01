@@ -497,6 +497,7 @@ def set_default_timbre(timbre_name: str, root: Path = ROOT_DIR) -> tuple[bool, s
 
 _GROUP_DEFAULTS = {
     "group_at_only": True,
+    "group_reply_mode": "at_only",
     "group_chime_in": True,
     "group_chime_prob": 0.16,
     "recall_catch_mode": "expose",
@@ -517,6 +518,8 @@ def get_group_settings(root: Path = ROOT_DIR) -> dict:
             raw = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 out.update(raw)
+                if "group_reply_mode" not in raw:
+                    out["group_reply_mode"] = "at_only" if out.get("group_at_only", True) else "free"
         except Exception:
             pass
     return out
@@ -524,8 +527,14 @@ def get_group_settings(root: Path = ROOT_DIR) -> dict:
 
 def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, dict]:
     cur = get_group_settings(root)
-    if "group_at_only" in patch:
+    if "group_reply_mode" in patch:
+        gm = str(patch["group_reply_mode"]).strip().lower()
+        if gm in ("at_only", "smart", "free"):
+            cur["group_reply_mode"] = gm
+            cur["group_at_only"] = (gm == "at_only")
+    elif "group_at_only" in patch:
         cur["group_at_only"] = bool(patch["group_at_only"])
+        cur["group_reply_mode"] = "at_only" if cur["group_at_only"] else "free"
     if "group_chime_in" in patch:
         cur["group_chime_in"] = bool(patch["group_chime_in"])
     if "group_chime_prob" in patch:
@@ -543,11 +552,15 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
     if "image_gen_daily_limit" in patch:
         cur["image_gen_daily_limit"] = max(0, min(50, int(patch["image_gen_daily_limit"])))
     if isinstance(patch.get("group_overrides"), dict):
-        cleaned: dict[str, bool] = {}
+        cleaned: dict[str, object] = {}
         for k, v in patch["group_overrides"].items():
             g = str(k or "").strip()
-            if g and isinstance(v, bool):
-                cleaned[g] = v
+            if not g:
+                continue
+            if isinstance(v, str) and v.lower() in ("at_only", "smart", "free"):
+                cleaned[g] = v.lower()
+            elif isinstance(v, bool):
+                cleaned[g] = "free" if v else "at_only"
         cur["group_overrides"] = cleaned
     cur["updated_at"] = int(_dt.datetime.now().timestamp() * 1000)
 
@@ -566,7 +579,8 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
                 except Exception:
                     pass
 
-    mode_txt = "仅 @ 回复" if cur["group_at_only"] else "自由畅聊"
+    mode_map = {"at_only": "仅 @ 回复", "smart": "智能读空气", "free": "自由畅聊"}
+    mode_txt = mode_map.get(cur.get("group_reply_mode", "at_only"), "仅 @ 回复")
     rc_map = {"expose": "揭穿", "tease": "含蓄", "off": "关闭"}
     msg = (
         f"群聊设置已保存并实时同步：{mode_txt} | 抓撤回:{rc_map.get(cur['recall_catch_mode'])} | "

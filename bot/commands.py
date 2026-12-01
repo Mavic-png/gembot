@@ -9,7 +9,7 @@ from .voice import VoicePipeline
 
 _ADMIN_ONLY_CMDS = {
     "/clear", "/forget", "/model", "/meme", "/proactive", "/memory",
-    "/ping", "/update", "/host", "/recall", "/brief", "/要炸就炸的暴力点", "/回家睡觉",
+    "/ping", "/update", "/host", "/recall", "/brief", "/要炸就炸的暴力点", "/回家睡觉", "/智能模式",
 }
 
 
@@ -135,10 +135,9 @@ def handle_command(
             return f"当前撤回抓包模式：{getattr(channel, '_recall_mode', 'expose')}（可选：`/recall on` 公开原话 / `/recall tease` 含蓄起哄 / `/recall off` 关闭）"
         mode = channel.set_recall_mode(arg)
         return f"已将撤回抓包模式切换为：{mode}"
-    if cmd in {"/要炸就炸的暴力点", "/回家睡觉"}:
+    if cmd in {"/要炸就炸的暴力点", "/回家睡觉", "/智能模式"}:
         if channel is None or not hasattr(channel, "set_group_free_chat"):
-            return "当前通道不支持按群切换无差别对话模式"
-        enable = cmd == "/要炸就炸的暴力点"
+            return "当前通道不支持按群切换群聊触发模式"
         if is_group:
             target_chat = arg or session_id
         else:
@@ -150,6 +149,15 @@ def handle_command(
         listen_chats = list(getattr(channel, "listen_chats", None) or [])
         if listen_chats and target_chat not in listen_chats:
             return f"「{target_chat}」不在当前监听白名单（{'、'.join(listen_chats)}）里哦，请核对群名"
+        if cmd == "/智能模式":
+            if hasattr(channel, "set_group_mode"):
+                channel.set_group_mode(target_chat, "smart")
+            else:
+                channel.set_group_free_chat(target_chat, False)
+            if is_group and target_chat == session_id:
+                return "收到~ 已切到智能读空气模式（喊我名字就能聊、不乱插别人嘴）"
+            return f"已将群「{target_chat}」切为智能读空气模式~"
+        enable = cmd == "/要炸就炸的暴力点"
         channel.set_group_free_chat(target_chat, enable)
         if enable:
             if is_group and target_chat == session_id:
@@ -294,9 +302,18 @@ def handle_command(
         cur_timbre = voice.get_session_timbre(session_id, vconf) if hasattr(voice, "get_session_timbre") else ""
         timbre_txt = f" | 音色: {cur_timbre}" if cur_timbre else ""
         group_mode_line = ""
-        if is_group and channel is not None and hasattr(channel, "is_group_free_chat"):
-            gmode = "暴力模式（免 @ 无差别）" if channel.is_group_free_chat(session_id) else "仅 @ 回复"
-            group_mode_line = f"群聊模式：{gmode}\n"
+        if is_group and channel is not None:
+            if hasattr(channel, "get_group_mode"):
+                gm = channel.get_group_mode(session_id)
+                gmode = {
+                    "smart": "智能读空气（喊名免 @ / 连聊 / AI 静默）",
+                    "free": "暴力模式（免 @ 无差别）",
+                    "at_only": "仅 @ 回复",
+                }.get(gm, "仅 @ 回复")
+                group_mode_line = f"群聊模式：{gmode}\n"
+            elif hasattr(channel, "is_group_free_chat"):
+                gmode = "暴力模式（免 @ 无差别）" if channel.is_group_free_chat(session_id) else "仅 @ 回复"
+                group_mode_line = f"群聊模式：{gmode}\n"
         return (
             f"通道：{channel_name}\n"
             f"模型后端：{provider_name}\n"

@@ -345,7 +345,7 @@ html, body {
   border: 1px solid var(--border); backdrop-filter: blur(12px);
   display: flex; flex-direction: column; gap: 8px;
 }
-.grp-grid { display: grid; grid-template-columns: 1.02fr 1.12fr 1.24fr 1.28fr; gap: 10px; align-items: end; }
+.grp-grid { display: grid; grid-template-columns: 1.32fr 1.06fr 1.20fr 1.18fr; gap: 9px; align-items: end; }
 .grp-col { display: flex; flex-direction: column; gap: 4px; }
 .grp-lbl { font-size: 10.5px; color: var(--muted); }
 .g-seg {
@@ -355,6 +355,9 @@ html, body {
 .g-seg.c2 { grid-template-columns: repeat(2, 1fr); }
 .g-seg.c3 { grid-template-columns: repeat(3, 1fr); }
 .g-seg.c4 { grid-template-columns: repeat(4, 1fr); }
+.seg-btn.active.mode-smart {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.78), rgba(52, 211, 153, 0.72)); color: #fff;
+}
 .seg-btn.active.mode-free {
   background: linear-gradient(135deg, rgba(236, 72, 153, 0.72), rgba(168, 85, 247, 0.78)); color: #fff;
 }

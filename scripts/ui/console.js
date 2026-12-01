@@ -165,9 +165,9 @@ function applyState(data) {
 
 
 function renderGroupSettings(gs) {
-  const atOnly = gs.group_at_only !== false;
+  const mode = gs.group_reply_mode || (gs.group_at_only !== false ? "at_only" : "free");
   document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
-    b.classList.toggle("active", (b.dataset.at === "true") === atOnly);
+    b.classList.toggle("active", b.dataset.mode === mode);
   });
   const rc = gs.recall_catch_mode || "expose";
   document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
@@ -200,7 +200,7 @@ async function patchGroup(patch) {
 }
 
 document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
-  b.onclick = () => patchGroup({ group_at_only: b.dataset.at === "true" });
+  b.onclick = () => patchGroup({ group_reply_mode: b.dataset.mode });
 });
 document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
   b.onclick = () => patchGroup({ recall_catch_mode: b.dataset.rc });
@@ -526,14 +526,17 @@ function renderGrpModalList() {
     name.textContent = g;
     const seg = document.createElement("div");
     seg.className = "grp-item-seg";
-    const cur = (g in draftOverrides) ? (draftOverrides[g] ? "free" : "at") : "inherit";
-    for (const [val, lbl] of [["inherit", "跟随全局"], ["at", "仅 @"], ["free", "自由聊"]]) {
+    const rawOv = draftOverrides[g];
+    const cur = (g in draftOverrides)
+      ? (typeof rawOv === "string" ? rawOv : (rawOv ? "free" : "at_only"))
+      : "inherit";
+    for (const [val, lbl] of [["inherit", "跟随全局"], ["at_only", "仅 @"], ["smart", "智能"], ["free", "自由聊"]]) {
       const btn = document.createElement("button");
       btn.textContent = lbl;
       btn.className = cur === val ? "active" : "";
       btn.onclick = () => {
         if (val === "inherit") delete draftOverrides[g];
-        else draftOverrides[g] = (val === "free");
+        else draftOverrides[g] = val;
         renderGrpModalList();
       };
       seg.appendChild(btn);

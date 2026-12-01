@@ -182,9 +182,10 @@
         <div class="grp-grid">
           <div class="grp-col">
             <span class="grp-lbl">触发模式</span>
-            <div class="g-seg c2" id="grpAtSeg">
-              <button class="seg-btn" data-at="true">仅 @</button>
-              <button class="seg-btn mode-free" data-at="false">自由聊</button>
+            <div class="g-seg c3" id="grpAtSeg">
+              <button class="seg-btn" data-mode="at_only" title="仅响应 @、引用回复与拍一拍">仅 @</button>
+              <button class="seg-btn mode-smart" data-mode="smart" title="拦截@别人/引用别人 + 喊名字免@ + 2.5分钟连聊 + AI读空气静默">智能</button>
+              <button class="seg-btn mode-free" data-mode="free" title="全群高活跃（仍自动过滤@别人并支持AI读空气）">自由聊</button>
             </div>
           </div>
           <div class="grp-col">
@@ -282,7 +283,7 @@
         <button class="seg-btn" data-lim="5">5 张</button>
         <button class="seg-btn" data-lim="10">10 张</button>
       </div>
-      <span class="field-lbl">分群独立模式（跟随全局 / 仅 @ / 自由聊）</span>
+      <span class="field-lbl">分群独立模式（跟随全局 / 仅 @ / 智能 / 自由聊）</span>
       <div class="grp-list" id="grpOverrideList"></div>
       <div class="grp-add-row">
         <input type="text" id="grpNewInput" placeholder="输入群聊名称后点添加..." />

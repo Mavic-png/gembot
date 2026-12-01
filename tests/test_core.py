@@ -1655,6 +1655,78 @@ class TestCore(unittest.TestCase):
             self.assertEqual(after["today"]["chat_calls"], 0)
             self.assertEqual(after["total"]["chat_calls"], 2)
 
+    def test_smart_group_mode_filters_window_and_no_reply(self) -> None:
+        from bot.channels.wx4_channel import WX4DesktopChannel
+        from bot.humanize import is_no_reply
+
+        self.assertTrue(is_no_reply("[NO_REPLY]"))
+        self.assertTrue(is_no_reply("&&calm&& [NO_REPLY]"))
+        self.assertFalse(is_no_reply("哼，才不是呢"))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(
+                root_dir=root,
+                db_path=root / "t.db",
+                admin_users=["xw"],
+                wx4_listen_chats=["顶级被杀者", "备用群"],
+                wx4_group_at_only=True,
+                wx4_self_name="hydrogen",
+                debounce_seconds=0.0,
+            )
+            wx = WX4DesktopChannel(cfg)
+            wx.group_reply_mode = "smart"
+            t0 = 1000.0
+
+            # 未点名、未在活跃窗口 -> 静默
+            ok0, _, _, _ = wx._eval_accept("顶级被杀者", "群友A", "今晚吃火锅吗", is_group_hint=True, now_ts=t0)
+            self.assertFalse(ok0)
+
+            # 硬规则1：@ 别人一律拦截（smart 与 free 模式都拦）
+            ok_at_other, _, _, _ = wx._eval_accept("顶级被杀者", "群友A", "@老王\u2005上号", is_group_hint=True, now_ts=t0)
+            self.assertFalse(ok_at_other)
+            wx.set_group_mode("备用群", "free")
+            self.assertFalse(wx._eval_accept("备用群", "群友A", "@老王 上号", is_group_hint=True, now_ts=t0)[0])
+
+            # 硬规则2：引用别人消息且没喊名字 -> smart 模式拦截
+            self.assertFalse(
+                wx._eval_accept("顶级被杀者", "群友A", "确实啊", is_group_hint=True, quoted_text="群友B: 明天放假", now_ts=t0)[0]
+            )
+
+            # 喊昵称免 @ 唤醒并开启 2.5 分钟连续窗口（直接点名不触发 NO_REPLY）
+            ok_wake, _, _, nr_wake = wx._eval_accept("顶级被杀者", "群友A", "氢基米你觉得今晚吃啥", is_group_hint=True, now_ts=t0)
+            self.assertTrue(ok_wake)
+            self.assertFalse(nr_wake)
+
+            # 30 秒内续聊免 @ 放行，但开启 allow_no_reply；纯附和短词直接拦掉
+            ok_ack, _, _, _ = wx._eval_accept("顶级被杀者", "群友B", "好的", is_group_hint=True, now_ts=t0 + 15)
+            self.assertFalse(ok_ack)
+            ok_cont, _, _, nr_cont = wx._eval_accept("顶级被杀者", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 30)
+            self.assertTrue(ok_cont)
+            self.assertTrue(nr_cont)
+
+            # 超过 150 秒窗口自然过期恢复静默
+            self.assertFalse(wx._eval_accept("顶级被杀者", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 180)[0])
+
+            # 端到端 BotApp：AI 输出 [NO_REPLY] 时完全静默不发送
+            chan = FakeChannel()
+            app = BotApp(cfg, channel=chan, llm=FakeLLM(reply="[NO_REPLY]"), memory=MemoryStore(cfg.db_path))
+            app.channel = wx  # 测试热同步 apply_group_settings
+            app.apply_group_settings({"group_reply_mode": "smart", "group_overrides": {"备用群": "at_only"}, "updated_at": 12345})
+            self.assertEqual(wx.get_group_mode("顶级被杀者"), "smart")
+            self.assertEqual(wx.get_group_mode("备用群"), "at_only")
+
+            app.channel = chan
+            asyncio.run(
+                app._handle_one_turn(
+                    IncomingMessage(
+                        channel="fake", session_id="顶级被杀者", sender_id="u1", sender_name="群友A",
+                        text="你俩去吃吧我不去了", is_group=True, raw={"allow_no_reply": True},
+                    )
+                )
+            )
+            self.assertEqual(chan.sent_texts, [])
+
 
 if __name__ == "__main__":
     unittest.main()

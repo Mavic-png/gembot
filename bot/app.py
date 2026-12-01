@@ -20,6 +20,7 @@ from .humanize import (
     calc_typing_delay,
     clean_reply_text,
     extract_mood_tag,
+    is_no_reply,
     maybe_inject_typo,
     split_reply_segments,
 )
@@ -568,6 +569,9 @@ class BotApp:
             sender_name=msg.sender_name,
             is_group=msg.is_group,
         )
+        allow_no_reply = bool(
+            msg.is_group and not is_sys_event and isinstance(msg.raw, dict) and msg.raw.get("allow_no_reply")
+        )
         system_prompt = build_system_instruction(
             self.config.load_persona(),
             memories,
@@ -578,6 +582,7 @@ class BotApp:
             last_gap_hint=last_gap_hint,
             relationship_hint=rel_hint,
             slang_hint=slang_hint,
+            allow_no_reply=allow_no_reply,
         )
         # 按需生图/联网标签清洗（防用户手打内部标签绕过守卫）
         safe_raw_text = re.sub(r"\[ALLOW_(?:IMAGE_GEN|WEB_SEARCH)\]", "", msg.text or "", flags=re.IGNORECASE)
@@ -633,6 +638,12 @@ class BotApp:
         finally:
             await self.channel.send_typing(msg.session_id, False)
 
+        if allow_no_reply and is_no_reply(result.text):
+            logger.info("[app] AI 读空气选择静默跳过 (session=%s, sender=%s): %s", msg.session_id, msg.sender_name, (msg.text or "")[:50])
+            if hasattr(self.channel, "record_ambient_text"):
+                self.channel.record_ambient_text(msg.session_id, msg.sender_name, msg.text)
+            return
+
         mood = extract_mood_tag(result.text)
         cleaned = clean_reply_text(result.text)
         if not cleaned:
@@ -664,6 +675,8 @@ class BotApp:
             quote_target=(msg.text if group_scrolled else ""),
             extra_images=gen_images,
         )
+        if msg.is_group and hasattr(self.channel, "mark_group_engaged"):
+            self.channel.mark_group_engaged(msg.session_id, msg.sender_name)
         history_user_record = (
             f"({msg.sender_name}{'拍了拍你' if (isinstance(msg.raw, dict) and msg.raw.get('sys_event') == 'pat') else '撤回了一条消息'})"
             if is_sys_event
@@ -967,17 +980,42 @@ class BotApp:
         group_changed = (upd_at != self._last_group_updated_at)
         self._last_group_updated_at = upd_at
         if group_changed:
-            if "group_at_only" in data and hasattr(ch, "group_at_only"):
+            raw_mode = str(data.get("group_reply_mode") or "").strip().lower()
+            if raw_mode in {"at_only", "smart", "free"}:
+                if hasattr(ch, "group_reply_mode"):
+                    ch.group_reply_mode = raw_mode
+                if hasattr(ch, "group_at_only"):
+                    ch.group_at_only = (raw_mode == "at_only")
+                if hasattr(ch, "_group_free_chat") and isinstance(ch._group_free_chat, dict):
+                    ch._group_free_chat.clear()
+                if hasattr(ch, "_group_mode_overrides") and isinstance(ch._group_mode_overrides, dict):
+                    ch._group_mode_overrides.clear()
+            elif "group_at_only" in data and hasattr(ch, "group_at_only"):
                 new_at_only = bool(data["group_at_only"])
                 if getattr(ch, "group_at_only", None) != new_at_only or upd_at > 0:
                     ch.group_at_only = new_at_only
+                    if hasattr(ch, "group_reply_mode"):
+                        ch.group_reply_mode = "at_only" if new_at_only else "free"
                     if hasattr(ch, "_group_free_chat") and isinstance(ch._group_free_chat, dict):
                         ch._group_free_chat.clear()
-            if isinstance(data.get("group_overrides"), dict) and hasattr(ch, "_group_free_chat"):
+                    if hasattr(ch, "_group_mode_overrides") and isinstance(ch._group_mode_overrides, dict):
+                        ch._group_mode_overrides.clear()
+            if isinstance(data.get("group_overrides"), dict):
                 for gname, val in data["group_overrides"].items():
                     g = str(gname or "").strip()
-                    if g and isinstance(val, bool):
-                        ch._group_free_chat[g] = val
+                    if not g:
+                        continue
+                    if isinstance(val, str) and val.lower() in {"at_only", "smart", "free"}:
+                        m = val.lower()
+                        if hasattr(ch, "_group_mode_overrides"):
+                            ch._group_mode_overrides[g] = m
+                        if hasattr(ch, "_group_free_chat"):
+                            ch._group_free_chat[g] = (m == "free")
+                    elif isinstance(val, bool):
+                        if hasattr(ch, "_group_mode_overrides"):
+                            ch._group_mode_overrides[g] = "free" if val else "at_only"
+                        if hasattr(ch, "_group_free_chat"):
+                            ch._group_free_chat[g] = val
         if "group_chime_in" in data and hasattr(ch, "group_chime_in"):
             ch.group_chime_in = bool(data["group_chime_in"])
         if "group_chime_prob" in data and hasattr(ch, "group_chime_prob"):

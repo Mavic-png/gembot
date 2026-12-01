@@ -20,6 +20,7 @@ _INTERNAL_TAG_RE = re.compile(
 _DSML_RE = re.compile(r"</?[|｜]DSML[|｜][^>]*>", re.IGNORECASE)
 _MOOD_TAG_RE = re.compile(r"&&\s*([A-Za-z\u4e00-\u9fa5]+)\s*&&")
 _MEME_TAG_RE = re.compile(r"\[\s*meme\s*:\s*([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*\]", re.IGNORECASE)
+_NO_REPLY_RE = re.compile(r"^\s*\[?\s*(?:NO_REPLY|SKIP_REPLY|SILENT)\s*\]?\s*$", re.IGNORECASE)
 _SPLIT_PAT = re.compile(r"(?:(?<=[。！？!?~～\n])|(?<=……)|(?<=\.\.\.))\s*")
 _CLAUSE_PAT = re.compile(r"(?<=[，；：,;])\s*")
 _END_PUNCT = ("。", "！", "？", "!", "?", "……", "...")
@@ -98,6 +99,15 @@ def strip_casual_periods(text: str) -> str:
     s = re.sub(r"。+", " ", s)
     s = re.sub(r"[ \t]{2,}", " ", s)
     return s.strip()
+
+
+def is_no_reply(text: str) -> bool:
+    """检测大模型是否输出了静默跳过暗号（如 [NO_REPLY]），用于群聊读空气闭嘴。"""
+    raw = _INTERNAL_TAG_RE.sub("", text or "")
+    raw = _DSML_RE.sub("", raw)
+    raw = _MOOD_TAG_RE.sub("", raw)
+    raw = _MEME_TAG_RE.sub("", raw).strip(" \t\r\n。.,!！~～`\"'“”")
+    return bool(raw and _NO_REPLY_RE.match(raw))
 
 
 def clean_reply_text(text: str) -> str:
@@ -239,6 +249,12 @@ class MessageDebouncer:
             for line in m.ambient_context:
                 if line not in ambient:
                     ambient.append(line)
+        merged_raw = dict(last.raw) if isinstance(last.raw, dict) else last.raw
+        if isinstance(merged_raw, dict) and "allow_no_reply" in merged_raw:
+            # 批次中只要有一条是直接 @ 或喊名字的，整批都不应被静默跳过
+            merged_raw["allow_no_reply"] = all(
+                isinstance(m.raw, dict) and bool(m.raw.get("allow_no_reply")) for m in batch
+            )
         return IncomingMessage(
             channel=last.channel,
             session_id=last.session_id,
@@ -252,7 +268,7 @@ class MessageDebouncer:
             file_paths=files,
             quoted_text=quotes[-1] if quotes else "",
             ambient_context=ambient[-10:],
-            raw=last.raw,
+            raw=merged_raw,
         )
 
     async def cancel_all(self) -> None:

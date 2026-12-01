@@ -46,6 +46,7 @@ def build_system_instruction(
     last_gap_hint: str = "",
     relationship_hint: str = "",
     slang_hint: str = "",
+    allow_no_reply: bool = False,
     now_dt: datetime.datetime | None = None,
 ) -> str:
     """将人设、长期记忆、旁听上下文、情绪关系与实时时间感组装为统一系统提示词。"""
@@ -84,8 +85,15 @@ def build_system_instruction(
         if is_group
         else ""
     )
+    no_reply_note = (
+        "【读空气静默规则】这条群消息没有直接 @ 你或点名喊你。请结合前情上下文判断："
+        "如果群友明显是在互相聊天/互相对话、处理与你无关的事、或没必要你插嘴，请只回复唯一标记 `[NO_REPLY]`（不要附加任何其他字词或标点），保持安静吃瓜；"
+        "只有当你判断对方是在接着跟你聊、问大家或确实适合你自然接一句时，再正常回复。"
+        if (is_group and allow_no_reply)
+        else ""
+    )
     sections.append(
-        f"## 当前场景\n当前时间：{now_txt}。{gap_txt}{sleepy_txt}你正在{scene}中回复消息{who}。{group_note}直接给出回复正文，不要解释你的思考过程。"
+        f"## 当前场景\n当前时间：{now_txt}。{gap_txt}{sleepy_txt}你正在{scene}中回复消息{who}。{group_note}{no_reply_note}直接给出回复正文，不要解释你的思考过程。"
     )
     return "\n\n".join(s for s in sections if s)
 

@@ -506,6 +506,7 @@ def load_host_group_settings(root: Path | None = None) -> dict:
     base = root or ROOT_DIR
     defaults: dict = {
         "group_at_only": True,
+        "group_reply_mode": "at_only",
         "group_chime_in": True,
         "group_chime_prob": 0.16,
         "recall_catch_mode": "expose",
@@ -521,6 +522,8 @@ def load_host_group_settings(root: Path | None = None) -> dict:
             raw = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 defaults.update(raw)
+                if "group_reply_mode" not in raw:
+                    defaults["group_reply_mode"] = "at_only" if defaults.get("group_at_only", True) else "free"
         except Exception:
             pass
     vp = base / "config" / "voice_style.json"

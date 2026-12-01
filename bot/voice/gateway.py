@@ -501,8 +501,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 req_obj = json.loads(self.rfile.read(length).decode("utf-8"))
                 t0 = time.time()
                 result = chat_via_agy(req_obj)
+                gen_n = len(result.get("generated_images") or [])
                 print(
-                    f"[host-gateway] /chat OK model={result.get('model')} ({time.time()-t0:.1f}s)",
+                    f"[host-gateway] /chat OK model={result.get('model')} gen_imgs={gen_n} ({time.time()-t0:.1f}s)",
                     flush=True,
                 )
                 self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"), "application/json")

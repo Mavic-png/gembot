@@ -1497,6 +1497,46 @@ class TestCore(unittest.TestCase):
             )
             self.assertIn("白名单", dm_bad or "")
 
+    def test_agy_image_generator_subagent_and_brain_collection(self) -> None:
+        import time
+        from bot.llm.agy_stream import strip_leaked_image_paths
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(root_dir=root)
+            agy = AgyCLILLM(cfg)
+
+            msg = ChatMessage(role="user", content="画一张你打人的图片\n[ALLOW_IMAGE_GEN]")
+            p1 = agy._build_prompt("你是氢基米", [], msg)
+            p2 = agy._build_followup_prompt("", [], msg)
+            self.assertIn("invoke_subagent", p1)
+            self.assertIn("image-generator", p1)
+            self.assertIn("invoke_subagent", p2)
+            self.assertIn("image-generator", p2)
+            self.assertNotIn("调用 generate_image", p1)
+
+            cleaned = strip_leaked_image_paths(
+                "哼，拿去吧！\n[GEN_IMG:C:\\Users\\74005\\.gemini\\antigravity-cli\\brain\\abc\\cat.jpg]"
+            )
+            self.assertEqual(cleaned, "哼，拿去吧！")
+
+            brain_root = root / "fake_brain"
+            conv_dir = brain_root / "conv-123"
+            conv_dir.mkdir(parents=True)
+            t_ask = time.time() - 0.5
+            gen_jpg = conv_dir / "chibi_bonk.jpg"
+            gen_jpg.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 16)
+            ref_png = conv_dir / "ref_portrait.png"
+            ref_png.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            class StubWorker:
+                conversation_id = "conv-123"
+                last_subagent_conv_ids: list[str] = []
+                last_generated_images: list[str] = []
+
+            found = agy._collect_generated_images(StubWorker(), t_ask, brain_roots=[brain_root])  # type: ignore[arg-type]
+            self.assertEqual(found, [str(gen_jpg)])
+
 
 if __name__ == "__main__":
     unittest.main()

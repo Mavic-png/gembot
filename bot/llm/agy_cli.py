@@ -32,7 +32,8 @@ _DETAILED_GUIDE_HINTS = (
 
 
 _IMAGE_GEN_HINTS = (
-    "发张自拍", "发个自拍", "拍张照", "自拍看看", "看看自拍", "画一张", "画个图", "帮我画", "给我画", "生成一张", "生图",
+    "发张自拍", "发个自拍", "来张自拍", "拍张自拍", "拍张照", "自拍看看", "看看自拍",
+    "画一张", "画张", "画个图", "画幅", "帮我画", "给我画", "生成一张", "生图",
 )
 
 
@@ -92,6 +93,76 @@ class AgyCLILLM(BaseLLM):
             shutil.copy2(src, dst)
             return "ref_portrait.png"
         return ""
+
+    def _image_gen_prompt_line(self) -> str:
+        ref_p = self._ensure_ref_portrait()
+        ref_note = (
+            f"（画你自己/自拍时务必在子代理提示词里要求参考工作区中的 {ref_p}，保持蓝紫粉渐变长发、异色瞳粉紫+金黄、猫耳与四角星发饰）"
+            if ref_p
+            else ""
+        )
+        return (
+            f"【按需生图 - 必须执行】对方明确要你画图或发自拍，哪怕嘴上傲娇吐槽也必须立刻调用 "
+            f"invoke_subagent（TypeName=\"image-generator\"）生成 1 张高质量二次元图{ref_note}，"
+            "绝不能嘴硬敷衍不画！（若涉及打人/揍人等搞笑要求，画成可爱 Q 版动漫敲脑袋/挥猫爪的幽默风格即可。）"
+            "调用时直接静默等待子代理出图，不要输出“正在生成/请稍等”；出图后只回复 1 句简短傲娇台词，并在末尾附 [GEN_IMG:保存的绝对路径]。"
+        )
+
+    def _collect_generated_images(
+        self,
+        worker: AgyStreamWorker,
+        t_ask: float,
+        *,
+        brain_roots: list[Path] | None = None,
+    ) -> list[str]:
+        """汇总本轮由 image-generator 生成的图片（流式路径提取 + gen_dir + agy-cli brain/<conv_id> 目录）。"""
+        exts = {".png", ".jpg", ".jpeg", ".webp"}
+        seen: list[str] = []
+
+        def _add(p: Path) -> None:
+            if not p.is_file() or p.suffix.lower() not in exts:
+                return
+            if p.name.lower() == "ref_portrait.png":
+                return
+            if "incoming_images" in p.parts:
+                return
+            s = str(p)
+            if s not in seen:
+                seen.append(s)
+
+        for raw in worker.last_generated_images:
+            _add(Path(raw))
+
+        scan_dirs: list[Path] = [self.gen_dir]
+        cids: list[str] = []
+        if worker.conversation_id:
+            cids.append(worker.conversation_id)
+        for scid in worker.last_subagent_conv_ids:
+            if scid and scid not in cids:
+                cids.append(scid)
+        roots = brain_roots if brain_roots is not None else [
+            Path.home() / ".gemini" / "antigravity-cli" / "brain",
+            Path.home() / ".gemini" / "antigravity" / "brain",
+        ]
+        for root in roots:
+            for cid in cids:
+                d = root / cid
+                if d.is_dir():
+                    scan_dirs.append(d)
+
+        for d in scan_dirs:
+            try:
+                candidates = sorted(
+                    (p for p in d.iterdir() if p.is_file() and p.suffix.lower() in exts),
+                    key=lambda x: x.stat().st_mtime,
+                    reverse=True,
+                )
+                for p in candidates:
+                    if p.stat().st_mtime >= t_ask - 2.0:
+                        _add(p)
+            except Exception:
+                pass
+        return seen[:2]
 
     def _lock_for_session(self, session_key: str) -> threading.Lock:
         with self._pool_lock:
@@ -159,7 +230,7 @@ class AgyCLILLM(BaseLLM):
         if want_web:
             allowed.append("search_web（仅用于查询实时信息或游戏攻略机制）")
         if want_img_gen:
-            allowed.append("generate_image（仅用于生成 1 张图片）")
+            allowed.append("invoke_subagent（仅限 TypeName='image-generator' 生成 1 张图片）")
         tool_rule = (
             f"除按需调用 {' 和 '.join(allowed)} 外，不要调用任何其他工具"
             if allowed
@@ -186,9 +257,7 @@ class AgyCLILLM(BaseLLM):
             else:
                 lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if want_img_gen:
-            ref_p = self._ensure_ref_portrait()
-            ref_note = f"（画自己自拍时参考外貌：{ref_p}，蓝紫粉渐变长发、异色瞳粉紫+金黄、猫耳与四角星发饰）" if ref_p else ""
-            lines.append(f"【按需生图】请调用 generate_image 生成 1 张高质量二次元图{ref_note}，然后只用 1 句简短傲娇台词回复（不要在正文贴文件路径）。")
+            lines.append(self._image_gen_prompt_line())
         if staged_imgs:
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
@@ -314,7 +383,7 @@ class AgyCLILLM(BaseLLM):
         if want_web:
             allowed.append("search_web（查询实时信息或游戏攻略机制）")
         if want_img_gen:
-            allowed.append("generate_image（生成 1 张图片）")
+            allowed.append("invoke_subagent（仅限 TypeName='image-generator' 生成 1 张图片）")
         tool_rule = (
             f"除按需调用 {' 和 '.join(allowed)} 外，不要调用任何其他工具"
             if allowed
@@ -337,9 +406,7 @@ class AgyCLILLM(BaseLLM):
             else:
                 lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if want_img_gen:
-            ref_p = self._ensure_ref_portrait()
-            ref_note = f"（画自己自拍时参考外貌：{ref_p}，蓝紫粉渐变长发、异色瞳粉紫+金黄、猫耳与四角星发饰）" if ref_p else ""
-            lines.append(f"【按需生图】请调用 generate_image 生成 1 张高质量二次元图{ref_note}，然后只用 1 句简短傲娇台词回复（不要在正文贴文件路径）。")
+            lines.append(self._image_gen_prompt_line())
         if staged_imgs:
             lines.append("【用户刚刚发了新图片】务必重新调用 view_file 查看下方最新图片文件（严禁复用之前轮次看过的旧图，也严禁提及工具名或路径）：")
             for rel in staged_imgs:
@@ -410,14 +477,15 @@ class AgyCLILLM(BaseLLM):
                 if warm
                 else self._build_prompt(system_prompt, history, user_message)
             )
+            want_img_gen = "[ALLOW_IMAGE_GEN]" in (user_message.content or "")
+            ask_timeout = max(float(self.timeout_sec), 115.0) if want_img_gen else float(self.timeout_sec)
             t_ask = time.time()
-            ok, reply, err = worker.ask(prompt, timeout=float(self.timeout_sec))
-            gen_imgs: list[str] = list(worker.last_generated_images)
-            if ok and "[ALLOW_IMAGE_GEN]" in (user_message.content or ""):
-                for p in sorted(self.gen_dir.glob("*"), key=lambda x: x.stat().st_mtime, reverse=True):
-                    if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and p.stat().st_mtime >= t_ask - 1:
-                        if str(p) not in gen_imgs:
-                            gen_imgs.append(str(p))
+            ok, reply, err = worker.ask(prompt, timeout=ask_timeout)
+            gen_imgs: list[str] = (
+                self._collect_generated_images(worker, t_ask)
+                if (ok and want_img_gen)
+                else []
+            )
             if not ok:
                 with self._pool_lock:
                     if self._workers.get(skey) is worker:

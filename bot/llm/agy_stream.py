@@ -9,7 +9,15 @@ import time
 from collections import deque
 from pathlib import Path
 
-_IMG_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\r\n<>|]+?\.(?:png|jpg|jpeg|webp))", re.IGNORECASE)
+_IMG_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\r\n<>|\[\]]+?\.(?:png|jpg|jpeg|webp))", re.IGNORECASE)
+_GEN_IMG_TAG_RE = re.compile(r"\[\s*GEN_IMG\s*:[^\]]+\]", re.IGNORECASE)
+
+
+def strip_leaked_image_paths(text: str) -> str:
+    """剥离模型回复中偶发附带的 [GEN_IMG:...] 标记或本地图片绝对路径。"""
+    s = _GEN_IMG_TAG_RE.sub("", text or "")
+    s = _IMG_PATH_RE.sub("", s)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
 
 
 class AgyStreamWorker:
@@ -33,6 +41,8 @@ class AgyStreamWorker:
         self._out_q: queue.Queue[str | None] = queue.Queue()
         self._stderr_tail: deque[str] = deque(maxlen=15)
         self._closed = False
+        self.conversation_id: str = ""
+        self.last_subagent_conv_ids: list[str] = []
         self.last_generated_images: list[str] = []
 
         args = [
@@ -81,6 +91,7 @@ class AgyStreamWorker:
         if not self.alive or self._proc.stdin is None:
             return False, "", "worker_not_alive"
         self.last_generated_images = []
+        self.last_subagent_conv_ids = []
         payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
         try:
             self._proc.stdin.write(payload.encode("utf-8"))
@@ -113,9 +124,22 @@ class AgyStreamWorker:
                 ev = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if ev.get("conversation_id"):
+                self.conversation_id = str(ev["conversation_id"]).strip()
             if ev.get("event") == "step_update":
                 su = ev.get("step_update") or {}
-                if su.get("tool_name") == "generate_image" or "generate_image" in str(su.get("tool_info") or ""):
+                if su.get("conversation_id"):
+                    self.conversation_id = str(su["conversation_id"]).strip()
+                tname = str(su.get("tool_name") or "")
+                sinfo = su.get("subagent_info") or {}
+                for sub in (sinfo.get("subagents") or []) if isinstance(sinfo, dict) else []:
+                    if isinstance(sub, dict) and sub.get("conversation_id"):
+                        scid = str(sub["conversation_id"]).strip()
+                        if scid and scid not in self.last_subagent_conv_ids:
+                            self.last_subagent_conv_ids.append(scid)
+                if tname in {"generate_image", "invoke_subagent"} or any(
+                    k in str(su) for k in ("generate_image", "image-generator")
+                ):
                     for found in _IMG_PATH_RE.findall(line):
                         if found not in self.last_generated_images and Path(found).is_file():
                             self.last_generated_images.append(found)
@@ -123,10 +147,15 @@ class AgyStreamWorker:
             if ev.get("event") != "result":
                 continue
             res = ev.get("result") or {}
-            reply = str(res.get("response") or "").strip()
-            for found in _IMG_PATH_RE.findall(reply):
+            if res.get("conversation_id"):
+                self.conversation_id = str(res["conversation_id"]).strip()
+            raw_reply = str(res.get("response") or "").strip()
+            for found in _IMG_PATH_RE.findall(raw_reply):
                 if found not in self.last_generated_images and Path(found).is_file():
                     self.last_generated_images.append(found)
+            reply = strip_leaked_image_paths(raw_reply)
+            if not reply and self.last_generated_images:
+                reply = "哼，拿去吧，才不是特意给你画的呢"
             status = str(res.get("status") or "").upper()
             err = str(res.get("error") or "").strip()
             if status == "SUCCESS" and reply:

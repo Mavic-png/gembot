@@ -176,6 +176,7 @@
           <div class="panel-title"><span>✦</span><span>群聊回复设置</span></div>
           <div class="panel-head-r">
             <div class="panel-sub" id="imgLimitBadge">生图上限 3张/天</div>
+            <button class="mini-cfg cyan" id="btnBiliSurf" title="B站悄悄冲浪总开关（私聊/群聊独立控制）与你的专属小圈子画像">✦ B站冲浪</button>
             <button class="mini-cfg pink" id="btnRelList" title="查看并微调每个群友/私聊对象的好感度与怒气值">♥ 好感度</button>
             <button class="mini-cfg" id="btnGrpAdv" title="配置分群独立开关与每日生图上限">⚙ 分群/限额</button>
           </div>
@@ -334,6 +335,29 @@
       <div class="modal-actions">
         <button class="m-btn primary" id="relRefreshBtn">刷新同步</button>
         <button class="m-btn" id="relCloseBtn" style="flex:0.55">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="biliModal">
+    <div class="modal" style="width:540px">
+      <div class="modal-head">
+        <h3>✦ B 站悄悄冲浪与小圈子画像</h3>
+        <button class="modal-x" id="biliTopCloseBtn" title="关闭（Esc）">×</button>
+      </div>
+      <p id="biliSub">按你的真实 B 站小圈子定期静默抓热门与热搜涨网感，聊天自然接梗不刷屏。</p>
+      <div class="bili-togs">
+        <button class="tog-btn on" id="togBiliDm">私聊网感：开</button>
+        <button class="tog-btn on" id="togBiliGrp">群聊网感：开</button>
+      </div>
+      <span class="field-lbl" id="biliCircleHead">已提取的小圈子画像</span>
+      <div class="bili-tags" id="biliCircles"></div>
+      <span class="field-lbl">最近命中你偏好的 B 站动态</span>
+      <div class="bili-list" id="biliList"></div>
+      <div class="modal-actions">
+        <button class="m-btn primary" id="biliRefreshBtn">立即刷一遍 B 站</button>
+        <button class="m-btn" id="biliEditBtn" style="flex:0.75">编辑画像</button>
+        <button class="m-btn" id="biliCloseBtn" style="flex:0.5">关闭</button>
       </div>
     </div>
   </div>

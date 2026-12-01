@@ -506,6 +506,8 @@ _GROUP_DEFAULTS = {
     "split_reply": True,
     "voice_probability": 0.38,
     "image_gen_daily_limit": 3,
+    "bili_surf_group": True,
+    "bili_surf_dm": True,
     "group_overrides": {},
     "updated_at": 0,
 }
@@ -552,6 +554,10 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
         cur["voice_probability"] = max(0.0, min(1.0, round(float(patch["voice_probability"]), 2)))
     if "image_gen_daily_limit" in patch:
         cur["image_gen_daily_limit"] = max(0, min(50, int(patch["image_gen_daily_limit"])))
+    if "bili_surf_group" in patch:
+        cur["bili_surf_group"] = bool(patch["bili_surf_group"])
+    if "bili_surf_dm" in patch:
+        cur["bili_surf_dm"] = bool(patch["bili_surf_dm"])
     if isinstance(patch.get("group_overrides"), dict):
         cleaned: dict[str, object] = {}
         for k, v in patch["group_overrides"].items():
@@ -885,3 +891,25 @@ def set_relationship_override(
         except Exception:
             pass
     return True, f"已将「{subj}」的好感度调整为 {aff}/100（5 秒内自动同步到虚拟机）", snap
+
+
+def get_bili_surf_snapshot(root: Path = ROOT_DIR, *, refresh: bool = False) -> dict:
+    import sys as _sys
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    from bot.bili_surf import fetch_bili_surf_sync, load_bili_profile, load_bili_surf_cache
+
+    prof = load_bili_profile(root)
+    cache = fetch_bili_surf_sync(root) if refresh else load_bili_surf_cache(root)
+    gs = get_group_settings(root)
+    return {
+        "bili_surf_dm": bool(gs.get("bili_surf_dm", True)),
+        "bili_surf_group": bool(gs.get("bili_surf_group", True)),
+        "circles": [str(c.get("name") or "") for c in (prof.get("circles") or []) if isinstance(c, dict) and c.get("name")],
+        "fav_up_count": len(prof.get("favorite_ups") or []),
+        "matched": list(cache.get("matched") or [])[:8],
+        "general": list(cache.get("general") or [])[:4],
+        "hot_words": list(cache.get("hot_words") or [])[:8],
+        "updated_at": float(cache.get("updated_at") or 0.0),
+    }

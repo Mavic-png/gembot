@@ -1836,6 +1836,55 @@ class TestCore(unittest.TestCase):
             self.assertLess(tok, 400)
             self.assertGreater(tok, 250)
 
+    def test_bili_surf_profile_scoring_learning_and_prompt(self) -> None:
+        from bot.bili_surf import (
+            format_surf_prompt_hint,
+            learn_from_bili_share,
+            load_bili_profile,
+            score_video_for_profile,
+        )
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "bili_profile.json").write_text(
+                json.dumps({
+                    "enabled": True,
+                    "circles": [{"name": "FPS电竞", "keywords": ["无畏契约", "cs2", "玩机器"]}],
+                    "favorite_ups": ["51972"],
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            learn_from_bili_share(root, owner="行离编辑部", tname="单机游戏")
+            prof = load_bili_profile(root)
+            self.assertIn("行离编辑部", prof["favorite_ups"])
+
+            s1, c1 = score_video_for_profile({"title": "水泵实测", "owner": "51972"}, prof)
+            self.assertGreaterEqual(s1, 12)
+            self.assertIn("51972", c1)
+
+            s2, c2 = score_video_for_profile({"title": "CS2 玩机器炸裂名场面", "owner": "路人UP"}, prof)
+            self.assertGreaterEqual(s2, 8)
+            self.assertEqual(c2, "FPS电竞")
+
+            s3, _ = score_video_for_profile({"title": "普通日常散步", "owner": "无关UP"}, prof)
+            self.assertEqual(s3, 0)
+
+            (root / "data").mkdir(exist_ok=True)
+            (root / "data" / "bili_surf_cache.json").write_text(
+                json.dumps({
+                    "matched": [{"title": "水泵实测", "owner": "51972", "views": "12.0万", "circle": "常看UP:51972"}],
+                    "general": [],
+                    "hot_words": ["显卡日报"],
+                    "updated_at": __import__("time").time(),
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            hint = format_surf_prompt_hint(root)
+            self.assertIn("水泵实测", hint)
+            self.assertIn("显卡日报", hint)
+
 
 if __name__ == "__main__":
     unittest.main()

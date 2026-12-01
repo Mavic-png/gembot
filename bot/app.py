@@ -10,6 +10,12 @@ import sys
 import time
 from pathlib import Path
 
+from .bili_surf import (
+    BiliSurfScheduler,
+    format_surf_prompt_hint,
+    learn_from_bili_share,
+    pick_bili_recommendations,
+)
 from .channels import BaseChannel, create_channel
 from .commands import handle_command, is_admin_user
 from .config import BotConfig
@@ -45,6 +51,7 @@ _TEACH_SLANG_RE = re.compile(
     r"[「“\"']?([^「」“”\"'\s，,。：:]{1,16})[」”\"']?\s*(?:就是|指的是?|意思是|代表|=|＝)\s*(.+)"
 )
 _CAPTION_RE = re.compile(r"(?:帮我)?(?:给(?:这张图|图片|它))?(?:配字|做成表情包|加字)[：:\s]+(.+)")
+_BILI_CUES = ("刷下b站", "刷一下b站", "去刷b站", "去刷下b站", "b站有啥好看", "b站今天有啥", "b站有什么好看", "刷b站看看", "推个b站")
 
 
 class BotApp:
@@ -75,6 +82,11 @@ class BotApp:
             on_weather=self._send_morning_weather,
             on_subscription=self._send_subscription_update,
         )
+        self.bili_surf = BiliSurfScheduler(
+            config.root_dir, proxy=config.https_proxy or config.http_proxy
+        )
+        self.bili_surf_group: bool = True
+        self.bili_surf_dm: bool = True
         self.rate_limiter = GroupRateLimiter(
             config.group_rate_limit, config.group_rate_window, config.group_rate_cooldown
         )
@@ -321,6 +333,41 @@ class BotApp:
             return
         await self._send_morning_weather(msg.session_id, city, unlocked=True)
 
+    async def _handle_bili_browse(self, msg: IncomingMessage, query: str = "") -> None:
+        proxy = self.config.https_proxy or self.config.http_proxy
+        picks, hots = await asyncio.to_thread(
+            pick_bili_recommendations, self.config.root_dir, query, force_refresh=True, proxy=proxy
+        )
+        if not picks:
+            await self.channel.send_text(msg.session_id, "刚才 B 站接口有点抽风，过两分钟再让我刷一遍~")
+            return
+        lines = [
+            f"{i}. [{v.get('circle') or v.get('tname') or '热门'}] 《{v.get('title')}》 UP:{v.get('owner')} ({v.get('views')}播) {v.get('url')}"
+            for i, v in enumerate(picks[:5], 1)
+        ]
+        if hots:
+            lines.append("当前B站热搜：" + " / ".join(hots[:5]))
+        sys_p = (
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人损友，自称“我”）。"
+            "请从下面刚刷到的 B 站视频里挑 1~2 个最对胃口、最好玩的，用自然安利/吐槽的微信口语分享给对方，"
+            "附带对应的 B 站直链，不要写长篇大论或客服腔。"
+        )
+        prompt = (f"用户想看的关键词：{query}\n" if query else "") + "\n".join(lines)
+        try:
+            res = await self.llm.generate(
+                system_prompt=sys_p,
+                history=[],
+                user_message=ChatMessage(role="user", content=prompt, session_id=msg.session_id),
+            )
+            cleaned = clean_reply_text(res.text)
+            if cleaned:
+                await self._deliver_reply(msg.session_id, msg.text, res.text, cleaned, "happy", allow_casual_quirks=False)
+                self.memory.add_message(msg.session_id, "assistant", cleaned)
+        except Exception as exc:
+            logger.warning("[bili] 安利生成失败: %s", exc)
+            top = picks[0]
+            await self.channel.send_text(msg.session_id, f"刚刷到个挺有意思的：《{top.get('title')}》({top.get('owner')})\n{top.get('url')}")
+
     async def _handle_one_turn(self, msg: IncomingMessage) -> None:
         cmd_low = msg.text.strip().lower()
         is_admin = is_admin_user(
@@ -361,6 +408,9 @@ class BotApp:
             return
         if cmd_low == "/weather" or cmd_low.startswith("/weather "):
             await self._handle_weather_cmd(msg, msg.text.strip()[8:].strip())
+            return
+        if cmd_low == "/bili" or cmd_low.startswith("/bili "):
+            await self._handle_bili_browse(msg, msg.text.strip()[5:].strip())
             return
         if cmd_low == "/tldr" or cmd_low.startswith("/tldr "):
             url = extract_first_url(msg.text) or extract_first_url(msg.quoted_text)
@@ -519,6 +569,11 @@ class BotApp:
             await self._handle_summary(msg, count=60)
             return
 
+        # 自然语言喊她去刷 B 站
+        if not is_sys_event and not allow_no_reply and any(c in cmd_low for c in _BILI_CUES):
+            await self._handle_bili_browse(msg, "")
+            return
+
         # 自然语言定时提醒触发（如 "20分钟后提醒我拿外卖" / "明早8点半叫我起床"）
         rem_parsed = None if is_sys_event else parse_reminder_request(msg.text)
         if rem_parsed is not None:
@@ -562,6 +617,10 @@ class BotApp:
         rel_hint = self.memory.format_relationship_hint(msg.session_id, rel_subject)
         slang_hint = self.memory.format_slang_hint(msg.session_id, user_text)
         extra_parts = [self.memes.build_prompt_hint(msg.session_id)]
+        if (msg.is_group and self.bili_surf_group) or (not msg.is_group and self.bili_surf_dm):
+            bili_hint = format_surf_prompt_hint(self.config.root_dir)
+            if bili_hint:
+                extra_parts.append(bili_hint)
         if msg.is_group and not is_sys_event and msg.sender_name and random.random() < 0.25:
             hof = self.memory.pick_random_quote(msg.session_id, author=msg.sender_name)
             if hof:
@@ -601,6 +660,11 @@ class BotApp:
             if preview:
                 logger.info("[link] 已抓取分享视频/链接简介 (%s): %s", shared_url[:50], preview.splitlines()[0][:60])
                 llm_user_content = f"{llm_user_content}\n[用户转发的第三方文章/视频详情（非用户本人创作）]\n{preview}"
+                if "bilibili.com" in shared_url.lower() or "b23.tv" in shared_url.lower():
+                    m_up = re.search(r"UP主[：:]\s*([^\s|]+)", preview)
+                    m_zn = re.search(r"分区[：:]\s*([^\s|]+)", preview)
+                    if m_up:
+                        learn_from_bili_share(self.config.root_dir, owner=m_up.group(1), tname=m_zn.group(1) if m_zn else "")
         # 非直接点名的群聊旁观消息（allow_no_reply=True）绝不擅自触发画图或弹限额提醒
         image_gen_requested = (not allow_no_reply) and needs_image_gen(safe_raw_text)
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
@@ -1037,6 +1101,10 @@ class BotApp:
             self.config.split_reply = bool(data["split_reply"])
         if "image_gen_daily_limit" in data:
             self.config.image_gen_daily_limit = max(0, int(data["image_gen_daily_limit"]))
+        if "bili_surf_group" in data:
+            self.bili_surf_group = bool(data["bili_surf_group"])
+        if "bili_surf_dm" in data:
+            self.bili_surf_dm = bool(data["bili_surf_dm"])
         prob = float(data["voice_probability"]) if "voice_probability" in data else None
         timbre = str(data["default_timbre"]) if data.get("default_timbre") else None
         if prob is not None or timbre is not None:
@@ -1182,6 +1250,7 @@ class BotApp:
             self.proactive.start()
             self.reminders.start()
             self.daily_brief.start()
+            self.bili_surf.start()
             asyncio.create_task(self._notify_post_update())
             self._group_sync_task = asyncio.create_task(self._group_settings_sync_loop())
         await self.channel.start(self.on_incoming)
@@ -1194,6 +1263,7 @@ class BotApp:
             except asyncio.CancelledError:
                 pass
             self._group_sync_task = None
+        await self.bili_surf.stop()
         await self.daily_brief.stop()
         await self.reminders.stop()
         await self.memory_extractor.stop()

@@ -378,6 +378,11 @@ html, body {
   border-color: rgba(244, 114, 182, 0.45); color: #f9a8d4; background: rgba(190, 24, 93, 0.16);
 }
 .mini-cfg.pink:hover { background: rgba(236, 72, 153, 0.30); color: #fff; border-style: solid; }
+.mini-cfg.cyan {
+  border-color: rgba(56, 189, 248, 0.48); color: #7dd3fc; background: rgba(14, 116, 144, 0.18);
+}
+.mini-cfg.cyan:hover { background: rgba(56, 189, 248, 0.30); color: #fff; border-style: solid; }
+.mini-cfg.off-dim { opacity: 0.52; border-color: var(--border); color: var(--muted); background: rgba(15, 18, 40, 0.4); }
 .mini-cfg:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .log-tabs { display: inline-flex; gap: 4px; align-items: center; }
@@ -460,6 +465,29 @@ html, body {
   background: rgba(20, 24, 54, 0.65); color: #cbd5f5; font-size: 10px; font-weight: 600; cursor: pointer;
 }
 .rel-op:hover { border-color: var(--border-bright); color: #fff; background: rgba(124, 108, 255, 0.32); }
+
+.bili-togs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 11px; }
+.bili-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 11px; }
+.bili-tag {
+  padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+  background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(125, 211, 252, 0.34); color: #bae6fd;
+}
+.bili-list {
+  max-height: 185px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px;
+}
+.bili-list::-webkit-scrollbar { width: 5px; }
+.bili-list::-webkit-scrollbar-thumb { background: rgba(182, 166, 255, 0.28); border-radius: 99px; }
+.bili-row {
+  padding: 7px 10px; border-radius: 10px; background: rgba(8, 10, 26, 0.72);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px;
+}
+.bili-rtop { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.bili-rt { font-size: 11.5px; font-weight: 600; color: #f1f5f9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bili-rc {
+  font-size: 9.5px; padding: 1px 6px; border-radius: 6px; flex-shrink: 0;
+  background: rgba(124, 108, 255, 0.24); color: #ddd6fe;
+}
+.bili-rm { font-size: 10px; color: var(--muted); }
 
 /* 5-Service compact status strip */
 .svc-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }

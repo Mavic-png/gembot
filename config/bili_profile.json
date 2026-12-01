@@ -1,0 +1,67 @@
+{
+  "enabled": true,
+  "uid": "441826113",
+  "interval_minutes": 90,
+  "max_prompt_items": 5,
+  "circles": [
+    {
+      "name": "AI Agent与声音克隆",
+      "keywords": [
+        "antigravity", "gemini", "claude", "codex", "deepseek", "agent", "mcp",
+        "rvc", "变声器", "声音克隆", "tts", "comfyui", "flux", "ai绘画", "大模型", "token", "开源推理"
+      ]
+    },
+    {
+      "name": "FPS电竞与直播整活",
+      "keywords": [
+        "无畏契约", "打瓦", "cs2", "csgo", "玩机器", "马西西", "大东彦", "康康", "zmjjkk",
+        "edg", "blg", "tyloo", "niko", "dank1ng", "三角洲行动", "faker", "369", "knight", "英雄联盟", "major"
+      ]
+    },
+    {
+      "name": "硬核DIY硬件与外设",
+      "keywords": [
+        "显卡", "rtx", "x3d", "装机", "超频", "水冷", "散热", "水泵", "磁轴", "急停",
+        "运动相机", "强光手电", "英伟达", "硬件", "极客湾", "51972", "骁龙"
+      ]
+    },
+    {
+      "name": "FPV穿越机与航模",
+      "keywords": [
+        "穿越机", "fpv", "无人机", "航模", "快蜂", "speedybee", "飞控", "图传", "空域"
+      ]
+    },
+    {
+      "name": "3D美术与UE5/Blender",
+      "keywords": [
+        "blender", "ue5", "虚幻引擎", "三渲二", "渲染", "mmd", "次世代美术", "建模", "动画教程"
+      ]
+    },
+    {
+      "name": "二游乐队与经典番剧",
+      "keywords": [
+        "mygo", "mujica", "丰川祥子", "邦邦", "明日方舟", "老头环", "艾尔登法环", "菈妮",
+        "尼尔", "fate", "re0", "从零开始", "eva", "紫罗兰永恒花园", "间谍过家家", "碧蓝航线", "昔涟"
+      ]
+    },
+    {
+      "name": "漫威超英与电影拉片",
+      "keywords": [
+        "漫威", "复联", "毁灭博士", "蜘蛛侠", "蚁人", "星爵", "x教授", "星际穿越", "好莱坞", "拉片", "万字细读"
+      ]
+    },
+    {
+      "name": "抽象乐子与日常吃瓜",
+      "keywords": [
+        "广府", "料理", "下班", "抽象", "绷不住", "乐子人", "玩梗", "吃瓜", "整活"
+      ]
+    }
+  ],
+  "favorite_ups": [
+    "51972", "极客湾Geekerwan", "硬件茶谈", "影视飓风", "卓威ZOWIE", "英伟达GeForce",
+    "行离编辑部", "大东彦", "ZmJJKK", "EDG电子竞技俱乐部", "BLG电子竞技俱乐部", "TYLOO电子竞技俱乐部",
+    "DANK1NGcsgo", "玩机器", "蒙娜丽杀兔", "秋葉aaaki", "渐近自由JJZY", "Gemini娘",
+    "王全行", "老弗兰克Frank", "超英队长", "SpeedyBee快蜂科技", "TOP的遥控玩具FPV",
+    "Acc_FPV", "羲-FPV", "张森的下班料理", "狗哥在B站不想说话", "Flash闪电竞", "矿了个卡"
+  ]
+}

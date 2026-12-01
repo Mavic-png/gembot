@@ -130,6 +130,10 @@ function applyState(data) {
   renderGroupSettings(st.group_settings || {});
   const rc = Number(st.rel_count || 0);
   $("btnRelList").textContent = rc > 0 ? `♥ 好感度 ${rc}` : "♥ 好感度";
+  const gs = st.group_settings || {};
+  const bOn = (gs.bili_surf_dm !== false) || (gs.bili_surf_group !== false);
+  $("btnBiliSurf").classList.toggle("off-dim", !bOn);
+  $("btnBiliSurf").textContent = bOn ? "✦ B站冲浪" : "✦ B站已关";
   const ub = st.usage_brief || {};
   const uCalls = ub.calls || 0;
   const uTok = ub.tokens || 0;
@@ -379,13 +383,14 @@ if (portraitEl) {
 }
 document.querySelectorAll(".modal-mask").forEach((mask) => {
   mask.addEventListener("mousedown", (e) => {
-    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list")) return;
+    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list, .bili-list")) return;
     triggerWinDrag(e);
   });
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if ($("relModal").classList.contains("show")) $("relModal").classList.remove("show");
+  if ($("biliModal").classList.contains("show")) $("biliModal").classList.remove("show");
+  else if ($("relModal").classList.contains("show")) $("relModal").classList.remove("show");
   else if ($("usageModal").classList.contains("show")) $("usageModal").classList.remove("show");
   else if ($("dsModal").classList.contains("show")) $("dsModal").classList.remove("show");
   else if ($("grpModal").classList.contains("show")) $("grpModal").classList.remove("show");
@@ -795,3 +800,93 @@ $("btnRelList").onclick = async () => { $("relModal").classList.add("show"); awa
 $("relRefreshBtn").onclick = refreshRelModal;
 $("relCloseBtn").onclick = () => $("relModal").classList.remove("show");
 $("relTopCloseBtn").onclick = () => $("relModal").classList.remove("show");
+
+// === B站悄悄冲浪与小圈子画像弹窗 ===
+let biliSnap = { bili_surf_dm: true, bili_surf_group: true, circles: [], matched: [], hot_words: [] };
+
+function renderBiliModal(d) {
+  biliSnap = d || biliSnap;
+  const dmOn = biliSnap.bili_surf_dm !== false;
+  const grpOn = biliSnap.bili_surf_group !== false;
+  $("togBiliDm").classList.toggle("on", dmOn);
+  $("togBiliDm").textContent = dmOn ? "私聊 B站网感：开" : "私聊 B站网感：关";
+  $("togBiliGrp").classList.toggle("on", grpOn);
+  $("togBiliGrp").textContent = grpOn ? "群聊 B站网感：开" : "群聊 B站网感：关";
+
+  const cs = biliSnap.circles || [];
+  $("biliCircleHead").textContent = `已提取的小圈子画像（${cs.length} 个圈子 · ${biliSnap.fav_up_count || 0} 位常看 UP）`;
+  const cbox = $("biliCircles");
+  cbox.innerHTML = "";
+  for (const name of cs) {
+    const sp = document.createElement("span");
+    sp.className = "bili-tag";
+    sp.textContent = name;
+    cbox.appendChild(sp);
+  }
+
+  const hots = (biliSnap.hot_words || []).slice(0, 5);
+  $("biliSub").textContent = hots.length
+    ? `B站热搜：${hots.join(" / ")}`
+    : "按你的真实 B 站小圈子定期静默抓热门与热搜涨网感，点下方「立即刷一遍」即可预览。";
+
+  const list = $("biliList");
+  list.innerHTML = "";
+  const items = (biliSnap.matched && biliSnap.matched.length) ? biliSnap.matched : (biliSnap.general || []);
+  if (!items.length) {
+    list.innerHTML = '<div class="log-line log-dim" style="padding:8px 2px">还没有刷过缓存，点下方「立即刷一遍 B 站」马上按你的小圈子去逛一圈~</div>';
+    return;
+  }
+  for (const v of items.slice(0, 8)) {
+    const row = document.createElement("div");
+    row.className = "bili-row";
+    const top = document.createElement("div");
+    top.className = "bili-rtop";
+    const t = document.createElement("span");
+    t.className = "bili-rt";
+    t.textContent = v.title || "";
+    const c = document.createElement("span");
+    c.className = "bili-rc";
+    c.textContent = v.circle || v.tname || "热门";
+    top.append(t, c);
+    const m = document.createElement("div");
+    m.className = "bili-rm";
+    m.textContent = `UP：${v.owner || "未知"} · ${v.views || ""}播放`;
+    row.append(top, m);
+    list.appendChild(row);
+  }
+}
+
+async function openBiliModal() {
+  $("biliModal").classList.add("show");
+  try {
+    const res = await fetch("/api/bili");
+    if (res.ok) renderBiliModal(await res.json());
+  } catch (_) {}
+}
+
+$("btnBiliSurf").onclick = openBiliModal;
+$("biliCloseBtn").onclick = () => $("biliModal").classList.remove("show");
+$("biliTopCloseBtn").onclick = () => $("biliModal").classList.remove("show");
+$("togBiliDm").onclick = async () => {
+  const next = !($("togBiliDm").classList.contains("on"));
+  await patchGroup({ bili_surf_dm: next });
+  renderBiliModal(Object.assign({}, biliSnap, { bili_surf_dm: next }));
+};
+$("togBiliGrp").onclick = async () => {
+  const next = !($("togBiliGrp").classList.contains("on"));
+  await patchGroup({ bili_surf_group: next });
+  renderBiliModal(Object.assign({}, biliSnap, { bili_surf_group: next }));
+};
+$("biliRefreshBtn").onclick = async () => {
+  const btn = $("biliRefreshBtn");
+  btn.disabled = true;
+  btn.textContent = "正在刷 B 站...";
+  try {
+    const res = await fetch("/api/bili/refresh", { method: "POST" });
+    if (res.ok) { const d = await res.json(); if (d.bili) renderBiliModal(d.bili); poll(); }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "立即刷一遍 B 站";
+  }
+};
+$("biliEditBtn").onclick = () => fetch("/api/bili/open_profile", { method: "POST" });

@@ -655,6 +655,8 @@ def load_host_group_settings(root: Path | None = None) -> dict:
         "split_reply": True,
         "voice_probability": 0.38,
         "image_gen_daily_limit": 3,
+        "bili_surf_group": True,
+        "bili_surf_dm": True,
         "updated_at": 0,
     }
     p = base / "config" / "group_settings.json"

@@ -406,11 +406,11 @@ class BotApp:
                 await self.channel.send_text(msg.session_id, f"同步跳过：{summary}")
                 return
             if not updated and not force:
-                await self.channel.send_text(msg.session_id, "已经是最新版本啦，无需重启~（发 `/update force` 可强制重启）")
+                await self.channel.send_text(msg.session_id, "哼，本小姐本来就精神着呢，不用折腾啦~")
                 return
             await self.channel.send_text(
                 msg.session_id,
-                f"已从宿主机增量同步 {len(updated)} 个文件，正在自动重启生效~" if updated else "正在强制重启刷新~",
+                "唔，我稍微打个盹儿，两秒就回来~" if updated else "行吧，我出去透口气马上回来~",
             )
             try:
                 import json
@@ -954,7 +954,7 @@ class BotApp:
             await asyncio.sleep(0.5)
         await asyncio.sleep(1.2)
         try:
-            await self.channel.send_text(sid, "哼，热更新重启完毕，本小姐醒过来啦~")
+            await self.channel.send_text(sid, "哈欠~ 刚刚去补了个妆，我回来啦！")
         except Exception as exc:
             logger.debug("[update] 重启完成回执发送失败: %s", exc)
 

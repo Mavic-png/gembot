@@ -190,7 +190,9 @@ if ($wdAlive) {
     Write-Host "  [就绪] 宿主机后台看门狗已在运行 (PID: $rawWd)" -ForegroundColor Green
 } elseif (Test-Path $wdScript) {
     $wp = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$wdScript`"" `
-        -WorkingDirectory $Root -WindowStyle Hidden -PassThru
+        -WorkingDirectory $Root -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $LogDir 'watchdog.stdout.log') `
+        -RedirectStandardError (Join-Path $LogDir 'watchdog.stderr.log') -PassThru
     Set-Content -Path $wdPidFile -Value $wp.Id -Encoding ASCII
     Write-Host "  [启动] 宿主机后台看门狗已拉起 (PID: $($wp.Id) | 日志: logs\watchdog.log)" -ForegroundColor Green
 }

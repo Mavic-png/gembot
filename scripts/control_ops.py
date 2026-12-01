@@ -191,6 +191,9 @@ def run_ps_script(
     on_line: Callable[[str], None] | None = None,
     root: Path = ROOT_DIR,
 ) -> int:
+    import tempfile
+    import time
+
     script_path = root / "scripts" / script_name
     cmd = [
         "powershell.exe",
@@ -205,24 +208,56 @@ def run_ps_script(
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(root),
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=CREATE_NO_WINDOW,
-    )
-    assert proc.stdout is not None
-    for raw in proc.stdout:
-        line = raw.rstrip("\r\n")
-        if line and on_line:
-            on_line(line)
-    return proc.wait()
+
+    # 使用临时文件捕获输出并轮询 proc.poll()，避免 start.ps1/open_vm_gui.ps1 派生后台常驻子进程继承管道导致 EOF 永久阻塞
+    fd, tmp_name = tempfile.mkstemp(prefix="hb_ps_", suffix=".log")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    pos = 0
+    buf = ""
+
+    def _drain(flush_tail: bool = False) -> None:
+        nonlocal pos, buf
+        try:
+            with tmp_path.open("rb") as rf:
+                rf.seek(pos)
+                chunk = rf.read()
+                pos = rf.tell()
+        except OSError:
+            return
+        if chunk:
+            buf += chunk.decode("utf-8", errors="replace")
+        while "\n" in buf:
+            line, buf = buf.split("\n", 1)
+            s = line.rstrip("\r")
+            if s and on_line:
+                on_line(s)
+        if flush_tail and buf.strip() and on_line:
+            on_line(buf.strip())
+            buf = ""
+
+    try:
+        with tmp_path.open("wb") as wf:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(root),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=wf,
+                stderr=subprocess.STDOUT,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        while proc.poll() is None:
+            _drain(False)
+            time.sleep(0.08)
+        time.sleep(0.1)
+        _drain(True)
+        return int(proc.returncode or 0)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 _GPU_CACHE: tuple[float, dict] = (0.0, {})

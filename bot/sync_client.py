@@ -13,6 +13,16 @@ _PROTECTED_ROOTS = {"data", "logs", "vm_iso", ".git", ".venv"}
 _LIVE_BAT_NAMES = {"虚拟机启动微信机器人.bat"}
 
 
+def _is_broken_live_bat(path: Path) -> bool:
+    """识别旧版含 cmd 括号语法错误 `(exit=42)` 的看门狗脚本，允许自动一次性自愈修复。"""
+    if path.name not in _LIVE_BAT_NAMES or not path.is_file():
+        return False
+    try:
+        return "(exit=42)" in path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return False
+
+
 def derive_gateway_origin(api_base: str) -> str:
     parsed = urlparse((api_base or "").strip())
     host = (parsed.hostname or "").strip().lower()
@@ -46,7 +56,7 @@ def _is_safe_relpath(rel: str) -> bool:
     return True
 
 
-def apply_sync_bundle(root: Path, zip_bytes: bytes) -> list[str]:
+def apply_sync_bundle(root: Path, zip_bytes: bytes, *, include_live_bat: bool = False) -> list[str]:
     updated: list[str] = []
     base = root.resolve()
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
@@ -59,8 +69,8 @@ def apply_sync_bundle(root: Path, zip_bytes: bytes) -> list[str]:
             target = (base / rel).resolve()
             if not str(target).startswith(str(base)):
                 continue
-            # 防止运行中的看门狗 .bat 被覆写导致 Windows cmd.exe 字节偏移错位中断循环
-            if target.name in _LIVE_BAT_NAMES and target.exists():
+            # 防止运行中的看门狗 .bat 被覆写导致 Windows cmd.exe 字节偏移错位中断循环（旧版含语法错误允许自愈）
+            if not include_live_bat and target.name in _LIVE_BAT_NAMES and target.exists() and not _is_broken_live_bat(target):
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(zf.read(info))
@@ -73,6 +83,7 @@ def sync_from_gateway(
     gateway_origin: str = "",
     *,
     timeout: float = 10.0,
+    include_live_bat: bool = False,
 ) -> tuple[bool, list[str], str]:
     """从宿主机网关增量拉取变更文件（绝不覆盖 .env / data / logs）。"""
     origin = (gateway_origin or derive_gateway_origin(_read_dotenv_api_base(root))).rstrip("/")
@@ -95,7 +106,7 @@ def sync_from_gateway(
         if not local_path.is_file():
             changed.append(rel)
             continue
-        if local_path.name in _LIVE_BAT_NAMES:
+        if not include_live_bat and local_path.name in _LIVE_BAT_NAMES and not _is_broken_live_bat(local_path):
             continue
         local_hash = hashlib.sha256(local_path.read_bytes()).hexdigest()[:16]
         if local_hash != remote_hash:
@@ -113,7 +124,7 @@ def sync_from_gateway(
     try:
         with opener.open(req, timeout=max(timeout, 25.0)) as resp:
             zbytes = resp.read()
-        updated = apply_sync_bundle(root, zbytes)
+        updated = apply_sync_bundle(root, zbytes, include_live_bat=include_live_bat)
         return True, updated, f"已从宿主机增量更新 {len(updated)} 个文件"
     except Exception as exc:
         return False, [], f"拉取更新包失败: {exc}"
@@ -121,8 +132,10 @@ def sync_from_gateway(
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    origin = sys.argv[1] if len(sys.argv) > 1 else ""
-    ok, updated, msg = sync_from_gateway(root, origin)
+    args = [a for a in sys.argv[1:] if a]
+    include_bat = "--include-bat" in args
+    origin = next((a for a in args if not a.startswith("--")), "")
+    ok, updated, msg = sync_from_gateway(root, origin, include_live_bat=include_bat)
     prefix = "[sync]" if ok else "[sync 跳过]"
     print(f"{prefix} {msg}", flush=True)
     for rel in updated[:15]:

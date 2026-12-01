@@ -19,22 +19,23 @@ echo [%date% %time%] 正在启动微信机器人主进程...
 echo [%date% %time%] [vm-watchdog] 启动 main.py --channel wx4 >> "logs\vm_watchdog.log"
 python main.py --channel wx4
 set "RC=!errorlevel!"
-if "!RC!"=="0" (
-    echo [%date% %time%] 机器人已正常退出。
-    goto :end
-)
-if "!RC!"=="42" (
-    echo.
-    echo [%date% %time%] [热更新] 收到 /update 重启指令，1 秒后自动拉起最新版本...
-    echo [%date% %time%] [vm-watchdog] 收到 /update (exit=42)，立即重启 >> "logs\vm_watchdog.log"
-    timeout /t 1 /nobreak >nul
-    goto :watchdog_loop
-)
+if "!RC!"=="0" goto :normal_exit
+if "!RC!"=="42" goto :hot_update
+
 echo.
-echo [%date% %time%] [看门狗] 检测到进程异常退出 (exit=!RC!)，5 秒后自动重启...
+echo [%date% %time%] [看门狗] 检测到进程异常退出 exit=!RC!，5 秒后自动重启...
 echo [%date% %time%] [vm-watchdog] 异常退出 exit=!RC!，5秒后自动重启 >> "logs\vm_watchdog.log"
 timeout /t 5 /nobreak >nul
 goto :watchdog_loop
 
+:hot_update
+echo.
+echo [%date% %time%] [热更新] 收到 /update 重启指令，1 秒后自动拉起最新版本...
+echo [%date% %time%] [vm-watchdog] 收到 /update exit=42，立即重启 >> "logs\vm_watchdog.log"
+timeout /t 1 /nobreak >nul
+goto :watchdog_loop
+
+:normal_exit
+echo [%date% %time%] 机器人已正常退出。
 :end
 pause

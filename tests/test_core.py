@@ -1030,6 +1030,11 @@ class TestCore(unittest.TestCase):
             updated = apply_sync_bundle(vm, buf.getvalue())
             self.assertEqual(updated, ["bot/demo.py"])
             self.assertEqual(bat.read_text(encoding="utf-8"), "OLD_BAT")
+            # 旧版含 cmd 括号语法错误 `(exit=42)` 的看门狗脚本应自动一次性自愈修复
+            bat.write_text("if \"!RC!\"==\"42\" (\n echo 收到 /update (exit=42)\n)", encoding="utf-8")
+            repaired = apply_sync_bundle(vm, buf.getvalue())
+            self.assertIn("scripts/vm_guest/虚拟机启动微信机器人.bat", repaired)
+            self.assertEqual(bat.read_text(encoding="utf-8"), "NEW_BAT")
 
             # 5. 主动搭话与 wx4 切窗严禁去微信搜索框查 local_user 或白名单外会话
             import datetime

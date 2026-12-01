@@ -35,10 +35,12 @@ def _harden_windows_runtime() -> None:
 
 
 def setup_logging(root_dir: Path, to_console: bool = True) -> None:
+    from logging.handlers import RotatingFileHandler
+
     log_dir = root_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-    fh = logging.FileHandler(log_dir / "bot.log", encoding="utf-8")
+    fh = RotatingFileHandler(log_dir / "bot.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     handlers: list[logging.Handler] = [fh]
     if to_console:

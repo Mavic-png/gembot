@@ -17,7 +17,15 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from control_ops import ROOT_DIR, get_status, run_ps_script, save_dotenv_key
+from control_ops import (
+    ROOT_DIR,
+    get_status,
+    run_ps_script,
+    save_dotenv_key,
+    set_audio_override,
+    set_default_timbre,
+    set_primary_model,
+)
 
 UI_DIR = SCRIPT_DIR / "ui"
 ASSETS_DIR = ROOT_DIR / "assets"
@@ -102,7 +110,7 @@ class ConsoleState:
         steps_map = {
             "start": [("start.ps1", extra_args, extra_env)],
             "stop": [("stop.ps1", extra_args, extra_env)],
-            "restart_gateway": [("stop.ps1", ["-SkipVm"], {}), ("start.ps1", ["-SkipVm"], {})],
+            "restart_gateway": [("stop.ps1", ["-SkipVm", "-KeepAudio"], {}), ("start.ps1", ["-SkipVm"], {})],
             "open_vm": [("open_vm_gui.ps1", [], {})],
         }
         steps = steps_map[action]
@@ -171,6 +179,31 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                     str(data.get("vm_password") or ""), bool(data.get("save_password")),
                 )
                 self._send_bytes(json.dumps({"ok": ok}).encode("utf-8"), "application/json")
+            elif u.path == "/api/model":
+                ok, msg = set_primary_model(str(data.get("model") or ""), ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "err")
+                state.refresh_now()
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/timbre":
+                ok, msg = set_default_timbre(str(data.get("timbre") or ""), ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "err")
+                state.refresh_now()
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/audio":
+                ok, msg = set_audio_override(str(data.get("mode") or "auto"), ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "err")
+                state.refresh_now()
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/open_persona":
+                persona = ROOT_DIR / "config" / "persona.md"
+                if persona.is_file():
+                    os.startfile(str(persona))
+                self._send_bytes(b'{"ok":true}', "application/json")
+            elif u.path == "/api/open_logs":
+                ldir = ROOT_DIR / "logs"
+                ldir.mkdir(parents=True, exist_ok=True)
+                os.startfile(str(ldir))
+                self._send_bytes(b'{"ok":true}', "application/json")
             elif u.path == "/api/open_dir":
                 os.startfile(str(ROOT_DIR))
                 self._send_bytes(b'{"ok":true}', "application/json")
@@ -186,7 +219,28 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
     return srv, port
 
 
+def _acquire_single_instance(title: str) -> object | None:
+    if os.name != "nt":
+        return object()
+    k32 = ctypes.windll.kernel32
+    u32 = ctypes.windll.user32
+    mutex = k32.CreateMutexW(None, False, "Local\\HydrogenGeminiBotConsoleV2")
+    if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        hwnd = u32.FindWindowW(None, title)
+        if hwnd:
+            u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            u32.SetForegroundWindow(hwnd)
+        if mutex:
+            k32.CloseHandle(mutex)
+        return None
+    return mutex
+
+
 def main() -> None:
+    is_shot = "--screenshot" in sys.argv
+    mutex_handle = None if is_shot else _acquire_single_instance("氢基米 控制台")
+    if not is_shot and mutex_handle is None:
+        return
     if os.name == "nt":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Hydrogen.GeminiBot.Console")
@@ -203,9 +257,9 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("氢基米 控制台")
 
-    ico_path = ASSETS_DIR / "hydrogen_anime.ico"
+    ico_path = Path(os.path.expandvars(r"%LOCALAPPDATA%\HydrogenConsole\hydrogen_v2.ico"))
     if not ico_path.is_file():
-        ico_path = ASSETS_DIR / "hydrogen.ico"
+        ico_path = ASSETS_DIR / "hydrogen_anime.ico"
     if ico_path.is_file():
         app.setWindowIcon(QIcon(str(ico_path)))
 
@@ -220,7 +274,7 @@ def main() -> None:
                 self.setWindowIcon(QIcon(str(ico_path)))
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
             self.setAttribute(Qt.WA_TranslucentBackground, True)
-            self.resize(940, 600)
+            self.resize(960, 620)
 
             lay = QVBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)

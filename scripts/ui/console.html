@@ -8,33 +8,59 @@
 <body>
   <div class="shell">
     <div class="stars" aria-hidden="true">
-      <span class="star" style="top:8%;left:6%;animation-delay:0s">✦</span>
-      <span class="star" style="top:14%;left:27%;font-size:10px;animation-delay:1.1s">✧</span>
-      <span class="star" style="top:56%;left:5%;font-size:11px;animation-delay:2.0s">✦</span>
-      <span class="star" style="top:12%;right:14%;font-size:10px;animation-delay:0.7s">✦</span>
-      <span class="star" style="top:42%;right:4%;font-size:9px;animation-delay:1.8s">✧</span>
+      <span class="star" style="top:6%;left:4%;animation-delay:0s">✦</span>
+      <span class="star" style="top:12%;right:14%;font-size:10px;animation-delay:0.8s">✦</span>
+      <span class="star" style="top:46%;right:3%;font-size:9px;animation-delay:1.9s">✧</span>
     </div>
 
-    <aside class="hero">
-      <div class="hero-halo"></div>
-      <img class="standee" src="/assets/kimi_standee.png" alt="氢基米" />
-      <div class="hero-card">
-        <div class="hero-name-row">
-          <img class="hero-avatar" src="/assets/kimi_avatar.png" alt="avatar" />
-          <div>
-            <div class="hero-title">氢基米 · Hydrogen</div>
-            <div class="hero-sub">✦ Gemini 微信陪伴助手</div>
+    <aside class="rail">
+      <div class="portrait-card">
+        <img class="standee" src="/assets/kimi_standee.png" alt="氢基米" />
+        <div class="portrait-fade">
+          <div class="portrait-name">
+            <span>氢基米</span>
+            <span class="portrait-tag">Hydrogen</span>
           </div>
+          <div class="portrait-quote" id="heroQuote">正在同步状态中...</div>
         </div>
-        <div class="hero-quote" id="heroQuote">正在同步状态中，稍等一下哦~</div>
+      </div>
+
+      <div class="gpu-card">
+        <div class="gpu-top">
+          <span id="gpuName">RTX 4070 SUPER</span>
+          <span class="gpu-temp" id="gpuTemp">--°C</span>
+        </div>
+        <div class="gpu-mem" id="gpuMem">-- / 12.0 GB</div>
+        <div class="gpu-bar"><div class="gpu-fill" id="gpuFill"></div></div>
+      </div>
+
+      <div class="rail-head">✦ 快捷工具</div>
+      <div class="rail-links">
+        <button class="rail-btn" id="btnVmGui">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <span>打开虚拟机画面</span>
+        </button>
+        <button class="rail-btn" id="btnPersona">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>编辑人设 persona.md</span>
+        </button>
+        <button class="rail-btn" id="btnOpenLogs">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>
+          <span>打开日志目录</span>
+        </button>
+        <button class="rail-btn" id="btnOpenDir">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+          <span>打开项目目录</span>
+        </button>
       </div>
     </aside>
+
 
     <main class="main">
       <header class="titlebar" id="titlebar">
         <div class="brand-pill">
           <span class="brand-star">✦</span>
-          <span>氢基米控制台 · 宿主机与虚拟机一体管理</span>
+          <span>氢基米 控制台 · 模型 / 语音 / 宿主机一体化中枢</span>
         </div>
         <div class="title-right">
           <div class="global-badge">
@@ -54,57 +80,53 @@
             <svg class="cta-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14Z"/></svg>
             <span>启动氢基米</span>
           </div>
-          <div class="cta-desc">拉起跨网网关 · 看门狗 · 虚拟机与语音</div>
+          <div class="cta-desc">拉起跨网网关 · 看门狗 · 虚拟机</div>
         </button>
         <button class="cta cta-stop" id="btnStop">
           <div class="cta-top">
             <svg class="cta-ico" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
             <span>停止氢基米</span>
           </div>
-          <div class="cta-desc">停看门狗 · 挂起释放内存 · 安全收尾</div>
+          <div class="cta-desc">停看门狗 · 挂起释放内存</div>
+        </button>
+        <button class="cta cta-gw" id="btnRestartGw">
+          <div class="cta-top">
+            <svg class="cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            <span>仅重启网关</span>
+          </div>
+          <div class="cta-desc">保留语音显存 · 2 秒快重</div>
         </button>
       </section>
 
-      <section class="tools-row">
-        <button class="tool-btn accent" id="btnRestartGw">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          <span>仅重启网关</span>
-        </button>
-        <button class="tool-btn" id="btnVmGui">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-          <span>打开虚拟机画面</span>
-        </button>
-        <button class="tool-btn" id="btnOpenDir">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-          <span>打开项目目录</span>
-        </button>
+      <section class="ctrl-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title"><span>✦</span><span>AI 对话主力模型</span></div>
+            <div class="panel-sub" id="modelCurLabel">--</div>
+          </div>
+          <div class="model-grid" id="modelGrid"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title"><span>♪</span><span>语音显存与默认音色</span></div>
+            <div class="panel-sub" id="qhRange">01:00-08:00</div>
+          </div>
+          <div class="seg">
+            <button class="seg-btn" id="segAuto" data-mode="auto">自动作息</button>
+            <button class="seg-btn mode-on" id="segOn" data-mode="on">强制开启</button>
+            <button class="seg-btn mode-off" id="segOff" data-mode="off">休眠省显存</button>
+          </div>
+          <div class="timbre-wrap" id="timbreWrap"></div>
+        </div>
       </section>
 
-      <section class="grid">
-        <div class="card">
-          <div class="card-label"><span>跨网网关</span><span class="card-port" id="gwPort">:8142</span></div>
-          <div class="card-val"><span class="dot" id="dGw"></span><span id="tGw">检测中</span></div>
-        </div>
-        <div class="card">
-          <div class="card-label"><span>后台看门狗</span><span class="card-port">Watchdog</span></div>
-          <div class="card-val"><span class="dot" id="dWd"></span><span id="tWd">检测中</span></div>
-        </div>
-        <div class="card">
-          <div class="card-label"><span>VMware 虚拟机</span><span class="card-port">Win11</span></div>
-          <div class="card-val"><span class="dot" id="dVm"></span><span id="tVm">检测中</span></div>
-        </div>
-        <div class="card">
-          <div class="card-label"><span>Breeze 语音</span><span class="card-port">:8137</span></div>
-          <div class="card-val"><span class="dot" id="dBr"></span><span id="tBr">检测中</span></div>
-        </div>
-        <div class="card">
-          <div class="card-label"><span>RVC 变声</span><span class="card-port">:8141</span></div>
-          <div class="card-val"><span class="dot" id="dRv"></span><span id="tRv">检测中</span></div>
-        </div>
-        <div class="card">
-          <div class="card-label"><span>省显存模式</span><span class="card-port" id="qhRange">01-08点</span></div>
-          <div class="card-val"><span class="dot" id="dQh"></span><span id="tQh">检测中</span></div>
-        </div>
+      <section class="svc-strip">
+        <div class="svc"><div class="svc-top"><span>跨网网关</span><span id="gwPort">:8142</span></div><div class="svc-val"><span class="dot" id="dGw"></span><span id="tGw">--</span></div></div>
+        <div class="svc"><div class="svc-top"><span>看门狗</span><span>Host</span></div><div class="svc-val"><span class="dot" id="dWd"></span><span id="tWd">--</span></div></div>
+        <div class="svc"><div class="svc-top"><span>虚拟机</span><span>VM</span></div><div class="svc-val"><span class="dot" id="dVm"></span><span id="tVm">--</span></div></div>
+        <div class="svc"><div class="svc-top"><span>Breeze</span><span>:8137</span></div><div class="svc-val"><span class="dot" id="dBr"></span><span id="tBr">--</span></div></div>
+        <div class="svc"><div class="svc-top"><span>RVC</span><span>:8141</span></div><div class="svc-val"><span class="dot" id="dRv"></span><span id="tRv">--</span></div></div>
       </section>
 
       <section class="log-box">
@@ -124,9 +146,9 @@
       <input type="password" id="pwdInput" placeholder="输入虚拟机加密密码" />
       <label><input type="checkbox" id="pwdSave" checked />记住密码到 .env（下次一键免输）</label>
       <div class="modal-actions">
-        <button class="tool-btn accent" id="pwdOk">确认操作虚拟机</button>
-        <button class="tool-btn" id="pwdSkip">仅操作宿主机</button>
-        <button class="tool-btn" id="pwdCancel" style="flex:0.6">取消</button>
+        <button class="m-btn primary" id="pwdOk">确认操作虚拟机</button>
+        <button class="m-btn" id="pwdSkip">仅操作宿主机</button>
+        <button class="m-btn" id="pwdCancel" style="flex:0.55">取消</button>
       </div>
     </div>
   </div>

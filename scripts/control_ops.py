@@ -149,6 +149,8 @@ def get_status(root: Path = ROOT_DIR) -> dict:
     vm_enabled = env.get("VMWARE_ENABLED", "").lower() == "true"
     vmx_path = env.get("VMWARE_VMX", "")
     quiet, quiet_label = is_quiet_hours(root)
+    cur_model, models = _read_models_list(root)
+    cur_timbre, timbres = _read_voice_timbres(root)
     return {
         "gateway_port": gw_port,
         "gateway": port_open(gw_port),
@@ -162,6 +164,12 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "vm_only": env.get("VMWARE_ONLY", "true").lower() != "false",
         "quiet": quiet,
         "quiet_label": quiet_label,
+        "audio_mode": get_audio_override(root),
+        "current_model": cur_model,
+        "models": models,
+        "timbre": cur_timbre,
+        "timbres": timbres,
+        "gpu": query_gpu_info(),
     }
 
 
@@ -204,3 +212,158 @@ def run_ps_script(
         if line and on_line:
             on_line(line)
     return proc.wait()
+
+
+_GPU_CACHE: tuple[float, dict] = (0.0, {})
+_PRESET_MODELS = [
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-neon-low",
+    "gemini-3.6-flash-low",
+    "gemini-3.1-pro-low",
+    "gemini-3.1-pro-high",
+]
+_DEFAULT_TIMBRE_KWS = ("默认音色", "换回原来", "恢复音色")
+
+
+def query_gpu_info() -> dict:
+    global _GPU_CACHE
+    now = _dt.datetime.now().timestamp()
+    if now - _GPU_CACHE[0] < 6.0 and _GPU_CACHE[1]:
+        return _GPU_CACHE[1]
+    try:
+        p = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2.5, check=False, creationflags=CREATE_NO_WINDOW,
+        )
+        line = (p.stdout or "").strip().splitlines()[0]
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) >= 4:
+            info = {
+                "name": parts[0].replace("NVIDIA GeForce ", ""),
+                "vram_used_mb": int(float(parts[1])),
+                "vram_total_mb": int(float(parts[2])),
+                "temp_c": int(float(parts[3])),
+            }
+            _GPU_CACHE = (now, info)
+            return info
+    except Exception:
+        pass
+    return _GPU_CACHE[1] if _GPU_CACHE[1] else {}
+
+
+def get_audio_override(root: Path = ROOT_DIR) -> str:
+    f = root / "data" / "audio_override.flag"
+    if not f.is_file():
+        return "auto"
+    raw = f.read_text(encoding="ascii", errors="ignore").strip().splitlines()
+    if not raw:
+        return "auto"
+    parts = raw[0].strip().split("|")
+    mode = parts[0].lower()
+    if len(parts) >= 2 and parts[1].isdigit():
+        if _dt.datetime.now().timestamp() > int(parts[1]):
+            f.unlink(missing_ok=True)
+            return "auto"
+    return mode if mode in ("on", "off") else "auto"
+
+
+def set_audio_override(mode: str, root: Path = ROOT_DIR) -> tuple[bool, str]:
+    m = (mode or "auto").strip().lower()
+    data_dir = root / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    flag = data_dir / "audio_override.flag"
+    if m == "auto":
+        flag.unlink(missing_ok=True)
+        return True, "已切回「自动作息」（01:00–08:00 休眠省显存，08:00 自动唤醒）。"
+    if m in ("on", "off"):
+        expire = int(_dt.datetime.now().timestamp() + 14400)
+        flag.write_text(f"{m}|{expire}\n", encoding="ascii")
+        tip = "强制开启音频（有效期 4 小时），看门狗约 15 秒内后台加载 Breeze + RVC。" if m == "on" else "休眠省显存（有效期 4 小时），看门狗约 15 秒内释放 Breeze + RVC 显存。"
+        return True, f"已切换语音模式：{tip}"
+    return False, f"无效模式：{mode}"
+
+
+def _read_models_list(root: Path = ROOT_DIR) -> tuple[str, list[str]]:
+    env = read_dotenv(root)
+    configured = [x.strip() for x in (env.get("AGY_MODELS") or "").split(",") if x.strip()]
+    merged: list[str] = []
+    for m in configured + _PRESET_MODELS:
+        if m not in merged:
+            merged.append(m)
+    current = configured[0] if configured else merged[0]
+    return current, merged
+
+
+def set_primary_model(model_name: str, root: Path = ROOT_DIR) -> tuple[bool, str]:
+    target = (model_name or "").strip()
+    if not target:
+        return False, "模型名不能为空"
+    env = read_dotenv(root)
+    existing = [x.strip() for x in (env.get("AGY_MODELS") or "").split(",") if x.strip()]
+    reordered = [target] + [m for m in existing if m != target]
+    save_dotenv_key("AGY_MODELS", ",".join(reordered), root)
+
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if port_open(gw_port):
+        import urllib.request
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{gw_port}/host/control",
+            data=json.dumps({"action": "set_model", "model": target}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with opener.open(req, timeout=3.0) as resp:
+                if resp.status == 200:
+                    return True, f"主力模型已实时热切为「{target}」并写入 .env（下条消息即刻生效）。"
+        except Exception:
+            return True, f"已写入 .env 主力模型「{target}」；当前运行中的旧版网关需点一次「仅重启网关」立即生效。"
+    return True, f"已保存主力模型为「{target}」（下次启动网关自动生效）。"
+
+
+def _read_voice_timbres(root: Path = ROOT_DIR) -> tuple[str, list[str]]:
+    for rel in ("config/voice_style.json", "scripts/vm_guest/voice_style.vm.json"):
+        p = root / rel
+        if p.is_file():
+            try:
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                profs = obj.get("timbre_profiles") or {}
+                if isinstance(profs, dict) and profs:
+                    return str(obj.get("default_timbre") or next(iter(profs))), list(profs.keys())
+            except Exception:
+                pass
+    return "温柔", ["温柔", "甜美", "御姐", "少萝", "少女", "低音", "高松灯"]
+
+
+def set_default_timbre(timbre_name: str, root: Path = ROOT_DIR) -> tuple[bool, str]:
+    target = (timbre_name or "").strip()
+    rvc_stem = ""
+    updated_files = 0
+    for rel in ("config/voice_style.json", "scripts/vm_guest/voice_style.vm.json"):
+        p = root / rel
+        if not p.is_file():
+            continue
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        profs = obj.get("timbre_profiles") or {}
+        if target not in profs:
+            return False, f"未知音色：{target}"
+        obj["default_timbre"] = target
+        rvc_stem = str(profs[target].get("rvc_model") or "")
+        for name, cfg in profs.items():
+            kws = [k for k in (cfg.get("keywords") or []) if k not in _DEFAULT_TIMBRE_KWS]
+            if name == target:
+                kws.extend(_DEFAULT_TIMBRE_KWS)
+            cfg["keywords"] = kws
+        p.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        updated_files += 1
+
+    if rvc_stem:
+        rvc_root = Path(r"F:\rvc\RVC20240604Nvidia\Nv Sheng")
+        if rvc_root.is_dir():
+            for pth in rvc_root.rglob(f"{rvc_stem}.pth"):
+                save_dotenv_key("VOICE_RVC_MODEL", str(pth), root)
+                break
+    return True, f"默认音色已切换为「{target}」（已同步宿主机与虚拟机配置共 {updated_files} 份；虚拟机发 /update 即生效）。"

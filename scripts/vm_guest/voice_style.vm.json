@@ -36,10 +36,10 @@
   "convert_to_mp3": false,
   "output_dir": "data/voice_out",
   "max_cached_files": 50,
-  "default_timbre": "甜美",
+  "default_timbre": "温柔",
   "timbre_profiles": {
-    "甜美": {"rvc_model": "tianmei", "tone": "活泼", "pitch": 0, "keywords": ["甜美一点", "甜美音", "默认音色", "换回原来", "恢复音色"]},
-    "温柔": {"rvc_model": "wenrou_shaonv14", "tone": "温柔", "pitch": 0, "keywords": ["温柔一点", "温柔点", "温柔音", "轻声说", "哄哄我", "换温柔"]},
+    "甜美": {"rvc_model": "tianmei", "tone": "活泼", "pitch": 0, "keywords": ["甜美一点", "甜美音", "换甜美"]},
+    "温柔": {"rvc_model": "wenrou_shaonv14", "tone": "温柔", "pitch": 0, "keywords": ["温柔一点", "温柔点", "温柔音", "轻声说", "哄哄我", "换温柔", "默认音色", "换回原来", "恢复音色"]},
     "御姐": {"rvc_model": "yujie2", "tone": "冷淡", "pitch": -1, "keywords": ["御姐音", "御姐一点", "姐姐音", "成熟一点", "高冷一点"]},
     "少萝": {"rvc_model": "shaoluo", "tone": "撒娇", "pitch": 1, "keywords": ["萝莉音", "少萝", "奶一点", "可爱一点", "撒娇音"]},
     "少女": {"rvc_model": "shaonvyin", "tone": "开心", "pitch": 0, "keywords": ["少女音", "元气一点"]},

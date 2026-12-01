@@ -1,5 +1,5 @@
 ﻿# Gemini 微信机器人 - 一键停止脚本（仅停止本目录进程，绝不影响 PC 微信与 QQ 机器人）
-param([switch]$StopAudio, [switch]$NoPause, [switch]$SkipVm)
+param([switch]$StopAudio, [switch]$NoPause, [switch]$SkipVm, [switch]$KeepAudio)
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -88,21 +88,25 @@ $qqAlive = (Port-Owner 6185) -gt 0
 $breezeFlag = Join-Path $DataDir 'breeze_started.flag'
 $rvcFlag = Join-Path $DataDir 'rvc_started.flag'
 
-if ($StopAudio -or (-not $qqAlive -and (Test-Path $breezeFlag))) {
-    $p8137 = Port-Owner 8137
-    if ($p8137 -gt 0) {
-        Stop-Process -Id $p8137 -Force -ErrorAction SilentlyContinue
-        Write-Host '  [停止] Breeze TTS (:8137)' -ForegroundColor Yellow
+if ($KeepAudio) {
+    Write-Host '  [保留] 保持 Breeze/RVC 音频模型常驻显存，省去重新加载' -ForegroundColor DarkGray
+} else {
+    if ($StopAudio -or (-not $qqAlive -and (Test-Path $breezeFlag))) {
+        $p8137 = Port-Owner 8137
+        if ($p8137 -gt 0) {
+            Stop-Process -Id $p8137 -Force -ErrorAction SilentlyContinue
+            Write-Host '  [停止] Breeze TTS (:8137)' -ForegroundColor Yellow
+        }
+        Remove-Item $breezeFlag -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item $breezeFlag -Force -ErrorAction SilentlyContinue
-}
-if ($StopAudio -or (-not $qqAlive -and (Test-Path $rvcFlag))) {
-    $p8141 = Port-Owner 8141
-    if ($p8141 -gt 0) {
-        Stop-Process -Id $p8141 -Force -ErrorAction SilentlyContinue
-        Write-Host '  [停止] RVC 换声服务 (:8141)' -ForegroundColor Yellow
+    if ($StopAudio -or (-not $qqAlive -and (Test-Path $rvcFlag))) {
+        $p8141 = Port-Owner 8141
+        if ($p8141 -gt 0) {
+            Stop-Process -Id $p8141 -Force -ErrorAction SilentlyContinue
+            Write-Host '  [停止] RVC 换声服务 (:8141)' -ForegroundColor Yellow
+        }
+        Remove-Item $rvcFlag -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item $rvcFlag -Force -ErrorAction SilentlyContinue
 }
 $gwFlag = Join-Path $DataDir 'gateway_started.flag'
 $gwPort = 8142

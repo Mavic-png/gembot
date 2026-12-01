@@ -472,7 +472,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
-                ok, msg, should_exit = handle_host_control(str(req_obj.get("action") or ""))
+                act = str(req_obj.get("action") or "").strip().lower()
+                if act == "set_model":
+                    target_m = str(req_obj.get("model") or "").strip()
+                    if not target_m:
+                        self._send(400, json.dumps({"ok": False, "message": "缺少 model 参数"}, ensure_ascii=False).encode("utf-8"), "application/json")
+                        return
+                    llm = _get_agy_llm()
+                    chosen = llm.set_primary_model(target_m)
+                    print(f"[host-gateway] 热切换主力模型 -> {chosen} (候选链: {llm.models})", flush=True)
+                    body = json.dumps({"ok": True, "model": chosen, "models": list(llm.models), "message": f"网关已实时切换主力模型为 {chosen}"}, ensure_ascii=False).encode("utf-8")
+                    self._send(200, body, "application/json")
+                    return
+                ok, msg, should_exit = handle_host_control(act)
                 body = json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8")
                 self._send(200 if ok else 400, body, "application/json")
                 if should_exit:

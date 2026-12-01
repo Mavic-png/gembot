@@ -396,28 +396,39 @@ def main() -> None:
         tray = QSystemTrayIcon(app_icon, app)
         tray.setToolTip("氢基米 控制台（双击打开 / 右键快捷控制）")
         menu = QMenu()
+        menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WA_TranslucentBackground, True)
         menu.setStyleSheet(
-            "QMenu{background:#12152f;color:#eef2ff;border:1px solid #4c4688;padding:4px;font-family:'Microsoft YaHei UI';font-size:12px;}"
-            "QMenu::item{padding:6px 18px;border-radius:6px;}QMenu::item:selected{background:#5b5ef5;color:#fff;}"
-            "QMenu::separator{height:1px;background:#2b2f58;margin:4px 8px;}"
+            "QMenu{"
+            "background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(13,16,38,244),stop:1 rgba(24,20,54,244));"
+            "color:#e8ecff;border:1px solid rgba(196,181,253,92);border-radius:14px;"
+            "padding:7px 5px;font-family:'Microsoft YaHei UI';font-size:12px;"
+            "}"
+            "QMenu::item{padding:7px 18px 7px 14px;margin:2px 4px;border-radius:8px;background:transparent;}"
+            "QMenu::item:selected{"
+            "background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 rgba(108,92,255,225),stop:1 rgba(56,189,248,205));"
+            "color:#ffffff;"
+            "}"
+            "QMenu::separator{height:1px;background:rgba(182,166,255,44);margin:5px 12px;}"
         )
+
         def _add_act(label: str, fn) -> None:
             a = QAction(label, menu)
             a.triggered.connect(fn)
             menu.addAction(a)
 
-        _add_act("✦ 打开氢基米控制台", win.reveal)
+        _add_act("✦  打开氢基米控制台", win.reveal)
         menu.addSeparator()
-        _add_act("▶ 启动氢基米（含虚拟机）", lambda: state.start_action("start", False, "", False))
-        _add_act("↻ 仅重启网关（保显存）", lambda: state.start_action("restart_gateway", False, "", False))
-        _add_act("■ 停止氢基米", lambda: state.start_action("stop", False, "", False))
+        _add_act("▶  启动氢基米", lambda: state.start_action("start", False, "", False))
+        _add_act("↻  仅重启网关 · 保显存", lambda: state.start_action("restart_gateway", False, "", False))
+        _add_act("■  停止氢基米", lambda: state.start_action("stop", False, "", False))
         menu.addSeparator()
-        _add_act("🎮 打游戏模式（休眠省 6.5G 显存）", lambda: (state.add_log(set_audio_override("off", ROOT_DIR)[1], "ok"), state.refresh_now()))
-        _add_act("♪ 恢复自动作息语音", lambda: (state.add_log(set_audio_override("auto", ROOT_DIR)[1], "ok"), state.refresh_now()))
-        _add_act("💬 群聊切为：自由畅聊", lambda: (state.add_log(save_group_settings({"group_at_only": False}, ROOT_DIR)[1], "ok"), state.refresh_now()))
-        _add_act("🔕 群聊切为：仅 @ 回复", lambda: (state.add_log(save_group_settings({"group_at_only": True}, ROOT_DIR)[1], "ok"), state.refresh_now()))
+        _add_act("☾  游戏省显存 · 休眠语音", lambda: (state.add_log(set_audio_override("off", ROOT_DIR)[1], "ok"), state.refresh_now()))
+        _add_act("♪  恢复自动作息语音", lambda: (state.add_log(set_audio_override("auto", ROOT_DIR)[1], "ok"), state.refresh_now()))
+        _add_act("◎  群聊 · 自由畅聊", lambda: (state.add_log(save_group_settings({"group_at_only": False}, ROOT_DIR)[1], "ok"), state.refresh_now()))
+        _add_act("○  群聊 · 仅 @ 回复", lambda: (state.add_log(save_group_settings({"group_at_only": True}, ROOT_DIR)[1], "ok"), state.refresh_now()))
         menu.addSeparator()
-        _add_act("彻底退出控制台（不影响后台机器人）", lambda: (tray.hide(), app.quit()))
+        _add_act("×  退出控制台", lambda: (tray.hide(), app.quit()))
         tray.setContextMenu(menu)
         tray.activated.connect(lambda r: win.reveal() if r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
         tray.show()

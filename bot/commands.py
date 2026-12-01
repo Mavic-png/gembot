@@ -153,8 +153,8 @@ def handle_command(
         channel.set_group_free_chat(target_chat, enable)
         if enable:
             if is_group and target_chat == session_id:
-                return "火力全开 desuwa！本小姐接管全场了，不用 @ 尽管放马过来吧~ 🔥（发 /回家睡觉 切回仅 @ 回复）"
-            return f"收到！已在群「{target_chat}」开启火力全开模式（免 @ 无差别对话）🔥"
+                return "收到，暴力了啊"
+            return f"收到，暴力了啊（群「{target_chat}」已开启无差别对话）"
         if is_group and target_chat == session_id:
             return "呼……累死本小姐了，回家睡觉去了 💤 已切回仅 @ 回复模式（有事再 @ 我）"
         return f"好啦，已让本小姐在群「{target_chat}」回家睡觉 💤（切回仅 @ 回复）"

@@ -1455,7 +1455,7 @@ class TestCore(unittest.TestCase):
                 session_id="顶级被杀者", text="/火力全开", config=cfg, memory=mem, voice=vp,
                 provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=True,
             )
-            self.assertIn("火力全开", on_reply or "")
+            self.assertEqual(on_reply, "收到，暴力了啊")
             self.assertTrue(wx.is_group_free_chat("顶级被杀者"))
             self.assertFalse(wx.is_group_free_chat("备用群"))
             self.assertTrue(wx._should_accept("顶级被杀者", "群友A", "晚上打瓦吗", is_group_hint=True)[0])

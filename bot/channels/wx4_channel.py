@@ -35,6 +35,7 @@ _FOLLOWUP_PLACEHOLDERS = frozenset({
     "（在群里@了你一下）", "（引用回复了你）",
     "[发送了一张图片]", "[发送了一个表情包]", "[发送了一条语音消息]", "[发送了一段视频]",
 })
+_GROUP_HOT_TOGGLE_CMDS = frozenset({"/火力全开", "/回家睡觉"})
 _CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康", "zmjjkk", "cxy", "基米", "氢基米", "克娘", "deepseek", "十连跪", "排位连跪")
 
 
@@ -216,6 +217,7 @@ class WX4DesktopChannel(BaseChannel):
         self._pat_last_at: dict[str, float] = {}
         self._group_last_chime: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
+        self._group_free_chat: dict[str, bool] = {}
         self._group_logger: Any = None
         self._ui_executor: ThreadPoolExecutor | None = None
         self._ui_com_inited: bool = False
@@ -379,6 +381,18 @@ class WX4DesktopChannel(BaseChannel):
     def group_message_seq(self, session_id: str) -> int:
         return self._group_msg_seq.get(session_id, 0)
 
+    def is_group_free_chat(self, chat_name: str) -> bool:
+        """返回指定群聊当前是否处于「火力全开」（免 @ 无差别对话）模式。"""
+        if chat_name in self._group_free_chat:
+            return self._group_free_chat[chat_name]
+        return not self.group_at_only
+
+    def set_group_free_chat(self, chat_name: str, enabled: bool) -> bool:
+        """按群热切换无差别对话（True=火力全开，False=仅 @ 回复）。"""
+        self._group_free_chat[chat_name] = bool(enabled)
+        logger.info("[wx4] 群聊「%s」已热切换为：%s", chat_name, "火力全开(免@无差别)" if enabled else "回家睡觉(仅@回复)")
+        return self._group_free_chat[chat_name]
+
     def _should_group_chime_in(
         self, chat_name: str, text: str, *, now_ts: float | None = None, roll: float | None = None
     ) -> bool:
@@ -450,6 +464,7 @@ class WX4DesktopChannel(BaseChannel):
         *,
         is_group_hint: bool | None = None,
         is_reply_to_self: bool = False,
+        sender_id: str = "",
     ) -> tuple[bool, str, bool]:
         if sender in {"Self", "SYS", "Time", "Recall"}:
             return False, text, False
@@ -457,15 +472,25 @@ class WX4DesktopChannel(BaseChannel):
             return False, text, False
         is_group = is_group_hint if is_group_hint is not None else (sender != chat_name and bool(sender))
         cleaned = _GROUP_PREFIX_RE.sub("", text or "").strip()
-        if is_group and self.group_at_only and self.self_name:
-            # 微信群 @ 后面常带特殊四分之一空格 \u2005 或普通空格；若直接引用回复机器人自己也自动放行
-            aliases = [f"@{self.self_name}\u2005", f"@{self.self_name} ", f"@{self.self_name}"]
-            mentioned = any(tag in cleaned for tag in aliases)
-            if not mentioned and not is_reply_to_self:
-                return False, cleaned, True
+        aliases = [f"@{self.self_name}\u2005", f"@{self.self_name} ", f"@{self.self_name}"] if self.self_name else []
+        mentioned = bool(is_group and aliases and any(tag in cleaned for tag in aliases))
+        if mentioned:
             for tag in aliases:
                 cleaned = cleaned.replace(tag, "")
             cleaned = cleaned.strip() or ("（引用回复了你）" if is_reply_to_self else "（在群里@了你一下）")
+        at_only = not self.is_group_free_chat(chat_name)
+        if is_group and at_only and self.self_name:
+            # 群聊直发 /火力全开 或 /回家睡觉 免 @ 放行（配置了 ADMIN_USERS 时仅放行管理员，防损友刷屏）
+            cmd_head = cleaned.split(maxsplit=1)[0] if cleaned else ""
+            is_hot_toggle = cmd_head in _GROUP_HOT_TOGGLE_CMDS
+            if is_hot_toggle:
+                admins = {u.strip().lower() for u in (self.config.admin_users or []) if u and u.strip()}
+                cands = {x.strip().lower() for x in (sender, sender_id) if x and x.strip()}
+                is_hot_toggle = (not admins) or bool(cands & admins)
+            if not mentioned and not is_reply_to_self and not is_hot_toggle:
+                return False, cleaned, True
+            if is_reply_to_self and not cleaned:
+                cleaned = "（引用回复了你）"
         return bool(cleaned), cleaned, is_group
 
     @staticmethod
@@ -884,7 +909,12 @@ class WX4DesktopChannel(BaseChannel):
                     (time.time(), svrid, sender, rc_txt[:140])
                 )
         ok, cleaned, final_group = self._should_accept(
-            chat_name, sender, content, is_group_hint=is_group, is_reply_to_self=is_reply_to_self
+            chat_name,
+            sender,
+            content,
+            is_group_hint=is_group,
+            is_reply_to_self=is_reply_to_self,
+            sender_id=str(getattr(msg, "sender_wxid", "") or ""),
         )
         if final_group:
             self._group_msg_seq[chat_name] = self._group_msg_seq.get(chat_name, 0) + 1

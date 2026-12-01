@@ -1417,6 +1417,85 @@ class TestCore(unittest.TestCase):
             )
         )
 
+    def test_group_hot_toggle_firepower_and_sleep(self) -> None:
+        from bot.channels.wx4_channel import WX4DesktopChannel
+        from bot.commands import handle_command
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(
+                root_dir=root,
+                db_path=root / "t.db",
+                admin_users=["xw"],
+                wx4_listen_chats=["顶级被杀者", "备用群", "xw"],
+                wx4_group_at_only=True,
+                wx4_self_name="hydrogen",
+            )
+            wx = WX4DesktopChannel(cfg)
+            mem = MemoryStore(cfg.db_path)
+            vp = VoicePipeline(cfg)
+
+            # 默认仅 @ 模式：普通群聊被拦，非管理员直发 /火力全开被拦，管理员直发 /火力全开免 @ 放行
+            self.assertFalse(wx._should_accept("顶级被杀者", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
+            self.assertFalse(wx._should_accept("顶级被杀者", "群友A", "/火力全开", is_group_hint=True)[0])
+            ok_cmd, cleaned_cmd, _ = wx._should_accept("顶级被杀者", "xw", "/火力全开", is_group_hint=True)
+            self.assertTrue(ok_cmd)
+            self.assertEqual(cleaned_cmd, "/火力全开")
+
+            # 非管理员带 @ 调指令仍被权限拦截
+            deny = handle_command(
+                session_id="顶级被杀者", text="/火力全开", config=cfg, memory=mem, voice=vp,
+                provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="群友A", is_group=True,
+            )
+            self.assertIn("谁啊", deny or "")
+            self.assertFalse(wx.is_group_free_chat("顶级被杀者"))
+
+            # 管理员群内发 /火力全开 -> 本群免 @ 放行，其他群互不影响
+            on_reply = handle_command(
+                session_id="顶级被杀者", text="/火力全开", config=cfg, memory=mem, voice=vp,
+                provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=True,
+            )
+            self.assertIn("火力全开", on_reply or "")
+            self.assertTrue(wx.is_group_free_chat("顶级被杀者"))
+            self.assertFalse(wx.is_group_free_chat("备用群"))
+            self.assertTrue(wx._should_accept("顶级被杀者", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
+            self.assertFalse(wx._should_accept("备用群", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
+
+            # 火力全开下若仍带 @hydrogen，也会自动剥离 @ 前缀，保证指令和正文都干净
+            ok_at_sleep, cleaned_at_sleep, _ = wx._should_accept(
+                "顶级被杀者", "xw", "@hydrogen\u2005/回家睡觉", is_group_hint=True
+            )
+            self.assertTrue(ok_at_sleep)
+            self.assertEqual(cleaned_at_sleep, "/回家睡觉")
+
+            # /status 展示当前群聊模式
+            st = handle_command(
+                session_id="顶级被杀者", text="/status", config=cfg, memory=mem, voice=vp,
+                provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=True,
+            )
+            self.assertIn("火力全开", st or "")
+
+            # 管理员发 /回家睡觉 切回仅 @ 模式；私聊遥控指定群名同样生效
+            off_reply = handle_command(
+                session_id="顶级被杀者", text="/回家睡觉", config=cfg, memory=mem, voice=vp,
+                provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=True,
+            )
+            self.assertIn("回家睡觉", off_reply or "")
+            self.assertFalse(wx.is_group_free_chat("顶级被杀者"))
+            self.assertFalse(wx._should_accept("顶级被杀者", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
+
+            dm_on = handle_command(
+                session_id="xw", text="/火力全开 顶级被杀者", config=cfg, memory=mem, voice=vp,
+                provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=False,
+            )
+            self.assertIn("顶级被杀者", dm_on or "")
+            self.assertTrue(wx.is_group_free_chat("顶级被杀者"))
+            dm_bad = handle_command(
+                session_id="xw", text="/火力全开 不存在的群", config=cfg, memory=mem, voice=vp,
+                provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=False,
+            )
+            self.assertIn("白名单", dm_bad or "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,10 @@ from .memory import MemoryStore
 from .voice import VoicePipeline
 
 
-_ADMIN_ONLY_CMDS = {"/clear", "/forget", "/model", "/meme", "/proactive", "/memory", "/ping", "/update", "/host", "/recall", "/brief"}
+_ADMIN_ONLY_CMDS = {
+    "/clear", "/forget", "/model", "/meme", "/proactive", "/memory",
+    "/ping", "/update", "/host", "/recall", "/brief", "/火力全开", "/回家睡觉",
+}
 
 
 def is_admin_user(
@@ -77,6 +80,8 @@ def handle_command(
             "/tldr [链接] - 「太长不看」文章/B站视频三要点速读\n"
             "/caption <文案> - 给最近/引用的图片现场压字做表情包\n"
             "/recall [on|tease|off] - 开关群撤回抓包模式（管理员）\n"
+            "/火力全开 [群名] - 开启本群免 @ 无差别对话（管理员）\n"
+            "/回家睡觉 [群名] - 切回本群仅 @ 回复模式（管理员）\n"
             "/brief - 立即生成并发送今日毒舌群报（管理员）\n"
             "/host [restart|audio on|audio off|audio auto] - 宿主机体检与远程遥控（管理员）\n"
             "/update [force] - 虚拟机一键同步最新代码并自动重启（管理员）"
@@ -130,6 +135,29 @@ def handle_command(
             return f"当前撤回抓包模式：{getattr(channel, '_recall_mode', 'expose')}（可选：`/recall on` 公开原话 / `/recall tease` 含蓄起哄 / `/recall off` 关闭）"
         mode = channel.set_recall_mode(arg)
         return f"已将撤回抓包模式切换为：{mode}"
+    if cmd in {"/火力全开", "/回家睡觉"}:
+        if channel is None or not hasattr(channel, "set_group_free_chat"):
+            return "当前通道不支持按群切换无差别对话模式"
+        enable = cmd == "/火力全开"
+        if is_group:
+            target_chat = arg or session_id
+        else:
+            if not arg:
+                chats = list(getattr(channel, "listen_chats", None) or [])
+                hint = f"（当前监听：{'、'.join(chats)}）" if chats else ""
+                return f"私聊遥控请指定群名，例如：`{cmd} 顶级被杀者`{hint}，或直接在群里发 `{cmd}`"
+            target_chat = arg
+        listen_chats = list(getattr(channel, "listen_chats", None) or [])
+        if listen_chats and target_chat not in listen_chats:
+            return f"「{target_chat}」不在当前监听白名单（{'、'.join(listen_chats)}）里哦，请核对群名"
+        channel.set_group_free_chat(target_chat, enable)
+        if enable:
+            if is_group and target_chat == session_id:
+                return "火力全开 desuwa！本小姐接管全场了，不用 @ 尽管放马过来吧~ 🔥（发 /回家睡觉 切回仅 @ 回复）"
+            return f"收到！已在群「{target_chat}」开启火力全开模式（免 @ 无差别对话）🔥"
+        if is_group and target_chat == session_id:
+            return "呼……累死本小姐了，回家睡觉去了 💤 已切回仅 @ 回复模式（有事再 @ 我）"
+        return f"好啦，已让本小姐在群「{target_chat}」回家睡觉 💤（切回仅 @ 回复）"
     if cmd == "/sub":
         low = arg.lower()
         if not arg or low in {"list", "列表"}:
@@ -265,10 +293,15 @@ def handle_command(
         auto_mem = memory_extractor.is_enabled(session_id) if memory_extractor else False
         cur_timbre = voice.get_session_timbre(session_id, vconf) if hasattr(voice, "get_session_timbre") else ""
         timbre_txt = f" | 音色: {cur_timbre}" if cur_timbre else ""
+        group_mode_line = ""
+        if is_group and channel is not None and hasattr(channel, "is_group_free_chat"):
+            gmode = "火力全开（免 @ 无差别）" if channel.is_group_free_chat(session_id) else "仅 @ 回复"
+            group_mode_line = f"群聊模式：{gmode}\n"
         return (
             f"通道：{channel_name}\n"
             f"模型后端：{provider_name}\n"
             f"当前模型：{model_info}\n"
+            f"{group_mode_line}"
             f"记忆池：{mem_cnt} 条（自动提炼: {'开启' if auto_mem else '关闭'}）\n"
             f"表情包库：{meme_count} 张\n"
             f"主动搭话：{'开启' if pro_on else '关闭'}\n"

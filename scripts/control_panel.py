@@ -414,9 +414,9 @@ def main() -> None:
             self._tray_notified = False
             self._win_style_patched = False
             self.setWindowTitle("氢基米 控制台")
+            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
             if not app_icon.isNull():
                 self.setWindowIcon(app_icon)
-            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
             self.setAttribute(Qt.WA_TranslucentBackground, True)
             self.resize(960, 690)
 
@@ -466,10 +466,20 @@ def main() -> None:
                         ]
                         u32.LoadImageW.restype = ctypes.c_void_p
                         u32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
-                        for sz, kind in ((256, 1), (32, 0)):
-                            hico = u32.LoadImageW(None, str(ico_path), 1, sz, sz, 0x0010)
-                            if hico:
-                                u32.SendMessageW(hwnd, 0x0080, kind, hico)
+                        set_cls = getattr(u32, "SetClassLongPtrW", None) or u32.SetClassLongW
+                        set_cls.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+                        set_cls.restype = ctypes.c_void_p
+                        h_big = u32.LoadImageW(None, str(ico_path), 1, 0, 0, 0x0010 | 0x0040)
+                        h_sm = u32.LoadImageW(None, str(ico_path), 1, 32, 32, 0x0010)
+                        self._win_hicons = (h_big, h_sm)
+                        if h_big:
+                            u32.SendMessageW(hwnd, 0x0080, 1, h_big)
+                            set_cls(hwnd, -14, h_big)  # GCLP_HICON
+                        if h_sm:
+                            u32.SendMessageW(hwnd, 0x0080, 0, h_sm)
+                            set_cls(hwnd, -34, h_sm)  # GCLP_HICONSM
+                        if not app_icon.isNull():
+                            QTimer.singleShot(80, lambda: self.setWindowIcon(app_icon))
                 except Exception:
                     pass
 

@@ -2078,11 +2078,16 @@ class TestCore(unittest.TestCase):
             txt_hint = format_bili_kb_prompt_hint(root, query_text="刚才刷到大肥鱼了", has_image=False)
             self.assertIn("七海Nana7mi", txt_hint)
 
-            # 墓碑删除 + 双向合并不会复活已删条目
-            ok_del, left = delete_bili_kb_entry(root, "蓝色大肥鱼")
+            # 墓碑删除支持按别名匹配 + 双向合并不会复活已删条目
+            ok_del, left = delete_bili_kb_entry(root, "大肥鱼")
             self.assertTrue(ok_del and len(left) == 0)
             merge_bili_kb_items(root, [{**parsed, "updated_at": parsed["updated_at"] - 10}])
             self.assertEqual(load_bili_kb(root), [])
+
+            # 过去时闲聊绝不误触发「去B站搜」
+            from bot.app import _BILI_LEARN_RE
+            self.assertIsNone(_BILI_LEARN_RE.search("我在B站搜了一下没找到这个视频"))
+            self.assertIsNotNone(_BILI_LEARN_RE.search("去B站搜一下蓝色大肥鱼记住"))
 
             # 端到端：自然语言「去B站搜一下蓝色大肥鱼记住」+ 发图自动带上视觉记忆
             seen_prompts: list[str] = []

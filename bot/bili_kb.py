@@ -116,8 +116,15 @@ def delete_bili_kb_entry(root: Path, topic: str) -> tuple[bool, list[dict[str, A
                 pass
         removed = False
         updated: list[dict[str, Any]] = []
+        exact_hit = any(
+            str(x.get("topic") or "").strip().lower() == key and not x.get("deleted")
+            for x in cur
+        )
         for x in cur:
-            if str(x.get("topic") or "").strip().lower() == key and not x.get("deleted"):
+            t_low = str(x.get("topic") or "").strip().lower()
+            a_lows = {str(a).strip().lower() for a in (x.get("aliases") or [])}
+            is_match = (t_low == key) if exact_hit else (key in a_lows)
+            if is_match and not x.get("deleted"):
                 updated.append({"topic": x["topic"], "deleted": True, "updated_at": time.time()})
                 removed = True
             else:
@@ -181,6 +188,11 @@ def _download_cover_file(pic_url: str, out_path: Path, *, proxy: str = "", timeo
                 rgb.save(out_path, format="JPEG", quality=86)
         except Exception:
             out_path.write_bytes(raw)
+        try:
+            for old in sorted((p for p in out_path.parent.iterdir() if p.is_file()), key=lambda x: x.stat().st_mtime, reverse=True)[60:]:
+                old.unlink(missing_ok=True)
+        except Exception:
+            pass
         return out_path
     except Exception as exc:
         logger.debug("[bili_kb] 封面下载失败 %s: %s", url, exc)
@@ -264,7 +276,7 @@ def build_kb_distill_prompt(keyword: str, videos: list[dict[str, Any]], *, has_u
     )
     blocks: list[str] = [f"要记住的关键词/角色：{keyword}"]
     if has_user_img:
-        blocks.append("（注意：前排附带了用户刚发来的参考图，请重点提取图中角色的外貌特征！）")
+        blocks.append("（注意：第 1 张附带图是用户刚发来的参考图，请优先以用户图中的外貌特征为准；如果下方 B 站视频与用户图明显无关，请忽略无关视频！）")
     for i, v in enumerate(videos[:3], 1):
         det = str(v.get("detail") or "").strip()
         if det:

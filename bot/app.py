@@ -68,9 +68,9 @@ _TEACH_SLANG_RE = re.compile(
 _CAPTION_RE = re.compile(r"(?:帮我)?(?:给(?:这张图|图片|它))?(?:配字|做成表情包|加字)[：:\s]+(.+)")
 _BILI_CUES = ("刷下b站", "刷一下b站", "去刷b站", "去刷下b站", "b站有啥好看", "b站今天有啥", "b站有什么好看", "刷b站看看", "推个b站")
 _BILI_LEARN_RE = re.compile(
-    r"(?:(?:去|在)?[bB]站(?:搜|查)(?:一下|下)?[：:\s]*|记住(?:这个)?[bB]站(?:梗|角色)?[：:\s]*)"
+    r"(?:(?:去|帮我去?|麻烦去?)[bB]站(?:搜|查)(?!了|过)(?:一下|下)?[：:\s]*|记住(?:这个)?[bB]站(?:梗|角色)?[：:\s]*)"
     r"[「“\"']?([^\s，,。！？!?\n「」“”\"']{2,24})[」”\"']?"
-    r"|(?:查|搜|学)(?:一下|下)?[「“\"']?([^\s，,。！？!?\n「」“”\"']{2,20})[」”\"']?(?:是什么梗|的梗|长什么样|长啥样)"
+    r"|(?:去?[bB]站)?(?:查|搜|学)(?!了|过)(?:一下|下)?[「“\"']?([^\s，,。！？!?\n「」“”\"']{2,20})[」”\"']?(?:是什么梗|的梗|长什么样|长啥样)"
 )
 _BILI_LEARN_TAIL_RE = re.compile(r"(?:是什么梗|是谁|长什么样|长啥样|的梗|记住|记一下|学一下|吧|呀|哦)+$")
 _IMG_LEARN_RE = re.compile(
@@ -1408,7 +1408,7 @@ class BotApp:
         except Exception:
             pass
 
-    def _sync_bili_kb_sync(self) -> None:
+    def _sync_bili_kb_sync(self) -> bool:
         """与宿主机网关双向合并 B 站图文记忆库（宿主机控制台学的梗与微信里学的梗 5 秒互通）。"""
         import json
         import urllib.request
@@ -1416,7 +1416,7 @@ class BotApp:
 
         origin = derive_gateway_origin(self.config.openai_api_base)
         if not origin:
-            return
+            return False
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             payload = {"items": load_bili_kb_raw(self.config.root_dir)}
@@ -1433,8 +1433,10 @@ class BotApp:
                     if isinstance(items, list):
                         merge_bili_kb_items(self.config.root_dir, items)
                     self._last_bili_kb_ts = float(d.get("updated_at") or time.time())
+                    return True
         except Exception:
             pass
+        return False
 
     async def _group_settings_sync_loop(self) -> None:
         import json
@@ -1450,8 +1452,8 @@ class BotApp:
                         rel_pushed_once = True
                     host_kb_ts = float(data.get("bili_kb_updated_at") or 0.0)
                     if (not kb_synced_once) or host_kb_ts > self._last_bili_kb_ts:
-                        await asyncio.to_thread(self._sync_bili_kb_sync)
-                        kb_synced_once = True
+                        if await asyncio.to_thread(self._sync_bili_kb_sync):
+                            kb_synced_once = True
                     sync_tok = int(data.get("vm_sync_token") or 0)
                     if self._seen_sync_token is None:
                         self._seen_sync_token = sync_tok

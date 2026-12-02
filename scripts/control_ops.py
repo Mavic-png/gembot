@@ -972,8 +972,9 @@ def learn_bili_kb_from_host(keyword: str, root: Path = ROOT_DIR) -> tuple[bool, 
             pass
     entry = parse_kb_distill_json(raw, kw, videos)
     save_bili_kb_entry(root, entry)
-    vis = entry.get("visual") or entry.get("lore") or ""
-    return True, f"已记住 B 站图文梗「{entry['topic']}」：{vis[:48]}（5 秒内自动同步给虚拟机）", get_bili_surf_snapshot(root)
+    if entry.get("visual"):
+        return True, f"已记住 B 站图文梗「{entry['topic']}」：{entry['visual'][:48]}（5 秒内自动同步给虚拟机）", get_bili_surf_snapshot(root)
+    return True, f"已保存「{entry['topic']}」文字线索（网关未启动暂未看封面，启动网关后再搜一次可补全视觉记忆）", get_bili_surf_snapshot(root)
 
 
 def remove_bili_kb_from_host(topic: str, root: Path = ROOT_DIR) -> tuple[bool, str, dict]:

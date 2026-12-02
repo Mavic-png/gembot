@@ -450,7 +450,7 @@ if (portraitEl) {
 }
 document.querySelectorAll(".modal-mask").forEach((mask) => {
   mask.addEventListener("mousedown", (e) => {
-    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list, .bili-list")) return;
+    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list, .bili-list, .bili-kb-tags")) return;
     triggerWinDrag(e);
   });
 });

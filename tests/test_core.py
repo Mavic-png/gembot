@@ -2296,6 +2296,85 @@ class TestCore(unittest.TestCase):
             self.assertEqual(a_item["affinity"], 88)
             self.assertEqual(a_item["ai_profile"], "")
 
+    def test_ambient_group_lurk_auto_extraction(self) -> None:
+        import threading
+        import time
+        from bot.memory_extractor import AutoMemoryExtractor
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+            mem = MemoryStore(root / "amb.db")
+            calls: list[str] = []
+
+            class LurkLLM(BaseLLM):
+                provider_name = "lurk"
+
+                async def generate(self, *, system_prompt, history, user_message):
+                    calls.append(user_message.content)
+                    return LLMResult(
+                        text=(
+                            '{"memories":[{"scope":"user","subject":"老陈","fact":"最近迷上黑神话悟空无伤通关","importance":4}],'
+                            '"profiles":['
+                            '{"subject":"老陈","tags":["动作游戏狂","硬核玩家"],"impression":"群里聊起黑神话和魂系游戏就停不下来的硬核动作玩家，喜欢分享打Boss心得"},'
+                            '{"subject":"阿杰","tags":["美食雷达","夜宵党"],"impression":"一到晚上就在群里安利烧烤和潮汕牛肉火锅的吃货担当"}'
+                            ']}'
+                        ),
+                        provider="lurk",
+                        model="m1",
+                    )
+
+            cfg = BotConfig(root_dir=root, db_path=root / "amb.db")
+            fired: list[int] = []
+            ext = AutoMemoryExtractor(
+                cfg,
+                mem,
+                LurkLLM(),
+                on_profiles_updated=lambda: fired.append(1),
+                ambient_batch_msgs=4,
+                ambient_idle_msgs=3,
+                ambient_cooldown_seconds=900.0,
+            )
+
+            # 1. 水话与图片占位符绝不计入有效阈值
+            self.assertFalse(ext.record_ambient_message("吃瓜群", "老陈", "哈哈"))
+            self.assertFalse(ext.record_ambient_message("吃瓜群", "老陈", "[发送了一张图片]"))
+
+            # 2. 模拟 wechatauto 后台监听线程写入群友互聊（没人跟氢基米说话），跨线程自动触发提炼
+            async def _run() -> None:
+                loop = asyncio.get_running_loop()
+                ext.set_loop(loop)
+                samples = [
+                    ("老陈", "昨晚黑神话悟空二郎神终于无伤过了，手都在抖"),
+                    ("阿杰", "牛逼啊，话说今晚去吃潮汕牛肉火锅还是烧烤"),
+                    ("老陈", "打完魂系Boss必须来顿牛肉火锅补补血"),
+                    ("阿杰", "那八点老地方集合，记得点吊龙和胸口油"),
+                ]
+
+                def _bg_worker() -> None:
+                    for s, txt in samples:
+                        mem.add_group_log("吃瓜群", s, txt)
+                        ext.record_ambient_message("吃瓜群", s, txt)
+
+                t = threading.Thread(target=_bg_worker)
+                t.start()
+                t.join()
+                await asyncio.sleep(0.08)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(len(fired), 1)
+                self.assertIn("硬核动作玩家", mem.format_relationship_hint("吃瓜群", "老陈"))
+                self.assertIn("吃货担当", mem.format_relationship_hint("吃瓜群", "阿杰"))
+
+                # 3. 15 分钟冷却期内不重复烧额度；冷却过后若无新消息也不重复分析旧消息
+                mem.add_group_log("吃瓜群", "老陈", "我再补充一条刚出的新攻略太离谱了")
+                self.assertEqual(await ext.extract_ambient_now("吃瓜群"), 0)
+                self.assertEqual(await ext.extract_ambient_now("吃瓜群", now_ts=time.time() + 1000.0), 0)
+                self.assertEqual(len(calls), 1)
+                await ext.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

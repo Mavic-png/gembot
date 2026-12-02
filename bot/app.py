@@ -129,7 +129,6 @@ class BotApp:
         self.rate_limiter = GroupRateLimiter(
             config.group_rate_limit, config.group_rate_window, config.group_rate_cooldown
         )
-        self.channel.set_group_logger(self.memory.add_group_log)
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._busy_sessions: set[str] = set()
         self._pending_inbox: dict[str, list[IncomingMessage]] = {}
@@ -156,8 +155,14 @@ class BotApp:
             get_owner_bio=self._get_owner_bio,
             enabled=config.auto_memory_enabled,
         )
+        self.channel.set_group_logger(self._on_group_log_message)
         debounce = 0.0 if self.channel.channel_name == "cli" else config.debounce_seconds
         self.debouncer = MessageDebouncer(debounce, self._process_message)
+
+    def _on_group_log_message(self, session_id: str, sender_name: str, content: str) -> None:
+        """记录全量群聊吃瓜日志，并异步触发静默窥屏自动提炼群友档案。"""
+        self.memory.add_group_log(session_id, sender_name, content)
+        self.memory_extractor.record_ambient_message(session_id, sender_name, content)
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -1636,6 +1641,7 @@ class BotApp:
             await asyncio.sleep(5.0)
 
     async def run(self) -> None:
+        self.memory_extractor.set_loop(asyncio.get_running_loop())
         if self.channel.channel_name != "cli":
             self.proactive.start()
             self.reminders.start()

@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import re
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -136,8 +138,32 @@ def parse_extracted_memories(raw_text: str) -> list[dict[str, Any]]:
     return parse_extraction_bundle(raw_text)[0]
 
 
+_AMBIENT_TRIVIAL = frozenset({
+    "哈哈", "哈哈哈", "哈哈哈哈", "笑死", "确实", "好的", "好嘞", "收到", "嗯", "嗯嗯",
+    "哦", "哦哦", "行", "可以", "没问题", "懂了", "知道了", "ok", "okay", "666", "草", "牛", "1", "6",
+})
+_AMBIENT_SKIP_PREFIXES = (
+    "/", "[发送了一张图片]", "[发送了一个表情包]", "[发送了一条语音消息]", "[发送了一段视频]",
+    "（在群里@了你一下）", "（引用回复了你）",
+)
+
+
+def _is_meaningful_ambient(sender_name: str, content: str) -> bool:
+    s = (sender_name or "").strip()
+    if not s or s in {"Self", "SYS", "Time", "Recall"}:
+        return False
+    txt = (content or "").strip()
+    if not txt or txt.startswith(_AMBIENT_SKIP_PREFIXES):
+        return False
+    plain = re.sub(r"\[引用:[^\]]*\]", "", txt).strip()
+    compact = re.sub(r"[\s~～!！。.,，、？?]+", "", plain).lower()
+    if len(compact) < 4 or compact in _AMBIENT_TRIVIAL:
+        return False
+    return True
+
+
 class AutoMemoryExtractor:
-    """后台异步自动记忆提炼器：每 N 轮或空闲后零延迟提炼长期事实并去重更新。"""
+    """后台异步自动记忆与单人档案提炼器：支持直接对话提炼 + 群聊静默窥屏自动提炼。"""
 
     def __init__(
         self,
@@ -151,6 +177,10 @@ class AutoMemoryExtractor:
         enabled: bool = True,
         batch_turns: int = 3,
         idle_seconds: float = 75.0,
+        ambient_batch_msgs: int = 15,
+        ambient_idle_msgs: int = 6,
+        ambient_idle_seconds: float = 300.0,
+        ambient_cooldown_seconds: float = 900.0,
     ) -> None:
         self.config = config
         self.memory = memory
@@ -161,11 +191,24 @@ class AutoMemoryExtractor:
         self.default_enabled = enabled
         self.batch_turns = max(1, batch_turns)
         self.idle_seconds = max(5.0, idle_seconds)
+        self.ambient_batch_msgs = max(4, int(ambient_batch_msgs))
+        self.ambient_idle_msgs = max(3, int(ambient_idle_msgs))
+        self.ambient_idle_seconds = max(10.0, float(ambient_idle_seconds))
+        self.ambient_cooldown_seconds = max(0.0, float(ambient_cooldown_seconds))
         self._overrides: dict[str, bool] = {}
         self._pending_turns: dict[str, int] = {}
         self._last_ctx: dict[str, tuple[bool, str]] = {}
         self._idle_tasks: dict[str, asyncio.Task[None]] = {}
+        self._ambient_lock = threading.Lock()
+        self._ambient_counts: dict[str, int] = {}
+        self._ambient_since_ts: dict[str, float] = {}
+        self._ambient_last_run: dict[str, float] = {}
+        self._ambient_idle_tasks: dict[str, asyncio.Task[None]] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._running: set[str] = set()
+
+    def set_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        self._loop = loop
 
     @staticmethod
     def _detect_speakers(recent: list[ChatMessage], *, session_id: str, is_group: bool, fallback_sender: str) -> list[str]:
@@ -217,6 +260,10 @@ class AutoMemoryExtractor:
     def record_turn(self, session_id: str, *, is_group: bool, sender_name: str) -> None:
         if not self.is_enabled(session_id):
             return
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         self._last_ctx[session_id] = (is_group, sender_name)
         cnt = self._pending_turns.get(session_id, 0) + 1
         self._pending_turns[session_id] = cnt
@@ -228,6 +275,61 @@ class AutoMemoryExtractor:
             asyncio.create_task(self._run_bg(session_id))
         elif cnt >= 2:
             self._idle_tasks[session_id] = asyncio.create_task(self._idle_flush(session_id))
+
+    def record_ambient_message(
+        self, session_id: str, sender_name: str, content: str, *, now_ts: float | None = None
+    ) -> bool:
+        """线程安全记录群聊旁听消息；攒满阈值或空闲后自动后台提炼群友档案（带冷却防烧额度）。"""
+        sid = (session_id or "").strip()
+        if not sid or not self.is_enabled(sid) or not _is_meaningful_ambient(sender_name, content):
+            return False
+        now = now_ts if now_ts is not None else time.time()
+        with self._ambient_lock:
+            cnt = self._ambient_counts.get(sid, 0) + 1
+            self._ambient_counts[sid] = cnt
+            last_run = self._ambient_last_run.get(sid, 0.0)
+            cool_ready = (now - last_run) >= self.ambient_cooldown_seconds
+        trigger_now = (cnt >= self.ambient_batch_msgs) and cool_ready
+        schedule_idle = (not trigger_now) and (cnt >= self.ambient_idle_msgs)
+        if trigger_now or schedule_idle:
+            self._dispatch_ambient_schedule(sid, immediate=trigger_now)
+        return True
+
+    def _dispatch_ambient_schedule(self, session_id: str, *, immediate: bool) -> None:
+        def _do() -> None:
+            old = self._ambient_idle_tasks.pop(session_id, None)
+            if old and not old.done():
+                old.cancel()
+            if immediate:
+                asyncio.create_task(self._run_ambient_bg(session_id))
+            else:
+                self._ambient_idle_tasks[session_id] = asyncio.create_task(self._ambient_idle_flush(session_id))
+
+        try:
+            loop = asyncio.get_running_loop()
+            self._loop = loop
+            _do()
+        except RuntimeError:
+            loop = self._loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(_do)
+
+    async def _ambient_idle_flush(self, session_id: str) -> None:
+        try:
+            await asyncio.sleep(self.ambient_idle_seconds)
+        except asyncio.CancelledError:
+            return
+        self._ambient_idle_tasks.pop(session_id, None)
+        with self._ambient_lock:
+            cnt = self._ambient_counts.get(session_id, 0)
+        if cnt >= self.ambient_idle_msgs:
+            await self._run_ambient_bg(session_id)
+
+    async def _run_ambient_bg(self, session_id: str) -> None:
+        try:
+            await self.extract_ambient_now(session_id)
+        except Exception as exc:
+            logger.debug("[memory] 后台群聊窥屏提炼跳过 (session=%s): %s", session_id, exc)
 
     async def _idle_flush(self, session_id: str) -> None:
         try:
@@ -261,12 +363,22 @@ class AutoMemoryExtractor:
             speakers = self._detect_speakers(
                 recent, session_id=session_id, is_group=is_group, fallback_sender=sender_name
             )
+            extra_glogs: list[dict[str, Any]] = []
+            if is_group:
+                with self._ambient_lock:
+                    since = self._ambient_since_ts.get(session_id, 0.0)
+                raw_gl = self.memory.get_group_log(session_id, limit=20, since_ts=(since + 0.001 if since > 0 else 0.0))
+                extra_glogs = [r for r in raw_gl if _is_meaningful_ambient(str(r.get("sender_name") or ""), str(r.get("content") or ""))][-15:]
+                for r in extra_glogs:
+                    sn = str(r.get("sender_name") or "").strip()
+                    if sn and sn not in speakers:
+                        speakers.append(sn)
             lines = [f"场景：{'微信群聊' if is_group else '微信私聊'}（会话={session_id}，本轮发言人={'、'.join(speakers) or '未知'}）"]
             if existing:
                 lines.append("【已有记忆（不要重复输出，如信息已变化请用 replaces 覆盖）】")
                 lines.extend(f"- {m}" for m in existing)
             prof_lines: list[str] = []
-            for sp in speakers[:8]:
+            for sp in speakers[:10]:
                 st = self.memory.get_relationship_state(session_id, sp)
                 old_p = str(st.get("ai_profile") or "").strip()
                 old_tags = st.get("ai_tags") or []
@@ -281,6 +393,10 @@ class AutoMemoryExtractor:
             lines.append("【待提炼的近期对话】")
             for m in recent:
                 lines.append(f"{'用户' if m.role == 'user' else '氢基米'}：{m.content}")
+            if extra_glogs:
+                lines.append("【同期群友互聊吃瓜摘录（氢基米潜水看到的对话，也可据此补充这些群友的个人档案）】")
+                for r in extra_glogs:
+                    lines.append(f"[{r.get('sender_name', '群友')}]: {str(r.get('content') or '')[:120]}")
             lines.append("请输出 JSON 对象（含 memories 与 profiles）：")
 
             res = await self.llm.generate(
@@ -290,6 +406,11 @@ class AutoMemoryExtractor:
             )
             items, profiles = parse_extraction_bundle(res.text)
             self._pending_turns[session_id] = 0
+            if extra_glogs:
+                max_ts = max(float(r.get("created_at") or 0.0) for r in extra_glogs)
+                with self._ambient_lock:
+                    self._ambient_since_ts[session_id] = max(self._ambient_since_ts.get(session_id, 0.0), max_ts)
+                    self._ambient_counts[session_id] = 0
             changed = 0
             for it in items:
                 subj = it["subject"] or (sender_name if (is_group and it["scope"] == "user") else "")
@@ -314,6 +435,110 @@ class AutoMemoryExtractor:
             if changed or prof_changed:
                 logger.info(
                     "[memory] 后台提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份",
+                    session_id, changed, prof_changed,
+                )
+            if prof_changed and self._on_profiles_updated:
+                try:
+                    self._on_profiles_updated()
+                except Exception:
+                    pass
+            return changed + prof_changed
+        finally:
+            self._running.discard(session_id)
+
+    async def extract_ambient_now(
+        self, session_id: str, *, force: bool = False, now_ts: float | None = None
+    ) -> int:
+        """群聊静默窥屏自动提炼：即使群友没跟氢基米说话，也能从 group_log 自动积累记忆与个人档案。"""
+        if session_id in self._running or self._is_busy(session_id) or not self.is_enabled(session_id):
+            return 0
+        now = now_ts if now_ts is not None else time.time()
+        with self._ambient_lock:
+            last_run = self._ambient_last_run.get(session_id, 0.0)
+            since = self._ambient_since_ts.get(session_id, 0.0)
+        if not force and (now - last_run) < self.ambient_cooldown_seconds:
+            return 0
+        self._running.add(session_id)
+        try:
+            raw_gl = self.memory.get_group_log(
+                session_id, limit=40, since_ts=(since + 0.001 if since > 0 else 0.0)
+            )
+            glogs = [
+                r for r in raw_gl
+                if _is_meaningful_ambient(str(r.get("sender_name") or ""), str(r.get("content") or ""))
+            ][-32:]
+            total_chars = sum(len(str(r.get("content") or "")) for r in glogs)
+            if len(glogs) < 4 or total_chars < 32:
+                with self._ambient_lock:
+                    self._ambient_counts[session_id] = 0
+                return 0
+            speakers: list[str] = []
+            for r in glogs:
+                sn = str(r.get("sender_name") or "").strip()
+                if sn and sn not in speakers:
+                    speakers.append(sn)
+            if not speakers:
+                return 0
+
+            existing = self.memory.list_memories(session_id, limit=25)
+            lines = [
+                f"场景：微信群聊·氢基米潜水旁听（会话={session_id}，本次发言群友={'、'.join(speakers[:10])}）",
+                "说明：以下为群友之间互相聊天记录（未直接与氢基米对话），请只提炼确实有信息量的长期记忆与能明显看出特点的个人印象档案。",
+            ]
+            if existing:
+                lines.append("【已有记忆（不要重复输出，如信息已变化请用 replaces 覆盖）】")
+                lines.extend(f"- {m}" for m in existing)
+            prof_lines: list[str] = []
+            for sp in speakers[:10]:
+                st = self.memory.get_relationship_state(session_id, sp)
+                old_p = str(st.get("ai_profile") or "").strip()
+                old_tags = st.get("ai_tags") or []
+                obio = (self._get_owner_bio(session_id, sp) if self._get_owner_bio else "").strip()
+                if old_p or obio:
+                    t_txt = f"[{'/'.join(old_tags)}] " if old_tags else ""
+                    b_txt = f" | 管理员背景参考：{obio}" if obio else ""
+                    prof_lines.append(f"- {sp}：{t_txt}{old_p or '暂无旧印象'}{b_txt}")
+            if prof_lines:
+                lines.append("【相关群友已有印象档案（请在此基础上渐进融合更新，不要丢失旧特点）】")
+                lines.extend(prof_lines)
+            lines.append("【近期群友互聊记录】")
+            for r in glogs:
+                lines.append(f"[{r.get('sender_name', '群友')}]: {str(r.get('content') or '')[:130]}")
+            lines.append("请输出 JSON 对象（含 memories 与 profiles）：")
+
+            res = await self.llm.generate(
+                system_prompt=_EXTRACTOR_SYSTEM,
+                history=[],
+                user_message=ChatMessage(role="user", content="\n".join(lines)),
+            )
+            items, profiles = parse_extraction_bundle(res.text)
+            max_ts = max(float(r.get("created_at") or 0.0) for r in glogs)
+            with self._ambient_lock:
+                self._ambient_since_ts[session_id] = max(self._ambient_since_ts.get(session_id, 0.0), max_ts)
+                self._ambient_last_run[session_id] = now
+                self._ambient_counts[session_id] = 0
+            changed = 0
+            for it in items:
+                subj = it["subject"]
+                if subj and subj not in speakers:
+                    subj = next((s for s in speakers if s.lower() == subj.lower()), "")
+                status = self.memory.upsert_memory(
+                    session_id,
+                    it["fact"],
+                    scope=it["scope"],
+                    subject=subj,
+                    category=it["category"],
+                    importance=it["importance"],
+                    replaces=it["replaces"],
+                )
+                if status in {"added", "updated"}:
+                    changed += 1
+            prof_changed = self._apply_extracted_profiles(
+                session_id, profiles, is_group=True, allowed_speakers=set(speakers)
+            )
+            if changed or prof_changed:
+                logger.info(
+                    "[memory] 群聊静默窥屏提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份",
                     session_id, changed, prof_changed,
                 )
             if prof_changed and self._on_profiles_updated:
@@ -397,3 +622,6 @@ class AutoMemoryExtractor:
         for t in list(self._idle_tasks.values()):
             t.cancel()
         self._idle_tasks.clear()
+        for t in list(self._ambient_idle_tasks.values()):
+            t.cancel()
+        self._ambient_idle_tasks.clear()

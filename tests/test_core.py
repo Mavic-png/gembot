@@ -1966,6 +1966,77 @@ class TestCore(unittest.TestCase):
             wx._wx = type("W", (), {"_gui": FakeGui(ok=False)})()
             asyncio.run(wx.send_text_at("顶级被杀者", "保底来一下", at_user="xw"))
             self.assertEqual(calls[-1], ("msg", "@xw 保底来一下", None))
+
+            # UIA 真 @ 路径：弹层出现时回车确认 + 不清空追加粘贴，不误用 Ctrl+A 抹掉 @
+            u_events: list[tuple] = []
+
+            class FakeCtrl:
+                def SendKeys(self, keys, waitTime=0.0):
+                    u_events.append(("keys", keys))
+
+            class FakeWin:
+                NativeWindowHandle = 0
+
+                def __init__(self) -> None:
+                    self.children = [object()]
+
+                def GetChildren(self):
+                    return self.children
+
+            class FakeUia:
+                def __init__(self, open_popup: bool) -> None:
+                    self._win = FakeWin()
+                    self._ctrl = FakeCtrl()
+                    self._open_popup = open_popup
+                    self.edit_val = "@xw\u2005"
+
+                def ensure_window(self):
+                    return True
+
+                def _chat_input(self):
+                    return self._ctrl
+
+                def _click_ctrl(self, c):
+                    u_events.append(("click",))
+
+                def _read_edit_value(self, c):
+                    return self.edit_val
+
+                def _clip_set(self, t):
+                    u_events.append(("clip", t))
+
+            class FakeUiaGui:
+                def __init__(self, open_popup: bool) -> None:
+                    self._uia = FakeUia(open_popup)
+                    self._input = self
+
+                def _get_uia(self):
+                    return self._uia
+
+                def type_unicode(self, s):
+                    u_events.append(("type", s))
+                    if self._uia._open_popup:
+                        self._uia._win.children.append(object())
+
+                def send_msg(self, msg, who=None):
+                    u_events.append(("fallback_msg", msg))
+                    return type("R", (), {"is_success": True})()
+
+            import unittest.mock as _mock
+            with _mock.patch("bot.channels.wx4_channel._send_shift_at_key"):
+                wx._wx = type("W", (), {"_gui": FakeUiaGui(open_popup=True)})()
+                asyncio.run(wx.send_text_at("顶级被杀者", "快来看康康！", at_user="xw"))
+                self.assertIn(("clip", "快来看康康！"), u_events)
+                self.assertIn(("keys", "{End}{Ctrl}v"), u_events)
+                self.assertEqual(u_events[-1], ("keys", "{Enter}"))
+                self.assertFalse(any(ev[0] == "fallback_msg" for ev in u_events))
+
+                u_events.clear()
+                wx._wx = type("W", (), {"_gui": FakeUiaGui(open_popup=False)})()
+                asyncio.run(wx.send_text_at("顶级被杀者", "没人则保底", at_user="不存在的人"))
+                self.assertIn(("fallback_msg", "@不存在的人 没人则保底"), u_events)
+                self.assertNotIn(("keys", "{Enter}"), u_events)
+
             asyncio.run(wx.stop())
 
 

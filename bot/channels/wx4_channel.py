@@ -223,6 +223,107 @@ def parse_quote_and_card(
     return raw_content, "", False
 
 
+def _get_hwnd_pid(hwnd: int) -> int:
+    if sys.platform != "win32" or not hwnd:
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        pid = wintypes.DWORD(0)
+        ctypes.windll.user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def _list_pid_visible_hwnds(pid: int) -> set[int]:
+    if sys.platform != "win32" or not pid:
+        return set()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        u32 = ctypes.windll.user32
+        out: set[int] = set()
+        cb_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum(hwnd: int, _lp: int) -> bool:
+            if u32.IsWindowVisible(hwnd):
+                p = wintypes.DWORD(0)
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+                if p.value == pid:
+                    out.add(int(hwnd))
+            return True
+
+        u32.EnumWindows(cb_t(_enum), 0)
+        return out
+    except Exception:
+        return set()
+
+
+def _send_shift_at_key() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        u32 = ctypes.windll.user32
+        u32.keybd_event(0x10, 0x2A, 0, 0)
+        time.sleep(0.02)
+        u32.keybd_event(0x32, 0x03, 0, 0)
+        time.sleep(0.02)
+        u32.keybd_event(0x32, 0x03, 2, 0)
+        time.sleep(0.02)
+        u32.keybd_event(0x10, 0x2A, 2, 0)
+    except Exception:
+        pass
+
+
+def _count_win_children(win: Any) -> int:
+    try:
+        return len(win.GetChildren()) if win is not None else 0
+    except Exception:
+        return 0
+
+
+def _find_at_popup_item(win: Any, who: str, max_depth: int = 6) -> Any:
+    """在微信主窗 UIA 浅层子树中查找 @ 成员弹层里匹配昵称的候选条目（跳过消息/会话列表）。"""
+    if win is None or not who:
+        return None
+    target = who.strip().lower()
+    hit: list[Any] = [None]
+
+    def _walk(node: Any, depth: int) -> None:
+        if hit[0] is not None or depth > max_depth:
+            return
+        try:
+            children = node.GetChildren()
+        except Exception:
+            return
+        for ch in children:
+            try:
+                aid = str(getattr(ch, "AutomationId", "") or "")
+                if aid in {"chat_message_list", "chat_log_message_list", "session_list", "chat_input_field"}:
+                    continue
+                if getattr(ch, "IsOffscreen", False):
+                    continue
+                ctype = str(getattr(ch, "ControlTypeName", "") or "")
+                cname = str(getattr(ch, "ClassName", "") or "").lower()
+                nm = str(getattr(ch, "Name", "") or "").strip()
+            except Exception:
+                continue
+            if nm and target in nm.lower() and (
+                ctype == "ListItemControl" or "mention" in cname or "at" in cname or "popup" in cname
+            ):
+                hit[0] = ch
+                return
+            _walk(ch, depth + 1)
+
+    _walk(win, 0)
+    return hit[0]
+
+
 def _chat_name_matches(cur: str | None, target: str) -> bool:
     """严格比对当前微信聊天窗口名与目标会话名（允许忽略群名末尾人数括号，拒绝模糊子串误发）。"""
     c = _GROUP_COUNT_TAIL_RE.sub("", (cur or "").strip()).strip()
@@ -1598,6 +1699,83 @@ class WX4DesktopChannel(BaseChannel):
             if res is not None and hasattr(res, "is_success") and not res.is_success:
                 logger.warning("[wx4] 发送文字失败 (%s): %s", session_id, getattr(res, "message", res))
 
+    def _send_real_at_via_uia_sync(self, gui: Any, who: str, text: str) -> bool:
+        """在微信 4.x 中通过物理 Shift+2/@ + 输入昵称筛选弹层 + 回车确认 + 不清空追加粘贴，发送真正的 @提及。"""
+        if not hasattr(gui, "_get_uia"):
+            return False
+        uia = gui._get_uia()
+        if uia is None or not uia.ensure_window():
+            return False
+        ctrl = uia._chat_input()
+        if ctrl is None:
+            return False
+        win = getattr(uia, "_win", None)
+        main_hwnd = int(getattr(win, "NativeWindowHandle", 0) or getattr(gui, "main_hwnd", 0) or 0)
+        wx_pid = _get_hwnd_pid(main_hwnd)
+        before_hwnds = _list_pid_visible_hwnds(wx_pid)
+        before_children = _count_win_children(win)
+
+        if hasattr(gui, "bring_to_front"):
+            try:
+                gui.bring_to_front()
+            except Exception:
+                pass
+        uia._click_ctrl(ctrl)
+        time.sleep(0.12)
+        ctrl.SendKeys("{Ctrl}a{Delete}", waitTime=0.05)
+        time.sleep(0.08)
+
+        _send_shift_at_key()
+        time.sleep(0.32)
+        val1 = uia._read_edit_value(ctrl) if hasattr(uia, "_read_edit_value") else None
+        opened = bool(_list_pid_visible_hwnds(wx_pid) - before_hwnds) or (_count_win_children(win) > before_children)
+        if (not opened) and (val1 is None or "@" not in val1):
+            inp = getattr(gui, "_input", None)
+            if inp is not None and hasattr(inp, "type_unicode"):
+                inp.type_unicode("@")
+                time.sleep(0.32)
+
+        inp = getattr(gui, "_input", None)
+        if inp is not None and hasattr(inp, "type_unicode"):
+            inp.type_unicode(who)
+        else:
+            ctrl.SendKeys(who, waitTime=0.05)
+        time.sleep(0.45)
+
+        new_hwnds = _list_pid_visible_hwnds(wx_pid) - before_hwnds
+        child_delta = _count_win_children(win) - before_children
+        popup_item = None if (new_hwnds or child_delta > 0) else _find_at_popup_item(win, who)
+        cur_edit = uia._read_edit_value(ctrl) if hasattr(uia, "_read_edit_value") else None
+        logger.info(
+            "[wx4] 真@探测 (%s): popup_hwnds=%d child_delta=%d popup_item=%s edit=%r",
+            who, len(new_hwnds), child_delta, bool(popup_item), (cur_edit or "")[:30],
+        )
+        if popup_item is not None:
+            uia._click_ctrl(popup_item)
+        elif new_hwnds or child_delta > 0:
+            ctrl.SendKeys("{Enter}", waitTime=0.05)
+        else:
+            ctrl.SendKeys("{Ctrl}a{Delete}", waitTime=0.05)
+            return False
+        time.sleep(0.28)
+        after_val = uia._read_edit_value(ctrl) if hasattr(uia, "_read_edit_value") else None
+        if after_val == "":
+            uia.send_text(text)
+            return True
+        if hasattr(uia, "_clip_set"):
+            uia._clip_set(text)
+        elif hasattr(gui, "set_clipboard"):
+            gui.set_clipboard(text)
+        else:
+            return False
+        time.sleep(0.08)
+        ctrl.SendKeys("{End}{Ctrl}v", waitTime=0.05)
+        time.sleep(0.25)
+        ctrl.SendKeys("{Enter}", waitTime=0.05)
+        time.sleep(0.15)
+        logger.info("[wx4] 已通过 UIA 真正 @%s 发送消息 (mention=%r)", who, (after_val or "")[:24])
+        return True
+
     def _send_text_at_sync(self, session_id: str, text: str, at_user: str) -> Any:
         who = (at_user or "").strip()
         if not who:
@@ -1606,17 +1784,24 @@ class WX4DesktopChannel(BaseChannel):
             if not self._ensure_target_chat_sync(session_id):
                 return None
             gui = getattr(self._wx, "_gui", None)
-            if gui is not None and hasattr(gui, "at_member"):
-                try:
-                    res = gui.at_member(who, text, None)
-                    if res is None or not hasattr(res, "is_success") or res.is_success:
-                        logger.info("[wx4] 已在 %s 真正 @%s 发送消息", session_id, who)
-                        return res
-                    logger.warning("[wx4] at_member 未成功 (%s/@%s): %s，回退纯文本 @", session_id, who, getattr(res, "message", res))
-                except Exception as exc:
-                    logger.warning("[wx4] at_member 异常 (%s/@%s): %s，回退纯文本 @", session_id, who, exc)
-            if gui is not None and hasattr(gui, "send_msg"):
-                return gui.send_msg(f"@{who} {text}", who=None)
+            if gui is not None:
+                if hasattr(gui, "_get_uia"):
+                    try:
+                        if self._send_real_at_via_uia_sync(gui, who, text):
+                            return True
+                    except Exception as exc:
+                        logger.warning("[wx4] UIA 真 @%s 异常，回退纯文本 @: %s", who, exc)
+                elif hasattr(gui, "at_member"):
+                    try:
+                        res = gui.at_member(who, text, None)
+                        if res is None or not hasattr(res, "is_success") or res.is_success:
+                            logger.info("[wx4] 已在 %s 真正 @%s 发送消息", session_id, who)
+                            return res
+                        logger.warning("[wx4] at_member 未成功 (%s/@%s): %s，回退纯文本 @", session_id, who, getattr(res, "message", res))
+                    except Exception as exc:
+                        logger.warning("[wx4] at_member 异常 (%s/@%s): %s，回退纯文本 @", session_id, who, exc)
+                if hasattr(gui, "send_msg"):
+                    return gui.send_msg(f"@{who} {text}", who=None)
         return self._send_text_sync(session_id, f"@{who} {text}")
 
     async def send_text_at(self, session_id: str, text: str, at_user: str = "") -> None:

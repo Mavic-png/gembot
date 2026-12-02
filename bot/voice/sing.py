@@ -699,7 +699,7 @@ def _call_roformer_separate(
             errors="ignore",
             creationflags=flags,
         )
-        t_dead = time.time() + 95.0
+        t_dead = time.time() + 120.0
         try:
             if proc.stdout is not None:
                 for line in proc.stdout:
@@ -709,9 +709,11 @@ def _call_roformer_separate(
                         if len(parts) == 3 and parts[2].isdigit():
                             p_val = max(0, min(100, int(parts[2])))
                             if parts[1] == "vocal":
-                                _emit_prog(on_progress, 30 + int(p_val * 0.26), f"{q_lbl} 人声分离 ({p_val}%)")
+                                _emit_prog(on_progress, 28 + int(p_val * 0.18), f"{q_lbl} 人声分离 ({p_val}%)")
+                            elif parts[1] == "karaoke":
+                                _emit_prog(on_progress, 47 + int(p_val * 0.15), f"主唱去和声 ({p_val}%)")
                             elif parts[1] == "dereverb":
-                                _emit_prog(on_progress, 58 + int(p_val * 0.16), f"Anvuew 无损去混响 ({p_val}%)")
+                                _emit_prog(on_progress, 63 + int(p_val * 0.11), f"Anvuew 无损去混响 ({p_val}%)")
                     if time.time() > t_dead:
                         proc.kill()
                         return None
@@ -796,7 +798,7 @@ def _call_rvc_convert(
 def _song_cache_key(query: str, sep_quality: str = "balanced") -> str:
     q = "ultra" if str(sep_quality or "").strip().lower() == "ultra" else "balanced"
     norm = re.sub(r"[\s《》「」“”\"'·\-_]+", "", (query or "").strip().lower())
-    return f"v2_{q}_{hashlib.sha1(norm.encode('utf-8')).hexdigest()[:12]}"
+    return f"v3_{q}_{hashlib.sha1(norm.encode('utf-8')).hexdigest()[:12]}"
 
 
 def _prune_song_cache(cache_root: Path, max_keep: int = 25) -> None:
@@ -889,7 +891,7 @@ def sing_song_sync(
         if local_p is not None:
             q = local_p.stem
         else:
-            cached = [d for d in cache_root.iterdir() if d.is_dir() and d.name.startswith("v2_") and (d / "meta.json").is_file()]
+            cached = [d for d in cache_root.iterdir() if d.is_dir() and d.name.startswith("v3_") and (d / "meta.json").is_file()]
             if cached and random.random() < 0.45:
                 try:
                     q = str(json.loads((random.choice(cached) / "meta.json").read_text(encoding="utf-8")).get("query") or "")
@@ -963,7 +965,7 @@ def sing_song_sync(
         model=rvc_model,
         deesser=0.08,
         rms_mix=0.25,
-        protect=0.45,
+        protect=0.33,
         rvc_base=rvc_base,
     )
     _emit_prog(on_progress, 94, "清晰度 EQ 混音与响度对齐")

@@ -2660,13 +2660,15 @@ class TestCore(unittest.TestCase):
 
         k_bal = _song_cache_key("GAI 兰花草", "balanced")
         k_ult = _song_cache_key("GAI 兰花草", "ultra")
-        self.assertTrue(k_bal.startswith("v2_balanced_"))
-        self.assertTrue(k_ult.startswith("v2_ultra_"))
+        self.assertTrue(k_bal.startswith("v3_balanced_"))
+        self.assertTrue(k_ult.startswith("v3_ultra_"))
         self.assertNotEqual(k_bal, k_ult)
         info_b = resolve_roformer_models("balanced")
         info_u = resolve_roformer_models("ultra")
         self.assertEqual(info_b["quality"], "balanced")
         self.assertEqual(info_u["quality"], "ultra")
+        self.assertIn("karaoke_ckpt", info_b)
+        self.assertIn("karaoke_ready", info_u)
 
         # 指定主播/切片版本（如 "康神 兰花草" 29s 直播切片）不被通用 3 分钟原版或无关女声翻唱劫持
         from bot.voice.sing import select_bili_song_candidates

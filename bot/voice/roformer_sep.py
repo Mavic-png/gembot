@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import inspect
 import json
 import os
@@ -25,6 +26,10 @@ _BS_EP317_YAMLS = (
 _KIM_MELBAND_CKPTS = (
     r"F:\rvc\pymss_models\models\vocal\vocal_extraction\Kim_MelBandRoformer.ckpt",
     r"F:\rvc\pymss_models\models\vocal\vocal_extraction\bs_roformer_vocals_gabox.ckpt",
+)
+_KARAOKE_CKPTS = (
+    r"F:\rvc\pymss_models\models\karaoke\mel_band_roformer_karaoke_gabox_v2.ckpt",
+    r"F:\rvc\pymss_models\models\karaoke\mel_band_roformer_karaoke_becruily.ckpt",
 )
 _DEREVERB_CKPTS = (
     r"F:\rvc\pymss_models\models\reverb_echo_control\dereverb\dereverb_bs_roformer_anvuew_sdr_22.5050.ckpt",
@@ -74,17 +79,19 @@ def resolve_roformer_models(quality: str = "balanced") -> dict[str, Any]:
     bs_yaml = _first_file(_BS_EP317_YAMLS)
     kim_ckpt = _first_file(_KIM_MELBAND_CKPTS)
     kim_yaml = str(Path(kim_ckpt).with_suffix(".yaml")) if kim_ckpt and Path(kim_ckpt).with_suffix(".yaml").is_file() else ""
+    kar_ckpt = _first_file(_KARAOKE_CKPTS)
+    kar_yaml = str(Path(kar_ckpt).with_suffix(".yaml")) if kar_ckpt and Path(kar_ckpt).with_suffix(".yaml").is_file() else ""
     derev_ckpt = _first_file(_DEREVERB_CKPTS)
     derev_yaml = str(Path(derev_ckpt).with_suffix(".yaml")) if derev_ckpt and Path(derev_ckpt).with_suffix(".yaml").is_file() else ""
 
     if q == "ultra" and kim_ckpt and kim_yaml:
-        v_ckpt, v_yaml, v_ov, d_ov = kim_ckpt, kim_yaml, 4, 3
+        v_ckpt, v_yaml, v_ov, k_ov, d_ov = kim_ckpt, kim_yaml, 3, 3, 2
     elif bs_ckpt:
-        v_ckpt, v_yaml, v_ov, d_ov = bs_ckpt, bs_yaml, 2, 2
+        v_ckpt, v_yaml, v_ov, k_ov, d_ov = bs_ckpt, bs_yaml, 2, 2, 2
     elif kim_ckpt and kim_yaml:
-        v_ckpt, v_yaml, v_ov, d_ov = kim_ckpt, kim_yaml, 3, 2
+        v_ckpt, v_yaml, v_ov, k_ov, d_ov = kim_ckpt, kim_yaml, 2, 2, 2
     else:
-        v_ckpt, v_yaml, v_ov, d_ov = "", "", 2, 2
+        v_ckpt, v_yaml, v_ov, k_ov, d_ov = "", "", 2, 2, 2
 
     return {
         "quality": q,
@@ -92,12 +99,16 @@ def resolve_roformer_models(quality: str = "balanced") -> dict[str, Any]:
         "vocal_ckpt": v_ckpt,
         "vocal_yaml": v_yaml,
         "vocal_overlap": v_ov,
+        "karaoke_ckpt": kar_ckpt if kar_yaml else "",
+        "karaoke_yaml": kar_yaml,
+        "karaoke_overlap": k_ov,
         "dereverb_ckpt": derev_ckpt if derev_yaml else "",
         "dereverb_yaml": derev_yaml,
         "dereverb_overlap": d_ov,
         "ready": bool(find_roformer_runtime() and v_ckpt),
         "ultra_ready": bool(find_roformer_runtime() and kim_ckpt and kim_yaml),
         "balanced_ready": bool(find_roformer_runtime() and bs_ckpt),
+        "karaoke_ready": bool(find_roformer_runtime() and kar_ckpt and kar_yaml),
     }
 
 
@@ -140,13 +151,26 @@ def _run_roformer_chunked(
 
     chunk_size = int(cfg["audio"]["chunk_size"])
     orig_len = int(mix_np.shape[1])
-    pad_len = max(0, chunk_size - orig_len)
-    work = np.pad(mix_np, ((0, 0), (0, pad_len)), mode="constant") if pad_len > 0 else mix_np
-    total = int(work.shape[1])
     step = max(1, chunk_size // max(2, int(overlap)))
+    border = chunk_size - step
+    # 官方 ZFTurbo Roformer 边界镜像填充 + 平顶线性淡入淡出窗，彻底消除分块接缝相位伪影
+    if orig_len > 2 * border and border > 0:
+        work = np.pad(mix_np, ((0, 0), (border, border)), mode="reflect")
+    else:
+        border = 0
+        work = mix_np
+    pad_tail = max(0, chunk_size - int(work.shape[1]))
+    if pad_tail > 0:
+        work = np.pad(work, ((0, 0), (0, pad_tail)), mode="constant")
+    total = int(work.shape[1])
+
+    fade_size = max(1, chunk_size // 10)
+    win = torch.ones(chunk_size, device=device, dtype=torch.float32)
+    win[:fade_size] = torch.linspace(0.0, 1.0, fade_size, device=device, dtype=torch.float32)
+    win[-fade_size:] = torch.linspace(1.0, 0.0, fade_size, device=device, dtype=torch.float32)
+    win = win.clamp(min=1e-4)
 
     mix_t = torch.from_numpy(np.ascontiguousarray(work, dtype=np.float32))
-    win = torch.hamming_window(chunk_size, device=device, dtype=torch.float32).clamp(min=1e-4)
     out = torch.zeros((2, total), device=device, dtype=torch.float32)
     acc = torch.zeros((1, total), device=device, dtype=torch.float32)
 
@@ -160,29 +184,33 @@ def _run_roformer_chunked(
             for idx, st in enumerate(starts, 1):
                 part = mix_t[:, st : st + chunk_size].unsqueeze(0).to(device)
                 pred = model(part)
-                if pred.ndim == 4:
-                    pred = pred[0, 0]
-                else:
-                    pred = pred[0]
-                pred_f = pred.float()
-                out[:, st : st + chunk_size] += pred_f * win
-                acc[:, st : st + chunk_size] += win
+                pred_f = (pred[0, 0] if pred.ndim == 4 else pred[0]).float()
+                w = win.clone()
+                if st == 0:
+                    w[:fade_size] = 1.0
+                if st + chunk_size >= total:
+                    w[-fade_size:] = 1.0
+                out[:, st : st + chunk_size] += pred_f * w
+                acc[:, st : st + chunk_size] += w
+                del part, pred, pred_f, w
                 if stage_tag:
                     print(f"PROGRESS:{stage_tag}:{int(idx * 100 / n_chunks)}", flush=True)
-        res = (out / acc.clamp(min=1e-6))[:, :orig_len].cpu().numpy()
+        res = (out / acc.clamp(min=1e-6))[:, border : border + orig_len].cpu().numpy()
     finally:
         del model, out, acc, win, mix_t
+        gc.collect()
         if device == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
     return res
 
 
 def _main() -> None:
-    ap = argparse.ArgumentParser(description="Roformer vocal separation & dereverb worker")
+    ap = argparse.ArgumentParser(description="Roformer vocal/karaoke/dereverb separation worker")
     ap.add_argument("--in", dest="in_wav", required=True)
     ap.add_argument("--out-vocal", required=True)
     ap.add_argument("--out-inst", required=True)
     ap.add_argument("--quality", default="balanced", choices=("balanced", "ultra"))
+    ap.add_argument("--no-karaoke", action="store_true")
     ap.add_argument("--no-dereverb", action="store_true")
     args = ap.parse_args()
 
@@ -207,6 +235,23 @@ def _main() -> None:
         mix, info["vocal_ckpt"], info["vocal_yaml"], overlap=int(info["vocal_overlap"]), device=dev, stage_tag="vocal"
     )
     inst = mix - voc
+
+    kar_used = ""
+    back_ratio = 0.0
+    if (not args.no_karaoke) and info["karaoke_ckpt"]:
+        lead = _run_roformer_chunked(
+            voc, info["karaoke_ckpt"], info["karaoke_yaml"], overlap=int(info["karaoke_overlap"]), device=dev, stage_tag="karaoke"
+        )
+        backing = voc - lead
+        lead_rms = float(np.sqrt(np.mean(lead * lead)))
+        back_rms = float(np.sqrt(np.mean(backing * backing)))
+        back_ratio = back_rms / max(lead_rms, 1e-6)
+        # 仅当存在明显和声/伴唱能量 (>2.5%) 时把和声回融进伴奏，纯独唱曲目保持伴奏绝对干净
+        if back_ratio > 0.025:
+            inst = inst + backing
+        voc = lead
+        kar_used = Path(info["karaoke_ckpt"]).name
+
     derev_used = ""
     if (not args.no_dereverb) and info["dereverb_ckpt"]:
         voc = _run_roformer_chunked(
@@ -223,6 +268,8 @@ def _main() -> None:
                 "quality": info["quality"],
                 "device": dev,
                 "vocal_model": Path(info["vocal_ckpt"]).name,
+                "karaoke_model": kar_used,
+                "backing_ratio": round(back_ratio, 3),
                 "dereverb_model": derev_used,
                 "elapsed_sec": round(time.time() - t0, 2),
             },

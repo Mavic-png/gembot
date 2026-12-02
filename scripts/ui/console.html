@@ -7,12 +7,6 @@
 </head>
 <body>
   <div class="shell">
-    <div class="stars" aria-hidden="true">
-      <span class="star" style="top:6%;left:4%;animation-delay:0s">✦</span>
-      <span class="star" style="top:12%;right:14%;font-size:10px;animation-delay:0.8s">✦</span>
-      <span class="star" style="top:46%;right:3%;font-size:9px;animation-delay:1.9s">✧</span>
-    </div>
-
     <aside class="rail">
       <div class="portrait-card">
         <img class="standee" src="/assets/kimi_standee.png" alt="氢基米" />
@@ -21,54 +15,62 @@
             <span>氢基米</span>
             <span class="portrait-tag">Hydrogen</span>
           </div>
-          <div class="portrait-quote" id="heroQuote">正在同步状态中...</div>
+          <div class="portrait-quote"><span class="dot" id="heroDot"></span><span id="heroQuote">正在同步状态中...</span></div>
         </div>
       </div>
 
-      <div class="gpu-card">
-        <div class="gpu-top">
-          <span id="gpuName">RTX 4070 SUPER</span>
-          <span class="gpu-temp" id="gpuTemp">--°C</span>
+      <div class="metrics-stack">
+        <div class="gpu-card">
+          <div class="gpu-top">
+            <span id="gpuName">RTX 4070 SUPER</span>
+            <span class="gpu-temp" id="gpuTemp">--°C</span>
+          </div>
+          <div class="gpu-mem" id="gpuMem">-- / 12.0 GB</div>
+          <div class="gpu-bar"><div class="gpu-fill" id="gpuFill"></div></div>
         </div>
-        <div class="gpu-mem" id="gpuMem">-- / 12.0 GB</div>
-        <div class="gpu-bar"><div class="gpu-fill" id="gpuFill"></div></div>
+
+        <button class="usage-card" id="usageCard" type="button" title="点击查看各模型明细、近 7 天趋势与 DeepSeek 余额">
+          <div class="usage-top">
+            <span class="usage-ttl">今日额度</span>
+            <span class="usage-tag" id="railUsageTag">详情 ›</span>
+          </div>
+          <div class="usage-nums">
+            <span class="usage-main" id="railUsageCalls">0 次</span>
+            <span class="usage-tok" id="railUsageTok">· 0 tok</span>
+          </div>
+          <div class="usage-sub" id="railUsageSub">AGY 0 · DS 0 · 图 0 · 音 0</div>
+          <div class="usage-bar"><div class="usage-fill" id="railUsageFill"></div></div>
+        </button>
       </div>
 
-      <button class="usage-card" id="usageCard" type="button" title="点击查看各模型明细、近 7 天趋势与 DeepSeek 余额">
-        <div class="usage-top">
-          <span class="usage-ttl">✦ 今日额度</span>
-          <span class="usage-tag" id="railUsageTag">详情 ›</span>
-        </div>
-        <div class="usage-nums">
-          <span class="usage-main" id="railUsageCalls">0 次</span>
-          <span class="usage-tok" id="railUsageTok">0 tok</span>
-        </div>
-        <div class="usage-sub" id="railUsageSub">AGY 0 · DS 0 · 图 0 · 音 0</div>
-        <div class="usage-bar"><div class="usage-fill" id="railUsageFill"></div></div>
-      </button>
+      <div class="nav-sec">
+        <div class="rail-head">功能中心</div>
+        <button class="nav-btn" id="btnBiliSurf" title="B站悄悄冲浪总开关、主动推视频 @我 与小圈子画像">
+          <span class="nav-ic">✦</span>
+          <span class="nav-t">B 站冲浪 &amp; 推视频</span>
+          <span class="nav-pill on" id="biliNavBadge">自动开</span>
+        </button>
+        <button class="nav-btn" id="btnRelList" title="查看并微调每个群友/私聊对象的好感度与怒气值">
+          <span class="nav-ic">♥</span>
+          <span class="nav-t">好感度与情绪档案</span>
+          <span class="nav-pill" id="relNavBadge">--</span>
+        </button>
+        <button class="nav-btn" id="btnGrpAdv" title="配置分群独立开关与每日生图上限">
+          <span class="nav-ic">⚙</span>
+          <span class="nav-t">分群模式 &amp; 生图限额</span>
+          <span class="nav-pill" id="imgLimitBadge">3张/天</span>
+        </button>
+        <button class="nav-btn accent" id="btnSyncVm" title="通知虚拟机自动增量拉取最新代码并重启（免发 /update）">
+          <span class="nav-ic">↑</span>
+          <span class="nav-t">推送最新代码到虚拟机</span>
+        </button>
+      </div>
 
-      <div class="rail-head">✦ 快捷工具</div>
-      <div class="rail-links">
-        <button class="rail-btn" id="btnSyncVm" title="通知虚拟机自动增量拉取最新代码并重启（免发 /update）">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <span>推送更新到虚拟机</span>
-        </button>
-        <button class="rail-btn" id="btnVmGui">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-          <span>打开虚拟机画面</span>
-        </button>
-        <button class="rail-btn" id="btnPersona">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
-          <span>编辑人设 persona.md</span>
-        </button>
-        <button class="rail-btn" id="btnOpenLogs">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>
-          <span>打开日志目录</span>
-        </button>
-        <button class="rail-btn" id="btnOpenDir">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-          <span>打开项目目录</span>
-        </button>
+      <div class="rail-foot">
+        <button class="rf-btn" id="btnVmGui" title="打开 VMware 虚拟机画面">VM</button>
+        <button class="rf-btn" id="btnPersona" title="编辑人设 config/persona.md">人设</button>
+        <button class="rf-btn" id="btnOpenLogs" title="打开日志目录">日志</button>
+        <button class="rf-btn" id="btnOpenDir" title="打开项目根目录">目录</button>
       </div>
     </aside>
 
@@ -76,14 +78,12 @@
     <main class="main">
       <header class="titlebar" id="titlebar">
         <div class="brand-pill">
-          <span class="brand-star">✦</span>
-          <span>氢基米 控制台 · 模型 / 语音 / 宿主机一体化中枢</span>
+          <span class="brand-dot"></span>
+          <span class="brand-main">氢基米控制台</span>
+          <span class="brand-sep">/</span>
+          <span class="brand-sub">模型 · 语音 · 宿主机中枢</span>
         </div>
         <div class="title-right">
-          <button class="usage-pill" id="btnUsage" title="查看今日与累计额度统计、各模型消耗与 DeepSeek 余额">
-            <span class="usage-pill-star">✦</span>
-            <span id="usagePillText">额度 0次 · 0</span>
-          </button>
           <div class="global-badge">
             <span class="dot" id="globalDot"></span>
             <span id="globalText">检测中</span>
@@ -97,35 +97,29 @@
 
       <section class="cta-row">
         <button class="cta cta-start" id="btnStart">
-          <div class="cta-top">
-            <svg class="cta-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14Z"/></svg>
-            <span>启动氢基米</span>
-          </div>
-          <div class="cta-desc">拉起跨网网关 · 看门狗 · 虚拟机</div>
-        </button>
-        <button class="cta cta-stop" id="btnStop">
-          <div class="cta-top">
-            <svg class="cta-ico" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
-            <span>停止氢基米</span>
-          </div>
-          <div class="cta-desc">停看门狗 · 挂起释放内存</div>
+          <svg class="cta-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14Z"/></svg>
+          <span class="cta-lbl">启动氢基米</span>
+          <span class="cta-desc">拉起网关 · 看门狗 · 虚拟机</span>
         </button>
         <button class="cta cta-gw" id="btnRestartGw">
-          <div class="cta-top">
-            <svg class="cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-            <span>仅重启网关</span>
-          </div>
-          <div class="cta-desc">保留语音显存 · 2 秒快重</div>
+          <svg class="cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span class="cta-lbl">快重启网关</span>
+          <span class="cta-desc">保留显存 · 2 秒生效</span>
+        </button>
+        <button class="cta cta-stop" id="btnStop">
+          <svg class="cta-ico" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+          <span class="cta-lbl">停止服务</span>
+          <span class="cta-desc">挂起释放内存</span>
         </button>
       </section>
 
       <section class="ctrl-grid">
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title"><span>✦</span><span>AI 对话主力模型</span></div>
+            <div class="panel-title">AI 对话主力模型</div>
             <div class="panel-head-r">
               <div class="panel-sub" id="modelCurLabel">--</div>
-              <button class="mini-cfg" id="btnDsCfg" title="配置 DeepSeek API 地址与密钥">⚙ DS 接口</button>
+              <button class="mini-cfg" id="btnDsCfg" title="配置 DeepSeek API 地址与密钥">DS 接口</button>
             </div>
           </div>
           <div class="model-grid" id="modelGrid">
@@ -136,6 +130,7 @@
             <button class="chip" data-fam="gemini-3.8-flash">3.8-Flash</button>
             <button class="chip" data-fam="deepseek" id="btnFamDs">DeepSeek</button>
           </div>
+          <div class="panel-div"></div>
           <div class="sub-row" id="effortRow">
             <span class="sub-label">思考强度</span>
             <div class="sub-seg" id="effortSeg">
@@ -156,34 +151,25 @@
 
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title"><span>♪</span><span>语音显存与默认音色</span></div>
-            <div class="panel-head-r">
-              <div class="panel-sub" id="qhRange">01:00-08:00</div>
-              <button class="mini-cfg pink" id="btnPreviewVoice" title="用当前音色现场合成试听">▶ 试听</button>
-            </div>
+            <div class="panel-title">语音显存与默认音色</div>
+            <div class="panel-sub" id="qhRange">01:00-08:00 休眠</div>
           </div>
           <div class="seg">
             <button class="seg-btn" id="segAuto" data-mode="auto">自动作息</button>
             <button class="seg-btn mode-on" id="segOn" data-mode="on">强制开启</button>
             <button class="seg-btn mode-off" id="segOff" data-mode="off">休眠省显存</button>
           </div>
-          <div class="timbre-wrap" id="timbreWrap"></div>
+          <div class="panel-div"></div>
+          <div class="timbre-wrap" id="timbreWrap">
+            <button class="tchip preview" id="btnPreviewVoice" title="用当前音色现场合成试听">▶ 试听</button>
+          </div>
         </div>
       </section>
 
       <section class="group-panel">
-        <div class="panel-head">
-          <div class="panel-title"><span>✦</span><span>群聊回复设置</span></div>
-          <div class="panel-head-r">
-            <div class="panel-sub" id="imgLimitBadge">生图上限 3张/天</div>
-            <button class="mini-cfg cyan" id="btnBiliSurf" title="B站悄悄冲浪总开关（私聊/群聊独立控制）与你的专属小圈子画像">✦ B站冲浪</button>
-            <button class="mini-cfg pink" id="btnRelList" title="查看并微调每个群友/私聊对象的好感度与怒气值">♥ 好感度</button>
-            <button class="mini-cfg" id="btnGrpAdv" title="配置分群独立开关与每日生图上限">⚙ 分群/限额</button>
-          </div>
-        </div>
         <div class="grp-grid">
           <div class="grp-col">
-            <span class="grp-lbl">触发模式</span>
+            <span class="grp-lbl">群聊触发模式</span>
             <div class="g-seg c3" id="grpAtSeg">
               <button class="seg-btn" data-mode="at_only" title="仅响应 @、引用回复与拍一拍">仅 @</button>
               <button class="seg-btn mode-smart" data-mode="smart" title="拦截@别人/引用别人 + 喊名字免@ + 2.5分钟连聊 + AI读空气静默">智能</button>
@@ -214,9 +200,9 @@
           <div class="grp-col">
             <span class="grp-lbl">互动开关</span>
             <div class="tog-row">
-              <button class="tog-btn" id="togChime" title="群里没人@时低概率自然插嘴">插嘴</button>
-              <button class="tog-btn" id="togPat" title="被拍一拍时自动傲娇反击">拍一拍</button>
-              <button class="tog-btn" id="togSplit" title="长回复拆成2句模拟真人发送">分段</button>
+              <button class="tog-btn" id="togChime" title="群里没人@时低概率自然插嘴"><span class="td"></span>插嘴</button>
+              <button class="tog-btn" id="togPat" title="被拍一拍时自动傲娇反击"><span class="td"></span>拍一拍</button>
+              <button class="tog-btn" id="togSplit" title="长回复拆成2句模拟真人发送"><span class="td"></span>分段</button>
             </div>
           </div>
         </div>
@@ -233,8 +219,8 @@
       <section class="log-box">
         <div class="log-head">
           <div class="log-tabs">
-            <button class="log-tab active" id="tabOpLog">✦ 操作日志</button>
-            <button class="log-tab" id="tabGwLog">⚡ 网关实时日志</button>
+            <button class="log-tab active" id="tabOpLog">操作日志</button>
+            <button class="log-tab" id="tabGwLog">网关实时日志</button>
           </div>
           <button class="log-clear" id="btnClear">清空</button>
         </div>

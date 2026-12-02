@@ -27,7 +27,7 @@ function renderModelControls(st) {
     if (bf === fam) btn.classList.add(bf === "deepseek" ? "ds-active" : "active");
   });
 
-  $("btnDsCfg").textContent = ds.has_key ? "⚙ DS 已配" : "⚙ DS 接口";
+  $("btnDsCfg").textContent = ds.has_key ? "DS 已配" : "DS 接口";
   $("effortRow").style.display = isDs ? "none" : "flex";
   $("dsModeRow").style.display = isDs ? "flex" : "none";
 
@@ -51,13 +51,15 @@ function renderTimbres(timbres, current) {
   if (key === renderedTimbresKey) return;
   renderedTimbresKey = key;
   const wrap = $("timbreWrap");
-  wrap.innerHTML = "";
+  const previewBtn = $("btnPreviewVoice");
+  wrap.querySelectorAll(".tchip:not(#btnPreviewVoice)").forEach((el) => el.remove());
   for (const t of timbres || []) {
     const b = document.createElement("button");
     b.className = "tchip" + (t === current ? " active" : "");
     b.textContent = t;
     b.onclick = () => switchTimbre(t);
-    wrap.appendChild(b);
+    if (previewBtn) wrap.insertBefore(b, previewBtn);
+    else wrap.appendChild(b);
   }
 }
 
@@ -67,12 +69,29 @@ function appendLog(item) {
   div.className = "log-line";
   const ts = document.createElement("span");
   ts.className = "log-ts";
-  ts.textContent = `[${item.ts}]`;
-  const txt = document.createElement("span");
-  txt.className = item.cls ? `log-${item.cls}` : "";
-  txt.textContent = item.msg;
+  ts.textContent = item.ts || "";
   div.appendChild(ts);
-  div.appendChild(txt);
+  const raw = String(item.msg || "");
+  const m = raw.match(/^\[([^\]]{1,6})\]\s*(.*)$/);
+  if (m) {
+    const tag = document.createElement("span");
+    const tName = m[1];
+    const cls = (tName === "跳过" || tName === "保留") ? "dim"
+      : (item.cls === "ok" || tName === "启动" || tName === "就绪" || tName === "同步") ? "ok"
+      : (item.cls === "err" || tName === "错误" || tName === "失败") ? "err"
+      : (tName === "停止") ? "warn" : "info";
+    tag.className = `log-tag ${cls}`;
+    tag.textContent = tName;
+    const body = document.createElement("span");
+    body.textContent = m[2];
+    div.appendChild(tag);
+    div.appendChild(body);
+  } else {
+    const txt = document.createElement("span");
+    txt.className = item.cls ? `log-${item.cls}` : "";
+    txt.textContent = raw;
+    div.appendChild(txt);
+  }
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
 }
@@ -88,7 +107,7 @@ function applyState(data) {
   }
 
   $("gwPort").textContent = `:${st.gateway_port || 8142}`;
-  $("qhRange").textContent = st.quiet_label || "01:00-08:00";
+  $("qhRange").textContent = `${st.quiet_label || "01:00-08:00"} 休眠`;
 
   setPill("dGw", "tGw", st.gateway ? "ok" : "", st.gateway ? "运行中" : "未运行");
   setPill("dWd", "tWd", st.watchdog_pid ? "ok" : "", st.watchdog_pid ? "守护中" : "未运行");
@@ -129,19 +148,18 @@ function applyState(data) {
   renderTimbres(st.timbres || [], st.timbre || "");
   renderGroupSettings(st.group_settings || {});
   const rc = Number(st.rel_count || 0);
-  $("btnRelList").textContent = rc > 0 ? `♥ 好感度 ${rc}` : "♥ 好感度";
+  $("relNavBadge").textContent = rc > 0 ? `${rc} 人` : "--";
   const gs = st.group_settings || {};
-  const bOn = (gs.bili_surf_dm !== false) || (gs.bili_surf_group !== false);
-  $("btnBiliSurf").classList.toggle("off-dim", !bOn);
-  $("btnBiliSurf").textContent = bOn ? "✦ B站冲浪" : "✦ B站已关";
+  const bSurfOn = (gs.bili_surf_dm !== false) || (gs.bili_surf_group !== false);
+  const bAutoOn = gs.bili_auto_share !== false;
+  $("biliNavBadge").classList.toggle("on", bSurfOn || bAutoOn);
+  $("biliNavBadge").textContent = bAutoOn ? "自动开" : (bSurfOn ? "网感开" : "已关");
   const ub = st.usage_brief || {};
   const uCalls = ub.calls || 0;
   const uTok = ub.tokens || 0;
   const uCool = ub.cooling || 0;
-  $("usagePillText").textContent = `额度 ${uCalls}次 · ${fmtTok(uTok)}`;
-  $("btnUsage").classList.toggle("warn", uCool > 0);
   $("railUsageCalls").textContent = `${uCalls} 次`;
-  $("railUsageTok").textContent = `${fmtTok(uTok)} tok`;
+  $("railUsageTok").textContent = `· ${fmtTok(uTok)} tok`;
   $("railUsageSub").textContent = `AGY ${ub.agy_calls || 0} · DS ${ub.ds_calls || 0} · 图 ${ub.images || 0} · 音 ${ub.voice_calls || 0}`;
   $("railUsageTag").textContent = uCool > 0 ? `冷却 ${ub.cooling_max_sec || ""}s` : "详情 ›";
   $("usageCard").classList.toggle("warn", uCool > 0);
@@ -149,18 +167,22 @@ function applyState(data) {
 
   if (isBusy) {
     setPill("globalDot", "globalText", "warn", data.busy_label || "执行中...");
+    $("heroDot").className = "dot warn";
     $("heroQuote").textContent = `正在${data.busy_label || "切换"}，稍等一下~`;
   } else if (st.gateway && (st.vm_running || !st.vm_enabled)) {
     setPill("globalDot", "globalText", "ok", "全链路在线");
+    $("heroDot").className = "dot ok";
     $("heroQuote").textContent = st.quiet && am !== "on"
-      ? "在线待命中~ 夜间已省显存"
-      : "全速在线中，随时来找我玩~";
+      ? "在线待命中 · 夜间省显存"
+      : "运行中 · 随时来找我玩";
   } else if (st.gateway || st.watchdog_pid || st.vm_running || st.breeze || st.rvc) {
     setPill("globalDot", "globalText", "warn", "部分运行");
-    $("heroQuote").textContent = !st.gateway ? "网关还没醒哦，点重启拉起来~" : "部分服务运行中，按需启停哦~";
+    $("heroDot").className = "dot warn";
+    $("heroQuote").textContent = !st.gateway ? "网关还没醒 · 点快重启" : "部分服务运行中";
   } else {
     setPill("globalDot", "globalText", "", "已停止");
-    $("heroQuote").textContent = "正在充电休眠 zZZ，点启动叫醒我！";
+    $("heroDot").className = "dot";
+    $("heroQuote").textContent = "休眠中 · 点启动叫醒我";
   }
 
   for (const item of data.logs || []) {
@@ -199,7 +221,7 @@ function renderGroupSettings(gs) {
   $("togSplit").classList.toggle("on", gs.split_reply !== false);
   const lim = Number(gs.image_gen_daily_limit ?? 3);
   const ovCount = Object.keys(gs.group_overrides || {}).length;
-  $("imgLimitBadge").textContent = (lim > 0 ? `生图 ${lim}张/天` : "生图关") + (ovCount ? ` · ${ovCount}群定制` : "");
+  $("imgLimitBadge").textContent = (lim > 0 ? `${lim}张/天` : "已关") + (ovCount ? `·${ovCount}` : "");
 }
 
 async function patchGroup(patch) {
@@ -684,7 +706,6 @@ async function queryDsBalance() {
   }
 }
 
-$("btnUsage").onclick = openUsageModal;
 $("usageCard").onclick = openUsageModal;
 $("uRefreshBtn").onclick = () => { refreshUsageModal(); if (lastStatus && lastStatus.deepseek && lastStatus.deepseek.has_key) queryDsBalance(); };
 $("uDsBalCard").onclick = queryDsBalance;

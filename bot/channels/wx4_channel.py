@@ -906,17 +906,21 @@ class WX4DesktopChannel(BaseChannel):
     @staticmethod
     def _normalize_media_text(mtype: str, content: str) -> str:
         raw = _GROUP_PREFIX_RE.sub("", content or "").strip()
-        if mtype == "image":
-            if not raw or raw == "图片" or raw.startswith("<msg") or raw.startswith("[图片"):
+        low = raw.lower()
+        is_xml = low.startswith(("<?xml", "<msg", "<img", "<emoji", "<voicemsg", "<videomsg")) or (
+            "</msg>" in low and any(t in low for t in ("<img ", "cdnthumburl=", "<emoji ", "<voicemsg", "<videomsg"))
+        )
+        if mtype == "image" or (is_xml and ("<img " in low or "cdnthumburl=" in low)):
+            if not raw or raw == "图片" or is_xml or raw.startswith("[图片"):
                 return "[发送了一张图片]"
-        elif mtype == "emotion":
-            if not raw or raw == "动画表情" or raw.startswith("<msg") or raw.startswith("[动画表情"):
+        elif mtype == "emotion" or (is_xml and "<emoji " in low):
+            if not raw or raw == "动画表情" or is_xml or raw.startswith("[动画表情"):
                 return "[发送了一个表情包]"
-        elif mtype == "voice":
-            if not raw or raw == "语音" or raw.startswith("<msg") or raw.startswith("[语音"):
+        elif mtype == "voice" or (is_xml and "<voicemsg" in low):
+            if not raw or raw == "语音" or is_xml or raw.startswith("[语音"):
                 return "[发送了一条语音消息]"
-        elif mtype == "video":
-            if not raw or raw == "视频" or raw.startswith("<msg") or raw.startswith("[视频"):
+        elif mtype == "video" or (is_xml and "<videomsg" in low):
+            if not raw or raw == "视频" or is_xml or raw.startswith("[视频"):
                 return "[发送了一段视频]"
         return content
 

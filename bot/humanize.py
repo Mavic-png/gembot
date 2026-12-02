@@ -269,6 +269,10 @@ class MessageDebouncer:
             for m in batch
             if (m.text or "").strip()
         ]
+        # 若合并总长超限，先按单条截断避免某一条超长文本/XML 把前面短提问整段挤掉
+        if sum(len(t) for t in texts) + len(texts) > self.max_merged_chars and len(texts) > 1:
+            per_cap = max(120, self.max_merged_chars // len(texts))
+            texts = [t[:per_cap] for t in texts]
         merged_text = "\n".join(texts)[-self.max_merged_chars :]
         images = [p for m in batch for p in m.image_paths]
         audios = [p for m in batch for p in m.audio_paths]

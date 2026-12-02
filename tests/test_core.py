@@ -2742,6 +2742,20 @@ class TestCore(unittest.TestCase):
             self.assertNotIn("续发配图", p_other)
             self.assertNotIn("120~320 字", p_other)
 
+        # 3. 回归防复发：PC 微信 4.x 以 <?xml 开头的 1500 字图片原始 XML 必须归一化为 [发送了一张图片]，绝不能挤掉合并的「帮我排轴」
+        from bot.channels.wx4_channel import WX4DesktopChannel
+        from bot.humanize import MessageDebouncer
+
+        raw_img_xml = 'wxid_abc:\n<?xml version="1.0"?>\n<msg><img aeskey="' + ("a" * 1400) + '" cdnthumburl="305f" /></msg>'
+        self.assertEqual(WX4DesktopChannel._normalize_media_text("image", raw_img_xml), "[发送了一张图片]")
+        self.assertEqual(WX4DesktopChannel._normalize_media_text("text", raw_img_xml), "[发送了一张图片]")
+        deb = MessageDebouncer(0.5, lambda _m: asyncio.sleep(0), max_merged_chars=1200)
+        merged = deb._merge_batch([
+            IncomingMessage("wx4", "g1", "u1", "xw", "帮我排轴", is_group=True),
+            IncomingMessage("wx4", "g1", "u1", "xw", "x" * 1500, is_group=True),
+        ])
+        self.assertIn("帮我排轴", merged.text)
+
 
 if __name__ == "__main__":
     unittest.main()

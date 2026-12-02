@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import io
 import json
 import math
@@ -30,15 +31,18 @@ _BILI_HEADERS = {
 }
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _SING_CMD_RE = re.compile(r"^/(?:sing|唱歌|点歌)(?:\s+(.*))?$", re.IGNORECASE)
+_SING_PREFIX_RE = re.compile(
+    r"^(?:(?:氢基米|基米|米米|氢氢)[\s，,]*){0,1}"
+    r"(?:(?:你|我)?(?:想听(?:你)?|能|可以|能不能|会不会|会|帮我|给我|给大伙|给大家|麻烦|快|再|请|赶紧|顺便)){0,3}"
+    r"[\s，,]*"
+)
 _SING_RANDOM_RE = re.compile(
-    r"^(?:(?:给我|帮我|给大伙|给大家|麻烦|快|来|再)?(?:唱|来)(?:一?首|个|段)?(?:歌|曲子|歌吧|歌听听|歌听)?|高歌一曲|开嗓唱一?首?)[吧呀啊呢哦~！!？?]*$"
+    r"^(?:(?:翻?唱|来|点|整)(?:一?首|个|段)?(?:歌|曲子|歌听听|歌听)|(?:翻?唱|来|点|整)一?首|高歌一曲|开嗓唱一?首?|唱一个|唱一段|唱一下)[吧呀啊呢哦~！!？?]*$"
 )
-_SING_NAMED_RE = re.compile(
-    r"^(?:(?:你能|可以|能不能|帮我|给我|给大伙|给大家|麻烦|快|来|再)?(?:唱|来|点)(?:一?首|个|段|一下)?)?"
-    r"(?:唱(?:一?首|个|段)?)"
-    r"[《「“\"' ]*([^\n《》「」“”\"'。！？!?]{1,36})[》」”\"' ]*$"
+_SING_ACTION_RE = re.compile(
+    r"^(?:翻?唱(?:一?首|个|段|一下)?|(?:来|点|整)一?首)\s*[《「“\"']?([^\n《》「」“”\"'。！？!?，,]{1,32})[》」”\"']?[吧呀啊呢哦~！!？?]*$"
 )
-_SING_TAIL_STRIP_RE = re.compile(r"(?:给(?:我|大家|大伙)听(?:听)?|听听|吧|呀|啊|呢|哦|好不好|行不行|可以吗|吗)+$")
+_SING_TAIL_STRIP_RE = re.compile(r"(?:给(?:我|大家|大伙)听(?:听)?|听听|好不好|行不行|可以吗|行吗|吧|呀|啊|呢|哦|吗)+$")
 _SING_PITCH_RE = re.compile(r"\s+([+-]\d{1,2})\s*$")
 _SING_PAST_NEG_RE = re.compile(r"(?:唱过|唱了|唱歌真|唱歌好|去ktv|ktv|难听|跑调|不会唱|别唱|不要唱|停唱)")
 
@@ -65,13 +69,12 @@ def parse_sing_request(text: str) -> dict[str, Any] | None:
         return {"query": body, "pitch": pitch, "random": not bool(body)}
     if _SING_PAST_NEG_RE.search(s):
         return None
-    if _SING_RANDOM_RE.match(s):
+    core = _SING_PREFIX_RE.sub("", s).strip()
+    if not core:
+        return None
+    if _SING_RANDOM_RE.match(core):
         return {"query": "", "pitch": None, "random": True}
-    m_nat = re.match(
-        r"^(?:(?:你)?(?:能|可以|能不能|帮我|给我|给大伙|给大家|麻烦|快|来|再)?){0,2}"
-        r"唱(?:一?首|个|段|一下)?\s*[《「“\"']?([^\n《》「」“”\"'。！？!?，,]{1,32})[》」”\"']?[吧呀啊呢哦~！!？?]*$",
-        s,
-    )
+    m_nat = _SING_ACTION_RE.match(core)
     if not m_nat:
         return None
     raw = _SING_TAIL_STRIP_RE.sub("", (m_nat.group(1) or "").strip()).strip("《》「」“”\"' ")
@@ -201,7 +204,7 @@ def _bili_search_raw(keyword: str, limit: int = 8) -> list[dict[str, Any]]:
         if not isinstance(it, dict):
             continue
         bvid = str(it.get("bvid") or "").strip()
-        title = _HTML_TAG_RE.sub("", str(it.get("title") or "")).strip()
+        title = html.unescape(_HTML_TAG_RE.sub("", str(it.get("title") or ""))).strip()
         author = str(it.get("author") or "").strip()
         dur = _parse_bili_dur(str(it.get("duration") or ""))
         play = int(it.get("play") or 0)

@@ -2389,9 +2389,17 @@ class TestCore(unittest.TestCase):
 
         # 1. 自然语言与斜杠点歌识别 + 闲聊防误触发
         self.assertEqual(parse_sing_request("唱首歌"), {"query": "", "pitch": None, "random": True})
+        self.assertEqual(parse_sing_request("来一首"), {"query": "", "pitch": None, "random": True})
         self.assertEqual(parse_sing_request("唱首晴天"), {"query": "晴天", "pitch": None, "random": False})
+        self.assertEqual(parse_sing_request("来一首兰花草"), {"query": "兰花草", "pitch": None, "random": False})
+        self.assertEqual(parse_sing_request("点首起风了"), {"query": "起风了", "pitch": None, "random": False})
+        self.assertEqual(parse_sing_request("基米想听你唱兰花草"), {"query": "兰花草", "pitch": None, "random": False})
         self.assertEqual(parse_sing_request("给我唱一首《恋爱循环》吧"), {"query": "恋爱循环", "pitch": None, "random": False})
         self.assertEqual(parse_sing_request("/sing 晴天 +2"), {"query": "晴天", "pitch": 2, "random": False})
+        self.assertIsNone(parse_sing_request("来"))
+        self.assertIsNone(parse_sing_request("来吧"))
+        self.assertIsNone(parse_sing_request("来一把打瓦"))
+        self.assertIsNone(parse_sing_request("点个外卖"))
         self.assertIsNone(parse_sing_request("她唱歌真好听"))
         self.assertIsNone(parse_sing_request("昨晚去KTV唱歌了"))
         self.assertIsNone(parse_sing_request("别唱了吵死了"))

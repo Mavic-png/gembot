@@ -647,12 +647,21 @@ def _call_rvc_f0(vocal_wav: bytes, *, rvc_base: str = "http://127.0.0.1:8141") -
     return {"median_f0": 0.0, "voiced_ratio": 0.0, "suggested_pitch": 0}
 
 
+def _emit_prog(on_progress: Any, pct: int, stage: str) -> None:
+    if callable(on_progress):
+        try:
+            on_progress(max(0, min(100, int(pct))), str(stage))
+        except Exception:
+            pass
+
+
 def _call_roformer_separate(
     wav_bytes: bytes,
     *,
     sep_quality: str = "balanced",
     rvc_base: str = "http://127.0.0.1:8141",
     dereverb: bool = True,
+    on_progress: Any = None,
 ) -> dict[str, Any] | None:
     """优先调用本地 SOTA Roformer（BS-Roformer / Kim Mel-Band + Anvuew 去混响），不可用时返回 None 回退 UVR5。"""
     from .roformer_sep import resolve_roformer_models
@@ -663,6 +672,8 @@ def _call_roformer_separate(
     worker = Path(__file__).with_name("roformer_sep.py")
     if not worker.is_file():
         return None
+    q_lbl = "极致 Mel-Band" if info["quality"] == "ultra" else "均衡 BS-Roformer"
+    _emit_prog(on_progress, 28, f"加载 {q_lbl} 分离人声")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with tempfile.TemporaryDirectory(prefix="sing_rof_") as td:
         in_p = Path(td) / "in.wav"
@@ -679,11 +690,43 @@ def _call_roformer_separate(
         ]
         if not dereverb:
             cmd.append("--no-dereverb")
-        proc = subprocess.run(cmd, capture_output=True, timeout=95, check=False, creationflags=flags)
-        if proc.returncode != 0 or not voc_p.is_file() or not ins_p.is_file():
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            creationflags=flags,
+        )
+        t_dead = time.time() + 95.0
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    s = line.strip()
+                    if s.startswith("PROGRESS:"):
+                        parts = s.split(":")
+                        if len(parts) == 3 and parts[2].isdigit():
+                            p_val = max(0, min(100, int(parts[2])))
+                            if parts[1] == "vocal":
+                                _emit_prog(on_progress, 30 + int(p_val * 0.26), f"{q_lbl} 人声分离 ({p_val}%)")
+                            elif parts[1] == "dereverb":
+                                _emit_prog(on_progress, 58 + int(p_val * 0.16), f"Anvuew 无损去混响 ({p_val}%)")
+                    if time.time() > t_dead:
+                        proc.kill()
+                        return None
+            rc = proc.wait(timeout=max(1.0, t_dead - time.time()))
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return None
+        if rc != 0 or not voc_p.is_file() or not ins_p.is_file():
             return None
         voc_bytes = voc_p.read_bytes()
         ins_bytes = ins_p.read_bytes()
+    _emit_prog(on_progress, 76, "检测干声音高与乐句气口")
     f0_info = _call_rvc_f0(voc_bytes, rvc_base=rvc_base)
     return {
         "vocal_wav": voc_bytes,
@@ -701,10 +744,14 @@ def _call_rvc_separate(
     rvc_base: str = "http://127.0.0.1:8141",
     dereverb: bool = True,
     sep_quality: str = "balanced",
+    on_progress: Any = None,
 ) -> dict[str, Any]:
-    rof = _call_roformer_separate(wav_bytes, sep_quality=sep_quality, rvc_base=rvc_base, dereverb=dereverb)
+    rof = _call_roformer_separate(
+        wav_bytes, sep_quality=sep_quality, rvc_base=rvc_base, dereverb=dereverb, on_progress=on_progress
+    )
     if rof is not None:
         return rof
+    _emit_prog(on_progress, 38, "UVR5 分离人声与伴奏")
     url = f"{rvc_base.rstrip('/')}/separate?dereverb={'1' if dereverb else '0'}"
     req = urllib.request.Request(url, data=wav_bytes, headers={"Content-Type": "audio/wav"}, method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -761,8 +808,9 @@ def _prune_song_cache(cache_root: Path, max_keep: int = 25) -> None:
 
 
 def _prepare_stems_from_bili(
-    query: str, *, rvc_base: str, ffmpeg_bin: str, sep_quality: str = "balanced"
+    query: str, *, rvc_base: str, ffmpeg_bin: str, sep_quality: str = "balanced", on_progress: Any = None
 ) -> dict[str, Any]:
+    _emit_prog(on_progress, 8, f"B 站搜歌匹配《{query}》")
     orig_items = _bili_search_raw(query, limit=8)
     fem_items = _bili_search_raw(f"{query} 女声 翻唱", limit=8)
     cands = select_bili_song_candidates(query, orig_items, fem_items)
@@ -774,9 +822,12 @@ def _prepare_stems_from_bili(
     last_err = ""
     for idx, cand in enumerate(cands):
         try:
+            _emit_prog(on_progress, 18, f"下载音频并定位高潮 ({cand['title'][:16]})")
             full_wav = download_bili_audio_wav44k(cand["bvid"], ffmpeg_bin=ffmpeg_bin)
             cand_wav = slice_chorus_candidate(full_wav, cand_sec=46.0)
-            cur_sep = _call_rvc_separate(cand_wav, rvc_base=rvc_base, dereverb=True, sep_quality=sep_quality)
+            cur_sep = _call_rvc_separate(
+                cand_wav, rvc_base=rvc_base, dereverb=True, sep_quality=sep_quality, on_progress=on_progress
+            )
             chosen, sep_res = cand, cur_sep
             # 声学兜底：如果首个原唱实测是男声 (<205Hz)，而备选里存在女声翻唱，自动切女声翻唱素材！
             med_f0 = float(cur_sep.get("median_f0") or 0.0)
@@ -784,9 +835,12 @@ def _prepare_stems_from_bili(
                 fem_alt = next((c for c in cands[idx + 1 :] if c.get("pick_kind") == "female_cover"), None)
                 if fem_alt is not None:
                     try:
+                        _emit_prog(on_progress, 26, "检测到男声原唱，切换女声翻唱重分离")
                         fw2 = download_bili_audio_wav44k(fem_alt["bvid"], ffmpeg_bin=ffmpeg_bin)
                         cw2 = slice_chorus_candidate(fw2, cand_sec=46.0)
-                        sep2 = _call_rvc_separate(cw2, rvc_base=rvc_base, dereverb=True, sep_quality=sep_quality)
+                        sep2 = _call_rvc_separate(
+                            cw2, rvc_base=rvc_base, dereverb=True, sep_quality=sep_quality, on_progress=on_progress
+                        )
                         if float(sep2.get("median_f0") or 0.0) >= 205.0 or float(sep2.get("median_f0") or 0.0) > med_f0 + 35.0:
                             chosen, sep_res = fem_alt, sep2
                     except Exception:
@@ -799,6 +853,7 @@ def _prepare_stems_from_bili(
     if chosen is None or sep_res is None:
         raise RuntimeError(f"拉取或分离《{query}》失败: {last_err}")
 
+    _emit_prog(on_progress, 79, "按完整乐句气口精剪高潮")
     voc_trim, ins_trim, dur_s = trim_to_complete_phrases(sep_res["vocal_wav"], sep_res["inst_wav"])
     return {
         "vocal_wav": voc_trim,
@@ -821,6 +876,7 @@ def sing_song_sync(
     rvc_base: str = "http://127.0.0.1:8141",
     ffmpeg_bin: str = "",
     sep_quality: str = "balanced",
+    on_progress: Any = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """端到端翻唱入口：缓存/本地库/B站女声优先 → Roformer/UVR5分离 → 完整乐句高潮 → RVC 换声 → 清晰度混音。"""
     q = (query or "").strip()
@@ -861,6 +917,7 @@ def sing_song_sync(
                 "cached": True,
             }
             os.utime(cdir, None)
+            _emit_prog(on_progress, 45, f"命中分离缓存《{stems['title'][:16]}》")
         except Exception:
             stems = None
 
@@ -868,17 +925,19 @@ def sing_song_sync(
         voc_p = local_p.with_name(f"{local_p.stem}_vocal.wav")
         ins_p = local_p.with_name(f"{local_p.stem}_inst.wav")
         if voc_p.is_file() and ins_p.is_file():
+            _emit_prog(on_progress, 45, f"读取本地干声《{local_p.stem}》")
             voc_t, ins_t, dur_s = trim_to_complete_phrases(voc_p.read_bytes(), ins_p.read_bytes())
             stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": "local_stems", "median_f0": 0.0, "suggested_pitch": 0, "sep_engine": "local_stems"}
         else:
+            _emit_prog(on_progress, 16, f"解码本地曲目《{local_p.stem}》")
             full_w = decode_file_to_wav44k(local_p, ffmpeg_bin=ffmpeg_bin)
             cand_w = slice_chorus_candidate(full_w, cand_sec=46.0)
-            sep = _call_rvc_separate(cand_w, rvc_base=rvc_base, dereverb=True, sep_quality=sq)
+            sep = _call_rvc_separate(cand_w, rvc_base=rvc_base, dereverb=True, sep_quality=sq, on_progress=on_progress)
             voc_t, ins_t, dur_s = trim_to_complete_phrases(sep["vocal_wav"], sep["inst_wav"])
             stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": f"local:{local_p.name}", "median_f0": sep["median_f0"], "suggested_pitch": sep["suggested_pitch"], "sep_engine": str(sep.get("sep_engine") or "")}
 
     if stems is None:
-        stems = _prepare_stems_from_bili(q, rvc_base=rvc_base, ffmpeg_bin=ffmpeg_bin, sep_quality=sq)
+        stems = _prepare_stems_from_bili(q, rvc_base=rvc_base, ffmpeg_bin=ffmpeg_bin, sep_quality=sq, on_progress=on_progress)
 
     if not stems.get("cached"):
         cdir.mkdir(parents=True, exist_ok=True)
@@ -897,6 +956,7 @@ def sing_song_sync(
         _prune_song_cache(cache_root, max_keep=25)
 
     use_pitch = int(pitch) if pitch is not None else int(stems.get("suggested_pitch") or 0)
+    _emit_prog(on_progress, 84, f"RVC 声线转换 ({use_pitch:+d} key)")
     rvc_voc = _call_rvc_convert(
         stems["vocal_wav"],
         pitch=use_pitch,
@@ -906,6 +966,7 @@ def sing_song_sync(
         protect=0.45,
         rvc_base=rvc_base,
     )
+    _emit_prog(on_progress, 94, "清晰度 EQ 混音与响度对齐")
     mixed = mix_singing_wav(rvc_voc, stems["inst_wav"], orig_vocal_wav=stems["vocal_wav"])
     out_meta = {
         "query": q,

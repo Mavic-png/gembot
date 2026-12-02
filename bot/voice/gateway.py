@@ -50,6 +50,122 @@ _BILI_SHARE_NOW_TOKEN: int = 0
 _REL_REBUILD_TOKEN: int = 0
 _REL_LOCK = threading.Lock()
 _SING_LOCK = threading.Lock()
+_AUDIO_JOB_LOCK = threading.Lock()
+_AUDIO_JOB: dict = {
+    "job_id": 0,
+    "state": "idle",
+    "kind": "",
+    "title": "",
+    "stage": "待机中",
+    "progress": 0,
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "duration_sec": 0.0,
+    "timbre": "",
+    "detail": "",
+    "error": "",
+    "has_audio": False,
+}
+_LAST_AUDIO_OUT: dict = {"bytes": b"", "ctype": "audio/wav", "job_id": 0}
+
+
+def _estimate_wav_sec(wav_bytes: bytes) -> float:
+    import wave
+
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            fr = wf.getframerate()
+            return round(wf.getnframes() / float(fr), 2) if fr > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def begin_audio_job(kind: str, title: str, *, timbre: str = "", detail: str = "", stage: str = "准备中", progress: int = 5) -> int:
+    with _AUDIO_JOB_LOCK:
+        jid = int(_AUDIO_JOB.get("job_id") or 0) + 1
+        _AUDIO_JOB.update({
+            "job_id": jid,
+            "state": "running",
+            "kind": kind,
+            "title": (title or "")[:36],
+            "stage": stage,
+            "progress": max(0, min(100, int(progress))),
+            "started_at": time.time(),
+            "finished_at": 0.0,
+            "duration_sec": 0.0,
+            "timbre": timbre,
+            "detail": detail,
+            "error": "",
+        })
+        return jid
+
+
+def update_audio_job(job_id: int, *, progress: int | None = None, stage: str | None = None, title: str | None = None, detail: str | None = None) -> None:
+    with _AUDIO_JOB_LOCK:
+        if int(_AUDIO_JOB.get("job_id") or 0) != job_id or _AUDIO_JOB.get("state") != "running":
+            return
+        if progress is not None:
+            _AUDIO_JOB["progress"] = max(0, min(100, int(progress)))
+        if stage is not None:
+            _AUDIO_JOB["stage"] = str(stage)[:60]
+        if title:
+            _AUDIO_JOB["title"] = str(title)[:36]
+        if detail is not None:
+            _AUDIO_JOB["detail"] = str(detail)[:40]
+
+
+def finish_audio_job(
+    job_id: int,
+    *,
+    ok: bool,
+    stage: str = "",
+    title: str = "",
+    duration_sec: float = 0.0,
+    detail: str = "",
+    error: str = "",
+    audio_bytes: bytes | None = None,
+    ctype: str = "audio/wav",
+) -> None:
+    with _AUDIO_JOB_LOCK:
+        if int(_AUDIO_JOB.get("job_id") or 0) != job_id:
+            return
+        _AUDIO_JOB["state"] = "done" if ok else "error"
+        _AUDIO_JOB["progress"] = 100 if ok else int(_AUDIO_JOB.get("progress") or 0)
+        _AUDIO_JOB["finished_at"] = time.time()
+        if stage:
+            _AUDIO_JOB["stage"] = stage[:60]
+        if title:
+            _AUDIO_JOB["title"] = title[:36]
+        if duration_sec > 0:
+            _AUDIO_JOB["duration_sec"] = round(float(duration_sec), 2)
+        if detail:
+            _AUDIO_JOB["detail"] = detail[:40]
+        _AUDIO_JOB["error"] = (error or "")[:120]
+        if ok and audio_bytes:
+            _LAST_AUDIO_OUT["bytes"] = audio_bytes
+            _LAST_AUDIO_OUT["ctype"] = ctype or "audio/wav"
+            _LAST_AUDIO_OUT["job_id"] = job_id
+            _AUDIO_JOB["has_audio"] = True
+
+
+def get_audio_job_snapshot() -> dict:
+    with _AUDIO_JOB_LOCK:
+        snap = dict(_AUDIO_JOB)
+    st = float(snap.get("started_at") or 0.0)
+    ft = float(snap.get("finished_at") or 0.0)
+    if snap.get("state") == "running" and st > 0:
+        snap["elapsed_sec"] = round(max(0.0, time.time() - st), 1)
+    elif st > 0 and ft >= st:
+        snap["elapsed_sec"] = round(ft - st, 1)
+    else:
+        snap["elapsed_sec"] = 0.0
+    snap["has_audio"] = bool(_LAST_AUDIO_OUT.get("bytes"))
+    return snap
+
+
+def get_last_audio_output() -> tuple[bytes, str]:
+    with _AUDIO_JOB_LOCK:
+        return bytes(_LAST_AUDIO_OUT.get("bytes") or b""), str(_LAST_AUDIO_OUT.get("ctype") or "audio/wav")
 
 
 def _rel_cache_path(root: Path | None = None) -> Path:
@@ -783,10 +899,12 @@ def _probe_port(port: int) -> bool:
         return False
 
 
-def synthesize_audio(req_obj: dict) -> tuple[bytes, str]:
+def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, float]:
     text = str(req_obj.get("text") or "").strip()
     if not text:
         raise ValueError("empty text")
+    if callable(on_progress):
+        on_progress(18, "Breeze TTS 文本转语音")
     breeze_body = json.dumps(
         {
             "model": str(req_obj.get("tts_model") or "tts-1"),
@@ -809,6 +927,8 @@ def synthesize_audio(req_obj: dict) -> tuple[bytes, str]:
             raise
 
     if req_obj.get("rvc_enabled", True) and _probe_port(8141):
+        if callable(on_progress):
+            on_progress(62, "RVC 声线转换")
         pitch = int(req_obj.get("rvc_pitch") or 0)
         rvc_model = str(req_obj.get("rvc_model") or "").strip()
         rvc_url = f"{RVC_URL}?pitch={pitch}"
@@ -821,7 +941,10 @@ def synthesize_audio(req_obj: dict) -> tuple[bytes, str]:
         except Exception:
             pass
 
+    dur_sec = _estimate_wav_sec(wav)
     if req_obj.get("convert_to_mp3", True):
+        if callable(on_progress):
+            on_progress(88, "音频编码封装输出")
         ffmpeg = _find_ffmpeg()
         if ffmpeg:
             with tempfile.TemporaryDirectory() as td:
@@ -834,8 +957,8 @@ def synthesize_audio(req_obj: dict) -> tuple[bytes, str]:
                     stderr=subprocess.DEVNULL,
                 )
                 if proc.returncode == 0 and m_out.exists():
-                    return m_out.read_bytes(), "audio/mpeg"
-    return wav, "audio/wav"
+                    return m_out.read_bytes(), "audio/mpeg", dur_sec
+    return wav, "audio/wav", dur_sec
 
 
 def _resolve_sing_timbre(req_timbre: str = "") -> tuple[str, str]:
@@ -899,8 +1022,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "vm_bot": get_vm_heartbeat_status(),
                 "uptime_sec": int(time.time() - _STARTED_AT),
                 "gpu": _query_gpu_info(),
+                "audio_job": get_audio_job_snapshot(),
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
+        if self.path.startswith("/host/audio_status"):
+            self._send(200, json.dumps(get_audio_job_snapshot(), ensure_ascii=False).encode("utf-8"), "application/json")
+            return
+        if self.path.startswith("/host/last_audio"):
+            raw_a, ctype_a = get_last_audio_output()
+            if not raw_a:
+                self._send(404, b'{"ok":false,"message":"no audio"}', "application/json")
+                return
+            self._send(200, raw_a, ctype_a)
             return
         if self.path.startswith("/host/relationships"):
             data = load_relationships_cache()
@@ -1174,16 +1308,41 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 t0 = time.time()
                 from bot.voice.sing import sing_song_sync
 
-                with _SING_LOCK:
-                    wav_bytes, meta = sing_song_sync(
-                        ROOT_DIR,
-                        query=query,
-                        rvc_model=rvc_model,
-                        pitch=pitch,
-                        rvc_base="http://127.0.0.1:8141",
-                        ffmpeg_bin=_find_ffmpeg() or "",
-                        sep_quality=sep_quality,
+                q_lbl = "极致 · Mel-Band" if sep_quality == "ultra" else "均衡 · BS-Roformer"
+                jid = begin_audio_job(
+                    "sing",
+                    query or "随机翻唱",
+                    timbre=timbre,
+                    detail=q_lbl,
+                    stage="启动翻唱引擎",
+                    progress=5,
+                )
+                try:
+                    with _SING_LOCK:
+                        wav_bytes, meta = sing_song_sync(
+                            ROOT_DIR,
+                            query=query,
+                            rvc_model=rvc_model,
+                            pitch=pitch,
+                            rvc_base="http://127.0.0.1:8141",
+                            ffmpeg_bin=_find_ffmpeg() or "",
+                            sep_quality=sep_quality,
+                            on_progress=lambda p, st: update_audio_job(jid, progress=p, stage=st),
+                        )
+                    dur_v = float(meta.get("duration") or _estimate_wav_sec(wav_bytes))
+                    finish_audio_job(
+                        jid,
+                        ok=True,
+                        stage="翻唱输出完成",
+                        title=str(meta.get("title") or query or "随机翻唱"),
+                        duration_sec=dur_v,
+                        detail=q_lbl,
+                        audio_bytes=wav_bytes,
+                        ctype="audio/wav",
                     )
+                except Exception as exc_s:
+                    finish_audio_job(jid, ok=False, stage="翻唱生成失败", error=str(exc_s))
+                    raise
                 try:
                     from bot.usage_stats import record_voice_usage
 
@@ -1214,11 +1373,33 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if not self.path.startswith("/synthesize"):
             self.send_error(404)
             return
+        jid_tts = 0
         try:
             length = int(self.headers.get("Content-Length") or 0)
             req_obj = json.loads(self.rfile.read(length).decode("utf-8"))
             t0 = time.time()
-            audio, ctype = synthesize_audio(req_obj)
+            tts_txt = str(req_obj.get("text") or "").strip()
+            tts_timbre = str(req_obj.get("timbre") or req_obj.get("rvc_model") or "默认").strip()
+            jid_tts = begin_audio_job(
+                "tts",
+                tts_txt[:22] or "语音回复",
+                timbre=tts_timbre,
+                detail="Breeze + RVC" if req_obj.get("rvc_enabled", True) else "Breeze",
+                stage="准备语音合成",
+                progress=8,
+            )
+            audio, ctype, dur_s = synthesize_audio(
+                req_obj,
+                on_progress=lambda p, st: update_audio_job(jid_tts, progress=p, stage=st),
+            )
+            finish_audio_job(
+                jid_tts,
+                ok=True,
+                stage="语音输出完成",
+                duration_sec=dur_s,
+                audio_bytes=audio,
+                ctype=ctype,
+            )
             try:
                 from bot.usage_stats import record_voice_usage
 
@@ -1228,6 +1409,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             print(f"[host-gateway] /synthesize OK {ctype} {len(audio)}B ({time.time()-t0:.1f}s)", flush=True)
             self._send(200, audio, ctype)
         except Exception as exc:
+            if jid_tts:
+                finish_audio_job(jid_tts, ok=False, stage="语音合成失败", error=str(exc))
             print(f"[host-gateway] /synthesize ERR: {exc}", flush=True)
             self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
 

@@ -185,11 +185,92 @@ function applyState(data) {
     $("heroQuote").textContent = "休眠中 · 点启动叫醒我";
   }
 
+  if (st.audio_job) renderAudioJob(st.audio_job);
+
   for (const item of data.logs || []) {
     appendLog(item);
     logCursor = item.id;
   }
 }
+
+let audioFastTimer = null;
+let replayAudioObj = null;
+
+function renderAudioJob(job) {
+  if (!job || typeof job !== "object") return;
+  const mon = $("audioMon");
+  const st = String(job.state || "idle");
+  mon.classList.remove("running", "done", "error");
+  if (st === "running" || st === "done" || st === "error") mon.classList.add(st);
+
+  const dot = $("amonDot");
+  dot.className = st === "running" ? "dot warn" : (st === "done" ? "dot ok" : (st === "error" ? "dot err" : "dot"));
+
+  const kindLbl = job.kind === "sing" ? "翻唱" : (job.kind === "tts" ? "语音" : "音频输出");
+  $("amonTag").textContent = st === "idle" ? "音频输出" : kindLbl;
+
+  const pct = Math.max(0, Math.min(100, Math.round(Number(job.progress || 0))));
+  $("amonFill").style.width = `${pct}%`;
+  $("amonPct").textContent = `${pct}%`;
+
+  const title = String(job.title || "").trim();
+  const stage = String(job.stage || "待机中").trim();
+  if (st === "running") {
+    $("amonStage").textContent = title ? `${stage} · ${title}` : stage;
+    $("amonMeta").textContent = `${Number(job.elapsed_sec || 0).toFixed(1)}s${job.timbre ? " · " + job.timbre : ""}`;
+  } else if (st === "done") {
+    const dur = Number(job.duration_sec || 0);
+    const durTxt = dur > 0 ? ` (${dur.toFixed(1)}s)` : "";
+    $("amonStage").textContent = title ? `已完成 · ${title}${durTxt}` : `已完成${durTxt}`;
+    $("amonMeta").textContent = `耗时 ${Number(job.elapsed_sec || 0).toFixed(1)}s${job.detail ? " · " + job.detail : ""}`;
+  } else if (st === "error") {
+    $("amonStage").textContent = `${stage}${job.error ? "：" + job.error : ""}`;
+    $("amonMeta").textContent = `${Number(job.elapsed_sec || 0).toFixed(1)}s`;
+  } else {
+    $("amonStage").textContent = "待机中 · 发语音或点歌时实时显示进度";
+    $("amonMeta").textContent = "--";
+  }
+
+  const btn = $("btnAudioReplay");
+  if (!replayAudioObj) {
+    btn.disabled = !job.has_audio;
+    btn.textContent = "▶ 回听";
+  }
+
+  if (st === "running" && !audioFastTimer) {
+    audioFastTimer = setInterval(async () => {
+      try {
+        const r = await fetch("/api/audio_status");
+        if (r.ok) renderAudioJob(await r.json());
+      } catch (_) {}
+    }, 500);
+  } else if (st !== "running" && audioFastTimer) {
+    clearInterval(audioFastTimer);
+    audioFastTimer = null;
+  }
+}
+
+$("btnAudioReplay").onclick = () => {
+  const btn = $("btnAudioReplay");
+  if (replayAudioObj) {
+    try { replayAudioObj.pause(); } catch (_) {}
+    replayAudioObj = null;
+    btn.textContent = "▶ 回听";
+    return;
+  }
+  const au = new Audio(`/api/last_audio?t=${Date.now()}`);
+  replayAudioObj = au;
+  btn.textContent = "■ 停止";
+  const done = () => {
+    if (replayAudioObj === au) {
+      replayAudioObj = null;
+      btn.textContent = "▶ 回听";
+    }
+  };
+  au.onended = done;
+  au.onerror = done;
+  au.play().catch(done);
+};
 
 
 let vpEditing = false;

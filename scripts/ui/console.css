@@ -385,6 +385,53 @@ html, body {
 .mini-cfg:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .log-tabs { display: inline-flex; gap: 4px; align-items: center; }
+
+.audio-mon {
+  height: 34px; padding: 0 11px; border-radius: 11px;
+  background: var(--glass); border: 1px solid var(--border); box-shadow: var(--inset-hi);
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0; transition: border-color 0.2s ease;
+}
+.audio-mon.running { border-color: rgba(96, 165, 250, 0.52); background: rgba(18, 22, 52, 0.78); }
+.audio-mon.done { border-color: rgba(52, 211, 153, 0.34); }
+.audio-mon.error { border-color: rgba(251, 113, 133, 0.45); }
+.amon-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1.15; overflow: hidden; }
+.amon-tag {
+  font-size: 10px; font-weight: 700; padding: 1.5px 6px; border-radius: 6px; flex-shrink: 0;
+  background: rgba(124, 108, 255, 0.22); border: 1px solid rgba(164, 156, 255, 0.36); color: #ddd6fe;
+}
+.audio-mon.running .amon-tag { background: rgba(56, 189, 248, 0.22); border-color: rgba(125, 211, 252, 0.50); color: #bae6fd; }
+.audio-mon.done .amon-tag { background: rgba(52, 211, 153, 0.18); border-color: rgba(52, 211, 153, 0.42); color: #a7f3d0; }
+.audio-mon.error .amon-tag { background: rgba(244, 63, 94, 0.20); border-color: rgba(251, 113, 133, 0.46); color: #fecdd3; }
+.amon-stage { font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.amon-mid { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 130px; }
+.amon-track {
+  position: relative; flex: 1; height: 6px; border-radius: 99px;
+  background: rgba(8, 10, 24, 0.72); border: 1px solid var(--border-soft); overflow: hidden;
+}
+.amon-fill {
+  height: 100%; border-radius: 99px; transition: width 0.35s ease;
+  background: linear-gradient(90deg, #7c6cff, #38bdf8);
+}
+.audio-mon.running .amon-fill {
+  background: linear-gradient(90deg, #7c6cff 0%, #38bdf8 50%, #c084fc 100%);
+  background-size: 200% 100%; animation: amonSweep 1.3s linear infinite;
+}
+.audio-mon.done .amon-fill { background: linear-gradient(90deg, #34d399, #38bdf8); }
+.audio-mon.error .amon-fill { background: linear-gradient(90deg, #fb7185, #f43f5e); }
+@keyframes amonSweep { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+.amon-pct {
+  font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700; color: #cbd5f5;
+  width: 32px; text-align: right; flex-shrink: 0;
+}
+.amon-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+.amon-meta { font-family: Consolas, "Microsoft YaHei UI", monospace; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.amon-btn {
+  height: 22px; padding: 0 8px; border-radius: 7px; border: 1px solid rgba(125, 211, 252, 0.38);
+  background: rgba(56, 189, 248, 0.14); color: #bae6fd; font-size: 10.5px; font-weight: 600;
+  cursor: pointer; transition: all 0.15s ease; white-space: nowrap;
+}
+.amon-btn:hover:not(:disabled) { background: rgba(56, 189, 248, 0.28); border-color: rgba(125, 211, 252, 0.70); color: #fff; }
+.amon-btn:disabled { opacity: 0.35; cursor: not-allowed; border-color: var(--border-soft); background: transparent; color: var(--muted); }
 .log-tab {
   padding: 2px 9px; border-radius: 6px; border: 1px solid transparent;
   background: transparent; color: var(--muted); font-size: 11px; font-weight: 600; cursor: pointer;

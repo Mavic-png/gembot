@@ -191,6 +191,7 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "group_settings": get_group_settings(root),
         "usage_brief": _usage_brief(root),
         "rel_count": len((get_relationships_snapshot(root).get("items") or [])),
+        "audio_job": (gw_health.get("audio_job") if isinstance(gw_health.get("audio_job"), dict) else {"state": "idle", "progress": 0, "stage": "待机中", "has_audio": False}),
         "gpu": query_gpu_info(),
     }
 
@@ -713,6 +714,38 @@ def _fetch_gateway_health(gw_port: int) -> dict:
     except Exception:
         pass
     return {}
+
+
+def get_audio_status(root: Path = ROOT_DIR) -> dict:
+    import urllib.request
+
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{gw_port}/host/audio_status", timeout=0.8) as resp:
+            if resp.status == 200:
+                d = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(d, dict):
+                    return d
+    except Exception:
+        pass
+    return {"state": "idle", "progress": 0, "stage": "待机中", "has_audio": False}
+
+
+def fetch_last_audio(root: Path = ROOT_DIR) -> tuple[bytes, str]:
+    import urllib.request
+
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{gw_port}/host/last_audio", timeout=3.0) as resp:
+            if resp.status == 200:
+                return resp.read(), str(resp.headers.get("Content-Type") or "audio/wav")
+    except Exception:
+        pass
+    return b"", "audio/wav"
 
 
 def read_gateway_log_tail(limit: int = 120, root: Path = ROOT_DIR) -> list[str]:

@@ -2681,6 +2681,27 @@ class TestCore(unittest.TestCase):
         picked_k = select_bili_song_candidates("康神 兰花草", orig_k, fem_k)
         self.assertEqual(picked_k[0]["bvid"], "BV1KANG001")
 
+        # 音频输出监控进度状态机与回听缓冲
+        from bot.voice.gateway import (
+            begin_audio_job,
+            finish_audio_job,
+            get_audio_job_snapshot,
+            get_last_audio_output,
+            update_audio_job,
+        )
+
+        jid = begin_audio_job("sing", "康康 兰花草", timbre="温柔", detail="极致 · Mel-Band", stage="B站搜歌", progress=10)
+        s1 = get_audio_job_snapshot()
+        self.assertEqual((s1["job_id"], s1["state"], s1["progress"]), (jid, "running", 10))
+        update_audio_job(jid, progress=64, stage="Anvuew 无损去混响 (40%)")
+        s2 = get_audio_job_snapshot()
+        self.assertEqual(s2["progress"], 64)
+        self.assertIn("Anvuew", s2["stage"])
+        finish_audio_job(jid, ok=True, stage="翻唱输出完成", duration_sec=28.5, audio_bytes=b"RIFFdemo", ctype="audio/wav")
+        s3 = get_audio_job_snapshot()
+        self.assertEqual((s3["state"], s3["progress"], s3["duration_sec"], s3["has_audio"]), ("done", 100, 28.5, True))
+        self.assertEqual(get_last_audio_output(), (b"RIFFdemo", "audio/wav"))
+
 
 if __name__ == "__main__":
     unittest.main()

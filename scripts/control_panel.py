@@ -20,6 +20,8 @@ if str(SCRIPT_DIR) not in sys.path:
 from control_ops import (
     ROOT_DIR,
     fetch_ds_balance,
+    fetch_last_audio,
+    get_audio_status,
     get_bili_surf_snapshot,
     get_relationships_snapshot,
     get_status,
@@ -201,6 +203,15 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
             elif u.path == "/api/bili":
                 snap = get_bili_surf_snapshot(ROOT_DIR, refresh=False)
                 self._send_bytes(json.dumps(snap, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/audio_status":
+                snap = get_audio_status(ROOT_DIR)
+                self._send_bytes(json.dumps(snap, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/last_audio":
+                raw_a, ctype_a = fetch_last_audio(ROOT_DIR)
+                if raw_a:
+                    self._send_bytes(raw_a, ctype_a, 200)
+                else:
+                    self._send_bytes(b'{"ok":false,"message":"no audio"}', "application/json", 404)
             else:
                 self._send_bytes(b"Not Found", "text/plain", 404)
 

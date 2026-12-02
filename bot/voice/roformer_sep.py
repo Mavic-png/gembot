@@ -110,7 +110,15 @@ def _load_cfg(yaml_path: str) -> dict[str, Any]:
     return _FALLBACK_EP317_CFG
 
 
-def _run_roformer_chunked(mix_np: Any, ckpt_path: str, yaml_path: str, *, overlap: int = 2, device: str = "cuda") -> Any:
+def _run_roformer_chunked(
+    mix_np: Any,
+    ckpt_path: str,
+    yaml_path: str,
+    *,
+    overlap: int = 2,
+    device: str = "cuda",
+    stage_tag: str = "",
+) -> Any:
     import numpy as np
     import torch
     from audio_separator.separator.uvr_lib_v5.bs_roformer import BSRoformer
@@ -147,8 +155,9 @@ def _run_roformer_chunked(mix_np: Any, ckpt_path: str, yaml_path: str, *, overla
         starts.append(total - chunk_size)
 
     try:
+        n_chunks = max(1, len(starts))
         with torch.no_grad(), torch.cuda.amp.autocast(enabled=(device == "cuda")):
-            for st in starts:
+            for idx, st in enumerate(starts, 1):
                 part = mix_t[:, st : st + chunk_size].unsqueeze(0).to(device)
                 pred = model(part)
                 if pred.ndim == 4:
@@ -158,6 +167,8 @@ def _run_roformer_chunked(mix_np: Any, ckpt_path: str, yaml_path: str, *, overla
                 pred_f = pred.float()
                 out[:, st : st + chunk_size] += pred_f * win
                 acc[:, st : st + chunk_size] += win
+                if stage_tag:
+                    print(f"PROGRESS:{stage_tag}:{int(idx * 100 / n_chunks)}", flush=True)
         res = (out / acc.clamp(min=1e-6))[:, :orig_len].cpu().numpy()
     finally:
         del model, out, acc, win, mix_t
@@ -193,13 +204,13 @@ def _main() -> None:
     mix = audio.T  # (2, N)
 
     voc = _run_roformer_chunked(
-        mix, info["vocal_ckpt"], info["vocal_yaml"], overlap=int(info["vocal_overlap"]), device=dev
+        mix, info["vocal_ckpt"], info["vocal_yaml"], overlap=int(info["vocal_overlap"]), device=dev, stage_tag="vocal"
     )
     inst = mix - voc
     derev_used = ""
     if (not args.no_dereverb) and info["dereverb_ckpt"]:
         voc = _run_roformer_chunked(
-            voc, info["dereverb_ckpt"], info["dereverb_yaml"], overlap=int(info["dereverb_overlap"]), device=dev
+            voc, info["dereverb_ckpt"], info["dereverb_yaml"], overlap=int(info["dereverb_overlap"]), device=dev, stage_tag="dereverb"
         )
         derev_used = Path(info["dereverb_ckpt"]).name
 

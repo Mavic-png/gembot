@@ -1408,7 +1408,7 @@ class TestCore(unittest.TestCase):
             "", [], ChatMessage(role="user", content="我要伤害最大的轴，快给我排轴")
         )
         self.assertIn("search_web", guide_prompt)
-        self.assertIn("80~240 字", guide_prompt)
+        self.assertIn("120~320 字", guide_prompt)
 
         vp = VoicePipeline(cfg)
         vconf = {"enabled": True, "probability": 1.0, "max_chars": 120, "force_keywords": ["发语音"]}
@@ -2701,6 +2701,46 @@ class TestCore(unittest.TestCase):
         s3 = get_audio_job_snapshot()
         self.assertEqual((s3["state"], s3["progress"], s3["duration_sec"], s3["has_audio"]), ("done", 100, 28.5, True))
         self.assertEqual(get_last_audio_output(), (b"RIFFdemo", "audio/wav"))
+
+    def test_rotation_guide_fuzzy_match_and_followup_image_inherit(self) -> None:
+        from bot.humanize import calc_dynamic_debounce
+        from bot.llm.agy_cli import AgyCLILLM, needs_detailed_reply, needs_web_search
+
+        # 1. 自然口语“帮我排个好一点轴 / 调个轴 / 凹分”全部触发攻略 + 联网 + 4.5s 防抖等待截图
+        for phrase in ("时间打的太极限了，帮我排个好一点轴", "帮我调个输出轴", "这队怎么配个队打快点"):
+            self.assertTrue(needs_detailed_reply(phrase), phrase)
+            self.assertTrue(needs_web_search(phrase), phrase)
+        self.assertGreaterEqual(
+            calc_dynamic_debounce(IncomingMessage("wx4", "g1", "u1", "颜千穹", "帮我排个好一点轴", is_group=True), 1.0),
+            4.5,
+        )
+
+        # 2. 同位发言人 30 秒后补发第二张阵容截图（纯图无字）自动继承排轴与联网权限；不同群友发图不误继承
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            img = root / "squad.jpg"
+            img.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 64)
+            llm = AgyCLILLM(BotConfig(root_dir=root, agy_models=["gemini-4-neon-low"]))
+            hist = [
+                ChatMessage(role="user", content="[群友 颜千穹]: 时间打的太极限了，帮我排个好一点轴"),
+                ChatMessage(role="assistant", content="把阵容截图也发一下我看看"),
+            ]
+            p_same = llm._build_followup_prompt(
+                "",
+                hist,
+                ChatMessage(role="user", content="[群友 颜千穹]: [发送了一张图片]", image_paths=[img]),
+            )
+            self.assertIn("search_web", p_same)
+            self.assertIn("续发配图", p_same)
+            self.assertIn("120~320 字", p_same)
+
+            p_other = llm._build_followup_prompt(
+                "",
+                hist,
+                ChatMessage(role="user", content="[群友 路人甲]: [发送了一张图片]", image_paths=[img]),
+            )
+            self.assertNotIn("续发配图", p_other)
+            self.assertNotIn("120~320 字", p_other)
 
 
 if __name__ == "__main__":

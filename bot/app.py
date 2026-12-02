@@ -48,7 +48,7 @@ from .humanize import (
     split_reply_segments,
 )
 from .llm import BaseLLM, build_system_instruction, create_llm
-from .llm.agy_cli import needs_image_gen
+from .llm.agy_cli import needs_detailed_reply, needs_image_gen
 from .llm.base import is_deep_night
 from .link_preview import extract_first_url, fetch_link_preview_sync, fetch_tldr_source_sync
 from .meme_maker import make_captioned_meme
@@ -1130,6 +1130,7 @@ class BotApp:
             self.channel.group_message_seq(msg.session_id) > start_seq
             or bool(self._pending_inbox.get(msg.session_id))
         )
+        is_guide_reply = needs_detailed_reply(user_text) or (len(cleaned) >= 85 and any(k in cleaned for k in ("1.", "1、", "①", "→", "起手", "循环", "爆发")))
         delivered_record = await self._deliver_reply(
             msg.session_id,
             user_text,
@@ -1139,6 +1140,8 @@ class BotApp:
             user_sent_audio=bool(msg.audio_paths),
             quote_target=(msg.text if group_scrolled else ""),
             extra_images=gen_images,
+            allow_casual_quirks=(not is_guide_reply),
+            skip_voice=is_guide_reply,
         )
         if msg.is_group and hasattr(self.channel, "mark_group_engaged"):
             self.channel.mark_group_engaged(msg.session_id, msg.sender_name)
@@ -1170,6 +1173,7 @@ class BotApp:
         quote_target: str = "",
         extra_images: list[Path] | None = None,
         allow_casual_quirks: bool = True,
+        skip_voice: bool = False,
     ) -> str:
         vconf = self.config.load_voice_config()
         send_text_with_voice = bool(vconf.get("send_text_with_voice", True))
@@ -1181,7 +1185,7 @@ class BotApp:
         }
         if user_sent_audio:
             synth_kwargs["user_sent_audio"] = True
-        voice_task = asyncio.create_task(self.voice.synthesize(**synth_kwargs))
+        voice_task = None if skip_voice else asyncio.create_task(self.voice.synthesize(**synth_kwargs))
         sleepy = is_deep_night()
         effective_mood = mood or ("lazy" if sleepy else None)
         meme_path = (
@@ -1200,7 +1204,7 @@ class BotApp:
         audio_path: Path | None = None
         should_send_text = True
         voice_sent = False
-        if not send_text_with_voice:
+        if voice_task is not None and not send_text_with_voice:
             # 若用户在等回复期间又发了新消息且语音还没合成完，立刻改发文字不拖慢下一轮追赶
             if has_newer and not voice_task.done():
                 voice_task.cancel()
@@ -1227,7 +1231,7 @@ class BotApp:
         if should_send_text:
             segments = (
                 split_reply_segments(reply_text, self.config.split_max_segments)
-                if self.config.split_reply and self.channel.channel_name != "cli"
+                if self.config.split_reply and (not skip_voice) and self.channel.channel_name != "cli"
                 else [reply_text]
             )
             delay_scale = 1.7 if sleepy else 1.0
@@ -1265,7 +1269,7 @@ class BotApp:
                 await asyncio.sleep(0.45)
             await self.channel.send_image(session_id, meme_path)
 
-        if send_text_with_voice:
+        if voice_task is not None and send_text_with_voice:
             audio_path = await voice_task
             if audio_path is not None:
                 voice_sent = await self.channel.send_voice(session_id, audio_path)

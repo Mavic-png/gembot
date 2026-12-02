@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -27,8 +28,13 @@ _WEB_SEARCH_HINTS = (
 )
 _DETAILED_GUIDE_HINTS = (
     "排轴", "配队", "手法", "攻略", "教程", "词条", "圣遗物", "技能机制",
-    "伤害最大", "怎么配", "代码", "报错",
+    "伤害最大", "怎么配", "代码", "报错", "循环轴", "输出轴", "技能循环",
 )
+_ROTATION_GUIDE_RE = re.compile(
+    r"(?:排.{0,6}轴|调.{0,4}轴|优化.{0,4}轴|打轴|循环轴|输出轴|配.{0,3}队|技能循环|输出手法|怎么打快|凹.{0,4}(?:分|秒|轴))",
+    re.IGNORECASE,
+)
+_SPEAKER_TAG_RE = re.compile(r"^\s*(?:\[隔了[^\]]+\]\s*)*\[群友\s+([^\]]+)\]\s*[:：]\s*(.*)$", re.DOTALL)
 
 
 _IMAGE_GEN_HINTS = (
@@ -39,12 +45,39 @@ _IMAGE_GEN_HINTS = (
 
 def needs_web_search(text: str) -> bool:
     low = (text or "").lower()
-    return "[allow_web_search]" in low or any(h in low for h in _WEB_SEARCH_HINTS)
+    return "[allow_web_search]" in low or any(h in low for h in _WEB_SEARCH_HINTS) or bool(_ROTATION_GUIDE_RE.search(low))
 
 
 def needs_detailed_reply(text: str) -> bool:
     low = (text or "").lower()
-    return any(h in low for h in _DETAILED_GUIDE_HINTS)
+    return any(h in low for h in _DETAILED_GUIDE_HINTS) or bool(_ROTATION_GUIDE_RE.search(low))
+
+
+def _inherit_guide_from_history(clean_user_text: str, history: list[ChatMessage], has_images: bool) -> str:
+    """若同位发言人紧接着上一条「排轴/配队/攻略」请求补发配图，则自动续接该攻略任务而非当成普通晒图。"""
+    if not has_images or not history:
+        return ""
+    m_cur = _SPEAKER_TAG_RE.match(clean_user_text or "")
+    cur_spk = (m_cur.group(1).strip() if m_cur else "")
+    cur_body = (m_cur.group(2).strip() if m_cur else (clean_user_text or "").strip())
+    stripped_body = cur_body.replace("[发送了一张图片]", "").replace("[图片]", "").strip()
+    if len(stripped_body) > 26:
+        return ""
+    checked = 0
+    for h in reversed(history[-6:]):
+        if h.role != "user":
+            continue
+        checked += 1
+        if checked > 2:
+            break
+        m_h = _SPEAKER_TAG_RE.match(h.content or "")
+        h_spk = (m_h.group(1).strip() if m_h else "")
+        h_body = (m_h.group(2).strip() if m_h else (h.content or "").strip())
+        if cur_spk and h_spk and cur_spk != h_spk:
+            continue
+        if needs_detailed_reply(h_body):
+            return h_body[:80]
+    return ""
 
 
 def needs_image_gen(text: str) -> bool:
@@ -222,8 +255,9 @@ class AgyCLILLM(BaseLLM):
             .replace("[ALLOW_WEB_SEARCH]", "")
             .strip()
         )
-        want_web = needs_web_search(user_message.content or "")
-        want_guide = needs_detailed_reply(clean_user_text)
+        inherited_guide = _inherit_guide_from_history(clean_user_text, history, bool(staged_imgs))
+        want_guide = needs_detailed_reply(clean_user_text) or bool(inherited_guide)
+        want_web = needs_web_search(user_message.content or "") or want_guide
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（仅用于查看/收听下方指定图片或音频）")
@@ -253,7 +287,9 @@ class AgyCLILLM(BaseLLM):
         lines.append(clean_user_text)
         if want_web:
             if want_guide:
-                lines.append("【按需联网】对方在问游戏排轴/配队/攻略，允许调用 search_web 核对最新角色技能机制与手法后再回答，不要贴长网址。")
+                if inherited_guide:
+                    lines.append(f"【续发配图】对方刚才请求「{inherited_guide}」，下方新图就是紧接着补发的阵容/面板截图，务必结合刚看到的配队角色与刚才的需求直接排轴！")
+                lines.append("【按需联网 - 排轴/攻略硬性要求】对方正在认真让你帮着排轴/配队/分析手法！必须：1) 先仔细看图认出游戏与角色（若因缩略图看不清个别角色名，可先联网核对或说明让对方补发原图/文字报一下队名，绝不要瞎认错名）；2) 必须调用 search_web 核对对应角色的技能/连携/终结技机制与主流排轴手法；3) 给出清晰分步的起手→循环→爆发要点，绝不要用“肝帝/赶紧去睡”敷衍打发，也不要贴长网址。")
             else:
                 lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if want_img_gen:
@@ -275,7 +311,7 @@ class AgyCLILLM(BaseLLM):
         lines.append("")
         has_no_reply_rule = "[NO_REPLY]" in (system_prompt or "")
         if want_guide:
-            lines.append("请保留人设语气，给出清晰精炼的分步攻略/排轴要点（约 80~240 字，不要贴网址，不编造没看到的画面）：")
+            lines.append("请保留人设语气但认真作答，给出清晰精炼的分步排轴/配队要点（起手→连携循环→爆发收尾，约 120~320 字，不要贴网址，不敷衍催睡，不编造没看到的画面）：")
         elif has_no_reply_rule:
             lines.append("若判断群友并非在跟你说话、无需你插嘴，请只回复 `[NO_REPLY]`；否则用 1~2 句简短微信口语（12~35 字）回复正文：")
         else:
@@ -397,8 +433,9 @@ class AgyCLILLM(BaseLLM):
             .replace("[ALLOW_WEB_SEARCH]", "")
             .strip()
         )
-        want_web = needs_web_search(user_message.content or "")
-        want_guide = needs_detailed_reply(clean_user_text)
+        inherited_guide = _inherit_guide_from_history(clean_user_text, history, bool(staged_imgs))
+        want_guide = needs_detailed_reply(clean_user_text) or bool(inherited_guide)
+        want_web = needs_web_search(user_message.content or "") or want_guide
         allowed: list[str] = []
         if has_media:
             allowed.append("view_file（查看/收听下方指定文件）")
@@ -424,7 +461,9 @@ class AgyCLILLM(BaseLLM):
         lines.extend(["", "【用户最新消息（只针对这一条回复，绝不回头搭理历史里别人之前的旧话）】", clean_user_text])
         if want_web:
             if want_guide:
-                lines.append("【按需联网】对方在问游戏排轴/配队/攻略，允许调用 search_web 核对最新角色技能机制与手法后再回答，不要贴长网址。")
+                if inherited_guide:
+                    lines.append(f"【续发配图】对方刚才请求「{inherited_guide}」，下方新图就是紧接着补发的阵容/面板截图，务必结合刚看到的配队角色与刚才的需求直接排轴！")
+                lines.append("【按需联网 - 排轴/攻略硬性要求】对方正在认真让你帮着排轴/配队/分析手法！必须：1) 先仔细看图认出游戏与角色（若因缩略图看不清个别角色名，可先联网核对或说明让对方补发原图/文字报一下队名，绝不要瞎认错名）；2) 必须调用 search_web 核对对应角色的技能/连携/终结技机制与主流排轴手法；3) 给出清晰分步的起手→循环→爆发要点，绝不要用“肝帝/赶紧去睡”敷衍打发，也不要贴长网址。")
             else:
                 lines.append("【按需联网】对方问了实时信息/赛程/天气，允许调用 search_web 查一次最新结果后用简短微信口语自然转述，不要贴长网址或列表。")
         if want_img_gen:
@@ -445,7 +484,7 @@ class AgyCLILLM(BaseLLM):
                 lines.append(f"- {rel}")
         has_no_reply_rule = "[NO_REPLY]" in (dynamic_ctx or "")
         if want_guide:
-            lines.extend(["", "请保留人设语气，给出清晰精炼的分步攻略/排轴要点（约 80~240 字，不要贴网址，不编造没看到的画面）："])
+            lines.extend(["", "请保留人设语气但认真作答，给出清晰精炼的分步排轴/配队要点（起手→连携循环→爆发收尾，约 120~320 字，不要贴网址，不敷衍催睡，不编造没看到的画面）："])
         elif has_no_reply_rule:
             lines.extend(["", "若判断群友并非在跟你说话、无需你插嘴，请只回复 `[NO_REPLY]`；否则用 1~2 句简短微信口语（12~35 字）回复正文："])
         else:

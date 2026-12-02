@@ -453,22 +453,53 @@ html, body {
 }
 .rel-sess.editable { cursor: pointer; border: 1px solid transparent; transition: all 0.15s ease; }
 .rel-sess.editable:hover { border-color: rgba(164, 168, 255, 0.52); background: rgba(124, 108, 255, 0.34); color: #fff; }
-.rel-edit-bar {
-  display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 10px; margin-bottom: 9px;
-  background: rgba(20, 24, 56, 0.86); border: 1px solid rgba(162, 168, 255, 0.44);
+.rel-edit-box {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; margin-bottom: 9px;
+  background: rgba(20, 24, 56, 0.88); border: 1px solid rgba(162, 168, 255, 0.44);
 }
+.rel-edit-row { display: flex; align-items: center; gap: 6px; }
 .rel-edit-lbl {
-  font-size: 11px; font-weight: 600; color: var(--accent-txt); white-space: nowrap; max-width: 116px;
+  font-size: 11px; font-weight: 600; color: var(--accent-txt); white-space: nowrap; max-width: 108px;
   overflow: hidden; text-overflow: ellipsis; flex-shrink: 0;
 }
-.rel-edit-bar input[type="text"] {
+.rel-edit-box input[type="text"] {
   flex: 1; min-width: 0; margin-bottom: 0 !important; padding: 5px 8px !important; font-size: 11.5px !important;
   border-radius: 7px !important;
 }
-.rel-edit-bar .m-btn { padding: 5px 6px; font-size: 11px; }
-.rel-edit-bar .modal-x { width: 24px; height: 24px; font-size: 13px; flex-shrink: 0; }
+.rel-edit-box textarea {
+  flex: 1; min-width: 0; resize: none; padding: 6px 8px; border-radius: 7px; outline: none;
+  background: rgba(7, 9, 22, 0.84); border: 1px solid var(--border); color: #f1f5f9;
+  font-family: inherit; font-size: 11.5px; line-height: 1.45; user-select: text;
+}
+.rel-edit-box textarea:focus { border-color: rgba(162, 168, 255, 0.65); }
+.rel-edit-btns { display: flex; flex-direction: column; gap: 4px; flex: 0 0 56px; align-self: stretch; }
+.rel-edit-btns .m-btn { flex: 1; padding: 3px 6px; font-size: 11px; }
+.rel-edit-box .m-btn { padding: 5px 6px; font-size: 11px; }
+.rel-edit-box .modal-x { width: 24px; height: 24px; font-size: 13px; flex-shrink: 0; }
+.modal label.rel-call-chk {
+  display: inline-flex; align-items: center; gap: 4px; margin-bottom: 0; flex-shrink: 0;
+  padding: 3px 7px; border-radius: 7px; border: 1px solid var(--border);
+  background: rgba(10, 13, 32, 0.72); color: #cbd5f5; font-size: 10.5px; font-weight: 600;
+  cursor: pointer; white-space: nowrap; transition: all 0.15s ease;
+}
+.modal label.rel-call-chk:hover { border-color: var(--border-bright); color: #fff; }
+.modal label.rel-call-chk input { accent-color: #7c6cff; cursor: pointer; margin: 0; }
+.rel-call-badge {
+  font-size: 9.5px; padding: 1px 5px; border-radius: 5px; flex-shrink: 0; white-space: nowrap;
+  background: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.36); color: #7dd3fc;
+}
+.rel-bio {
+  font-size: 10.5px; color: #b8c4ec; line-height: 1.4; padding: 4px 7px; border-radius: 7px;
+  background: rgba(124, 108, 255, 0.10); border: 1px solid rgba(162, 168, 255, 0.18);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: all 0.15s ease;
+}
+.rel-bio:hover { border-color: rgba(162, 168, 255, 0.45); color: #eef2ff; }
 .grp-item-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
 .grp-item-orig { font-size: 10px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grp-note-tag {
+  font-size: 9.5px; padding: 0 5px; border-radius: 5px; flex-shrink: 0;
+  background: rgba(124, 108, 255, 0.20); color: #c4b5fd;
+}
 .rel-lbl { font-size: 10.5px; color: #cbd5f5; white-space: nowrap; }
 .rel-anger {
   font-size: 10px; padding: 1px 6px; border-radius: 6px;

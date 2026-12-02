@@ -113,7 +113,9 @@ class BotApp:
         self.bili_share_target: str = ""
         self.bili_share_at: str = ""
         self.user_remarks: dict[str, str] = {}
+        self.user_profiles: dict[str, dict] = {}
         self.group_remarks: dict[str, str] = {}
+        self.group_notes: dict[str, str] = {}
         self.bili_surf = BiliSurfScheduler(
             config.root_dir,
             proxy=config.https_proxy or config.http_proxy,
@@ -1282,17 +1284,26 @@ class BotApp:
             logger.debug("[update] 重启完成回执发送失败: %s", exc)
 
     def _format_remark_hint(self, session_id: str, subject: str, *, is_group: bool) -> str:
-        """生成自定义用户备注与群聊备注提示（不影响真实微信路由与 @人 名称）。"""
+        """生成允许称呼的自定义备注、人物设定与群氛围提示（默认不暴露仅面板用的备注名）。"""
         parts: list[str] = []
         sid = str(session_id or "").strip()
         subj = str(subject or "").strip()
-        u_rem = self.user_remarks.get(f"{sid}::{subj}") or self.user_remarks.get(subj) or ""
-        if u_rem and u_rem != subj:
-            parts.append(f"- 你给对方记的专属备注/称呼是「{u_rem}」（原微信名 {subj}，聊天时可自然这么叫 ta）")
+        key = f"{sid}::{subj}"
+        u_rem = self.user_remarks.get(key) or self.user_remarks.get(subj) or ""
+        prof = self.user_profiles.get(key) or self.user_profiles.get(subj) or {}
+        call_ok = bool(prof.get("call_in_chat")) if isinstance(prof, dict) else False
+        bio = str(prof.get("bio") or "").strip() if isinstance(prof, dict) else ""
+        if u_rem and call_ok and u_rem != subj:
+            parts.append(f"- 聊天时你可以自然用「{u_rem}」来称呼当前说话的对方（原微信名 {subj}）")
+        if bio:
+            parts.append(
+                f"- 关于当前说话人（{subj}）的人物设定与画像：{bio}"
+                "（请内化理解对方是什么样的人及相处分寸，自然体现在语气和接话里，绝不要生硬复述或念出设定原文）"
+            )
         if is_group:
-            g_rem = self.group_remarks.get(sid) or ""
-            if g_rem and g_rem != sid:
-                parts.append(f"- 当前群聊的自定义备注是「{g_rem}」（原群名 {sid}）")
+            g_note = self.group_notes.get(sid) or ""
+            if g_note:
+                parts.append(f"- 当前群聊的定位与氛围设定：{g_note}（自然贴合群氛围聊天即可，不要念出设定本身）")
         return "\n".join(parts)
 
     def apply_group_settings(self, data: dict) -> None:
@@ -1369,10 +1380,26 @@ class BotApp:
                 for k, v in data["user_remarks"].items()
                 if str(k).strip() and str(v).strip()
             }
+        if isinstance(data.get("user_profiles"), dict):
+            cleaned_prof: dict[str, dict] = {}
+            for k, v in data["user_profiles"].items():
+                kk = str(k or "").strip()
+                if kk and isinstance(v, dict):
+                    call_on = bool(v.get("call_in_chat", False))
+                    bio = str(v.get("bio") or "").strip()
+                    if call_on or bio:
+                        cleaned_prof[kk] = {"call_in_chat": call_on, "bio": bio}
+            self.user_profiles = cleaned_prof
         if isinstance(data.get("group_remarks"), dict):
             self.group_remarks = {
                 str(k).strip(): str(v).strip()
                 for k, v in data["group_remarks"].items()
+                if str(k).strip() and str(v).strip()
+            }
+        if isinstance(data.get("group_notes"), dict):
+            self.group_notes = {
+                str(k).strip(): str(v).strip()
+                for k, v in data["group_notes"].items()
                 if str(k).strip() and str(v).strip()
             }
         prob = float(data["voice_probability"]) if "voice_probability" in data else None

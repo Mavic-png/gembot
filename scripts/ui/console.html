@@ -275,13 +275,18 @@
         <button class="seg-btn" data-lim="5">5 张</button>
         <button class="seg-btn" data-lim="10">10 张</button>
       </div>
-      <span class="field-lbl">分群独立模式 &amp; 群聊备注（点 ✎ 可自定义群备注名）</span>
-      <div class="rel-edit-bar" id="grpEditBar" style="display:none">
-        <span class="rel-edit-lbl" id="grpEditLbl">群备注</span>
-        <input type="text" id="grpEditInput" placeholder="自定义群备注（留空恢复）" />
-        <button class="m-btn primary" id="grpEditSaveBtn" style="flex:0 0 50px">保存</button>
-        <button class="m-btn" id="grpEditClearBtn" style="flex:0 0 50px">恢复</button>
-        <button class="modal-x" id="grpEditCancelBtn" title="取消">×</button>
+      <span class="field-lbl">分群独立模式 &amp; 群聊备注（点群名或 ✎ 可设备注与群氛围）</span>
+      <div class="rel-edit-box" id="grpEditBar" style="display:none">
+        <div class="rel-edit-row">
+          <span class="rel-edit-lbl" id="grpEditLbl">群备注</span>
+          <input type="text" id="grpEditInput" placeholder="群显示备注（仅面板看，留空恢复）" />
+          <button class="modal-x" id="grpEditCancelBtn" title="取消">×</button>
+        </div>
+        <div class="rel-edit-row">
+          <input type="text" id="grpEditNote" placeholder="群氛围/背景设定（可选，如：大学熟人开黑群，可放开互损）" />
+          <button class="m-btn primary" id="grpEditSaveBtn" style="flex:0 0 52px">保存</button>
+          <button class="m-btn" id="grpEditClearBtn" style="flex:0 0 52px">清空</button>
+        </div>
       </div>
       <div class="grp-list" id="grpOverrideList"></div>
       <div class="grp-add-row">
@@ -326,14 +331,25 @@
         <h3>♥ 用户好感度与情绪档案</h3>
         <button class="modal-x" id="relTopCloseBtn" title="关闭（Esc）">×</button>
       </div>
-      <p id="relSub">实时同步各群友与私聊对象的好感度（0~100）；点名字或群标签可自定义备注名。</p>
+      <p id="relSub">实时同步好感度（0~100）；点名字或 ✎ 可设备注名、是否让氢基米称呼与人物设定。</p>
       <div class="rel-tabs" id="relTabs"></div>
-      <div class="rel-edit-bar" id="relEditBar" style="display:none">
-        <span class="rel-edit-lbl" id="relEditLbl">备注</span>
-        <input type="text" id="relEditInput" placeholder="输入自定义备注名（留空恢复原名）" />
-        <button class="m-btn primary" id="relEditSaveBtn" style="flex:0 0 52px">保存</button>
-        <button class="m-btn" id="relEditClearBtn" style="flex:0 0 64px">恢复原名</button>
-        <button class="modal-x" id="relEditCancelBtn" title="取消">×</button>
+      <div class="rel-edit-box" id="relEditBar" style="display:none">
+        <div class="rel-edit-row">
+          <span class="rel-edit-lbl" id="relEditLbl">备注</span>
+          <input type="text" id="relEditInput" placeholder="自定义显示备注名（留空用原名）" />
+          <label class="rel-call-chk" id="relCallWrap" title="默认仅面板自己看，不告诉氢基米；勾选后聊天时她会自然这么称呼对方">
+            <input type="checkbox" id="relEditCall" />
+            <span>聊天称呼</span>
+          </label>
+          <button class="modal-x" id="relEditCancelBtn" title="取消">×</button>
+        </div>
+        <div class="rel-edit-row">
+          <textarea id="relEditBio" rows="2" placeholder="人物设定/画像（可选）：如「我的大学室友，嘴硬爱打瓦，平时可以放心互损」，让氢基米理解 ta 是什么样的人"></textarea>
+          <div class="rel-edit-btns">
+            <button class="m-btn primary" id="relEditSaveBtn">保存</button>
+            <button class="m-btn" id="relEditClearBtn">清空</button>
+          </div>
+        </div>
       </div>
       <div class="rel-list" id="relList"></div>
       <div class="modal-actions">

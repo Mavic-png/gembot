@@ -2133,33 +2133,44 @@ class TestCore(unittest.TestCase):
             (root / "config").mkdir()
             (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
 
-            # 1. 保存、合并与清空用户/群聊备注，且不污染默认配置
+            # 1. 保存、合并与清空用户/群聊备注、称呼开关与人物设定
             ok1, msg1, gs1 = control_ops.save_group_settings(
-                {"user_remarks": {"顶级被杀者::xw": "大老板"}, "group_remarks": {"顶级被杀者": "开黑小队"}},
+                {
+                    "user_remarks": {"顶级被杀者::xw": "大老板"},
+                    "user_profiles": {"顶级被杀者::xw": {"call_in_chat": False, "bio": "大学室友，嘴硬心软爱打瓦"}},
+                    "group_remarks": {"顶级被杀者": "开黑小队"},
+                    "group_notes": {"顶级被杀者": "大学熟人开黑群，可以放开互损"},
+                },
                 root=root,
             )
             self.assertTrue(ok1)
-            self.assertIn("用户备注", msg1)
+            self.assertIn("人物设定", msg1)
             self.assertEqual(gs1["user_remarks"]["顶级被杀者::xw"], "大老板")
-            self.assertEqual(gs1["group_remarks"]["顶级被杀者"], "开黑小队")
+            self.assertEqual(gs1["user_profiles"]["顶级被杀者::xw"]["bio"], "大学室友，嘴硬心软爱打瓦")
+            self.assertFalse(gs1["user_profiles"]["顶级被杀者::xw"]["call_in_chat"])
+            self.assertEqual(gs1["group_notes"]["顶级被杀者"], "大学熟人开黑群，可以放开互损")
 
             # 局部合并第二条并清空第一条
             ok2, _, gs2 = control_ops.save_group_settings(
-                {"user_remarks": {"顶级被杀者::xw": "", "xw::xw": "阿伟"}},
+                {
+                    "user_remarks": {"顶级被杀者::xw": "", "xw::xw": "阿伟"},
+                    "user_profiles": {"顶级被杀者::xw": None, "xw::xw": {"call_in_chat": True, "bio": "群主本人"}},
+                },
                 root=root,
             )
             self.assertTrue(ok2)
             self.assertNotIn("顶级被杀者::xw", gs2["user_remarks"])
+            self.assertNotIn("顶级被杀者::xw", gs2["user_profiles"])
             self.assertEqual(gs2["user_remarks"]["xw::xw"], "阿伟")
-            self.assertEqual(gs2["group_remarks"]["顶级被杀者"], "开黑小队")
-            self.assertEqual(control_ops._GROUP_DEFAULTS["user_remarks"], {})
+            self.assertTrue(gs2["user_profiles"]["xw::xw"]["call_in_chat"])
+            self.assertEqual(control_ops._GROUP_DEFAULTS["user_profiles"], {})
 
             # 网关读取端原样透传
             gw_gs = load_host_group_settings(root)
-            self.assertEqual(gw_gs["user_remarks"]["xw::xw"], "阿伟")
-            self.assertEqual(gw_gs["group_remarks"]["顶级被杀者"], "开黑小队")
+            self.assertEqual(gw_gs["user_profiles"]["xw::xw"]["bio"], "群主本人")
+            self.assertEqual(gw_gs["group_notes"]["顶级被杀者"], "大学熟人开黑群，可以放开互损")
 
-            # 2. BotApp 热同步并在系统提示词中携带备注，同时真实微信投递 session_id 保持原名
+            # 2. BotApp 热同步：未勾「聊天称呼」绝不泄露备注名但注入人物设定；勾选后允许称呼；群仅注入群氛围不泄露群备注
             seen_prompts: list[str] = []
 
             class RemarkLLM(BaseLLM):
@@ -2174,18 +2185,26 @@ class TestCore(unittest.TestCase):
                 ch = FakeChannel()
                 app = BotApp(c, channel=ch, llm=RemarkLLM())
                 app.apply_group_settings({
-                    "user_remarks": {"顶级被杀者::xw": "老王", "xw::xw": "阿伟"},
-                    "group_remarks": {"顶级被杀者": "开黑小队"},
+                    "user_remarks": {"顶级被杀者::xw": "私密备注名", "xw::xw": "阿伟"},
+                    "user_profiles": {
+                        "顶级被杀者::xw": {"call_in_chat": False, "bio": "嘴硬心软爱打瓦的室友"},
+                        "xw::xw": {"call_in_chat": True, "bio": "我最熟的朋友"},
+                    },
+                    "group_remarks": {"顶级被杀者": "仅面板群名"},
+                    "group_notes": {"顶级被杀者": "大学熟人开黑群，可以放开互损"},
                     "updated_at": 100,
                 })
                 await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "xw", "xw", "晚上打瓦吗", is_group=True))
-                self.assertIn("老王", seen_prompts[-1])
-                self.assertIn("开黑小队", seen_prompts[-1])
+                self.assertNotIn("私密备注名", seen_prompts[-1])
+                self.assertNotIn("仅面板群名", seen_prompts[-1])
+                self.assertIn("嘴硬心软爱打瓦的室友", seen_prompts[-1])
+                self.assertIn("大学熟人开黑群", seen_prompts[-1])
                 self.assertEqual(ch.sent_texts[-1][0], "顶级被杀者")
 
                 await app.on_incoming(IncomingMessage("fake", "xw", "xw", "xw", "早安", is_group=False))
                 self.assertIn("阿伟", seen_prompts[-1])
-                self.assertNotIn("开黑小队", seen_prompts[-1])
+                self.assertIn("我最熟的朋友", seen_prompts[-1])
+                self.assertNotIn("大学熟人开黑群", seen_prompts[-1])
                 self.assertEqual(ch.sent_texts[-1][0], "xw")
                 await app.stop()
 

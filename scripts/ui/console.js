@@ -201,16 +201,31 @@ let pollSeq = 0;
 function getUserRemarks() {
   return (lastStatus && lastStatus.group_settings && lastStatus.group_settings.user_remarks) || {};
 }
+function getUserProfiles() {
+  return (lastStatus && lastStatus.group_settings && lastStatus.group_settings.user_profiles) || {};
+}
 function getGroupRemarks() {
   return (lastStatus && lastStatus.group_settings && lastStatus.group_settings.group_remarks) || {};
+}
+function getGroupNotes() {
+  return (lastStatus && lastStatus.group_settings && lastStatus.group_settings.group_notes) || {};
 }
 function getUserRemark(sid, subj) {
   const ur = getUserRemarks();
   return ur[`${sid}::${subj}`] || ur[subj] || "";
 }
+function getUserProfile(sid, subj) {
+  const up = getUserProfiles();
+  const p = up[`${sid}::${subj}`] || up[subj];
+  return (p && typeof p === "object") ? { call_in_chat: !!p.call_in_chat, bio: String(p.bio || "") } : { call_in_chat: false, bio: "" };
+}
 function getGroupRemark(sid) {
   const gr = getGroupRemarks();
   return gr[sid] || "";
+}
+function getGroupNote(sid) {
+  const gn = getGroupNotes();
+  return gn[sid] || "";
 }
 
 function syncVprobUi(pctVal) {
@@ -244,7 +259,7 @@ function renderGroupSettings(gs) {
   const lim = Number(gs.image_gen_daily_limit ?? 3);
   const ovCount = Object.keys(gs.group_overrides || {}).length;
   $("imgLimitBadge").textContent = (lim > 0 ? `${lim}张/天` : "已关") + (ovCount ? `·${ovCount}` : "");
-  const rSig = JSON.stringify([gs.user_remarks || {}, gs.group_remarks || {}]);
+  const rSig = JSON.stringify([gs.user_remarks || {}, gs.user_profiles || {}, gs.group_remarks || {}, gs.group_notes || {}]);
   if (rSig !== lastRemarksSig) {
     lastRemarksSig = rSig;
     if ($("relModal").classList.contains("show")) renderRelModal(relCache);
@@ -472,7 +487,7 @@ if (portraitEl) {
 }
 document.querySelectorAll(".modal-mask").forEach((mask) => {
   mask.addEventListener("mousedown", (e) => {
-    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list, .bili-list, .bili-kb-tags, .rel-edit-bar, .rel-tabs")) return;
+    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list, .bili-list, .bili-kb-tags, .rel-edit-box, .rel-tabs")) return;
     triggerWinDrag(e);
   });
 });
@@ -622,15 +637,19 @@ function openGrpRemarkEditor(g) {
   $("grpEditLbl").textContent = `群：${g}`;
   $("grpEditLbl").title = `原群名：${g}`;
   $("grpEditInput").value = getGroupRemark(g);
+  $("grpEditNote").value = getGroupNote(g);
   $("grpEditBar").style.display = "flex";
   setTimeout(() => { $("grpEditInput").focus(); $("grpEditInput").select(); }, 20);
 }
 
-async function saveGrpRemark(val) {
+async function saveGrpRemark(val, note) {
   if (!grpEditTarget) return;
   const target = grpEditTarget;
   closeGrpRemarkEditor();
-  await patchGroup({ group_remarks: { [target]: (val || "").trim() } });
+  await patchGroup({
+    group_remarks: { [target]: (val || "").trim() },
+    group_notes: { [target]: (note || "").trim() },
+  });
   renderGrpModalList();
   if ($("relModal").classList.contains("show")) renderRelModal(relCache);
 }
@@ -651,11 +670,12 @@ function renderGrpModalList() {
     const left = document.createElement("div");
     left.className = "grp-item-left";
     const gRem = getGroupRemark(g);
+    const gNote = getGroupNote(g);
     const name = document.createElement("span");
     name.className = "grp-item-name";
     name.textContent = gRem || g;
     name.style.cursor = "pointer";
-    name.title = gRem ? `自定义群备注：${gRem}（原群名：${g}），点击修改` : `点击自定义群聊备注（${g}）`;
+    name.title = `${gRem ? `群备注：${gRem}（原群名：${g}）` : g}${gNote ? `\n群设定：${gNote}` : ""}\n点击编辑备注与群氛围`;
     name.onclick = () => openGrpRemarkEditor(g);
     left.appendChild(name);
     if (gRem) {
@@ -665,10 +685,17 @@ function renderGrpModalList() {
       orig.title = `原微信群名：${g}`;
       left.appendChild(orig);
     }
+    if (gNote) {
+      const nt = document.createElement("span");
+      nt.className = "grp-note-tag";
+      nt.textContent = "✦设定";
+      nt.title = `群氛围设定：${gNote}`;
+      left.appendChild(nt);
+    }
     const pen = document.createElement("button");
     pen.className = "rel-pen";
     pen.textContent = "✎";
-    pen.title = `自定义「${g}」群备注`;
+    pen.title = `编辑「${g}」群备注与氛围设定`;
     pen.onclick = () => openGrpRemarkEditor(g);
     left.appendChild(pen);
 
@@ -699,7 +726,12 @@ $("btnGrpAdv").onclick = () => {
   const gs = (lastStatus && lastStatus.group_settings) || {};
   draftImgLim = Number(gs.image_gen_daily_limit ?? 3);
   draftOverrides = Object.assign({}, gs.group_overrides || {});
-  const set = new Set([...(lastStatus && lastStatus.vm_bot_chats || []), ...Object.keys(draftOverrides), ...Object.keys(gs.group_remarks || {})]);
+  const set = new Set([
+    ...(lastStatus && lastStatus.vm_bot_chats || []),
+    ...Object.keys(draftOverrides),
+    ...Object.keys(gs.group_remarks || {}),
+    ...Object.keys(gs.group_notes || {}),
+  ]);
   draftGroups = Array.from(set);
   $("grpNewInput").value = "";
   closeGrpRemarkEditor();
@@ -707,11 +739,14 @@ $("btnGrpAdv").onclick = () => {
   $("grpModal").classList.add("show");
 };
 
-$("grpEditSaveBtn").onclick = () => saveGrpRemark($("grpEditInput").value);
-$("grpEditClearBtn").onclick = () => saveGrpRemark("");
+$("grpEditSaveBtn").onclick = () => saveGrpRemark($("grpEditInput").value, $("grpEditNote").value);
+$("grpEditClearBtn").onclick = () => saveGrpRemark("", "");
 $("grpEditCancelBtn").onclick = closeGrpRemarkEditor;
 $("grpEditInput").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); saveGrpRemark($("grpEditInput").value); }
+  if (e.key === "Enter") { e.preventDefault(); saveGrpRemark($("grpEditInput").value, $("grpEditNote").value); }
+});
+$("grpEditNote").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); saveGrpRemark($("grpEditInput").value, $("grpEditNote").value); }
 });
 
 document.querySelectorAll("#imgLimSeg .seg-btn").forEach((b) => {
@@ -833,31 +868,49 @@ function closeRelRemarkEditor() {
 function openRelRemarkEditor(mode, sid, subj) {
   relEditState = { mode, sid, subj };
   if (mode === "group") {
-    $("relEditLbl").textContent = `群备注：${sid}`;
+    $("relCallWrap").style.display = "none";
+    $("relEditLbl").textContent = `群设定：${sid}`;
     $("relEditLbl").title = `原微信群名：${sid}`;
-    $("relEditInput").placeholder = "输入自定义群聊备注（留空恢复原名）";
+    $("relEditInput").placeholder = "群显示备注（仅面板看，留空恢复）";
     $("relEditInput").value = getGroupRemark(sid);
+    $("relEditBio").placeholder = "群定位/氛围设定（可选）：如「大学熟人开黑群，可以放开玩梗互损」，氢基米会贴合这个群的氛围聊天";
+    $("relEditBio").value = getGroupNote(sid);
   } else {
-    $("relEditLbl").textContent = `改名：${subj}`;
+    const prof = getUserProfile(sid, subj);
+    $("relCallWrap").style.display = "inline-flex";
+    $("relEditLbl").textContent = `编辑：${subj}`;
     $("relEditLbl").title = `原微信名：${subj}（会话：${sid}）`;
-    $("relEditInput").placeholder = "输入自定义称呼/备注（留空恢复原名）";
+    $("relEditInput").placeholder = "自定义显示备注名（留空用原名）";
     $("relEditInput").value = getUserRemark(sid, subj);
+    $("relEditCall").checked = !!prof.call_in_chat;
+    $("relEditBio").placeholder = "人物设定/画像（可选）：如「我的大学室友，嘴硬心软爱打瓦，平时可以放心互损」，让氢基米理解 ta 是什么样的人";
+    $("relEditBio").value = prof.bio || "";
   }
   $("relEditBar").style.display = "flex";
   setTimeout(() => { $("relEditInput").focus(); $("relEditInput").select(); }, 20);
 }
 
-async function saveRelRemark(val) {
+async function saveRelRemark(clearAll) {
   if (!relEditState) return;
   const st = relEditState;
-  const clean = (val || "").trim();
+  const cleanName = clearAll ? "" : $("relEditInput").value.trim();
+  const cleanBio = clearAll ? "" : $("relEditBio").value.trim();
+  const callOn = (!clearAll && !!cleanName) ? !!$("relEditCall").checked : false;
   closeRelRemarkEditor();
   if (st.mode === "group") {
-    await patchGroup({ group_remarks: { [st.sid]: clean } });
+    await patchGroup({
+      group_remarks: { [st.sid]: cleanName },
+      group_notes: { [st.sid]: cleanBio },
+    });
   } else {
-    const patch = { [`${st.sid}::${st.subj}`]: clean };
-    if (!clean && (st.subj in getUserRemarks())) patch[st.subj] = "";
-    await patchGroup({ user_remarks: patch });
+    const key = `${st.sid}::${st.subj}`;
+    const remPatch = { [key]: cleanName };
+    const profPatch = { [key]: (callOn || cleanBio) ? { call_in_chat: callOn, bio: cleanBio } : null };
+    if (clearAll) {
+      if (st.subj in getUserRemarks()) remPatch[st.subj] = "";
+      if (st.subj in getUserProfiles()) profPatch[st.subj] = null;
+    }
+    await patchGroup({ user_remarks: remPatch, user_profiles: profPatch });
   }
   renderRelModal(relCache);
   if ($("grpModal").classList.contains("show")) renderGrpModalList();
@@ -921,10 +974,11 @@ function renderRelModal(snap) {
     const who = document.createElement("div");
     who.className = "rel-who";
     const uRem = getUserRemark(it.session_id, it.subject);
+    const prof = getUserProfile(it.session_id, it.subject);
     const nm = document.createElement("span");
     nm.className = "rel-name";
     nm.textContent = uRem || it.subject || it.session_id || "未知";
-    nm.title = uRem ? `自定义备注：${uRem}（原微信名：${it.subject}），点击修改` : "点击自定义此人备注名";
+    nm.title = `${uRem ? `自定义备注：${uRem}（原微信名：${it.subject}）` : it.subject}，点击编辑备注、称呼开关与人物设定`;
     nm.onclick = () => openRelRemarkEditor("user", it.session_id, it.subject);
     who.appendChild(nm);
     if (uRem) {
@@ -933,11 +987,18 @@ function renderRelModal(snap) {
       orig.textContent = `原:${it.subject}`;
       orig.title = `原微信名：${it.subject}`;
       who.appendChild(orig);
+      if (prof.call_in_chat) {
+        const cb = document.createElement("span");
+        cb.className = "rel-call-badge";
+        cb.textContent = "可称呼";
+        cb.title = "已勾选：允许氢基米在聊天中用此备注称呼对方";
+        who.appendChild(cb);
+      }
     }
     const pen = document.createElement("button");
     pen.className = "rel-pen";
     pen.textContent = "✎";
-    pen.title = `自定义「${it.subject}」备注名`;
+    pen.title = `编辑「${it.subject}」备注名、称呼开关与人物设定`;
     pen.onclick = () => openRelRemarkEditor("user", it.session_id, it.subject);
     who.appendChild(pen);
     const sess = document.createElement("span");
@@ -946,11 +1007,10 @@ function renderRelModal(snap) {
       sess.textContent = "私聊";
     } else {
       const gRem = getGroupRemark(it.session_id);
-      sess.textContent = `${gRem || it.session_id || "群聊"} ✎`;
+      const gNote = getGroupNote(it.session_id);
+      sess.textContent = `${gRem || it.session_id || "群聊"}${gNote ? " ✦" : ""} ✎`;
       sess.classList.add("editable");
-      sess.title = gRem
-        ? `自定义群备注：${gRem}（原群名：${it.session_id}），点击修改`
-        : `点击自定义群聊「${it.session_id}」备注名`;
+      sess.title = `${gRem ? `群备注：${gRem}（原群名：${it.session_id}）` : `群聊：${it.session_id}`}${gNote ? `\n群设定：${gNote}` : ""}\n点击编辑群备注与氛围`;
       sess.onclick = () => openRelRemarkEditor("group", it.session_id, "");
     }
     who.appendChild(sess);
@@ -998,7 +1058,16 @@ function renderRelModal(snap) {
     }
     bot.append(ev, ops);
 
-    card.append(top, mid, bot);
+    card.append(top);
+    if (prof.bio) {
+      const bioEl = document.createElement("div");
+      bioEl.className = "rel-bio";
+      bioEl.textContent = `✦ 人设：${prof.bio}`;
+      bioEl.title = `人物设定（点击编辑）：${prof.bio}`;
+      bioEl.onclick = () => openRelRemarkEditor("user", it.session_id, it.subject);
+      card.append(bioEl);
+    }
+    card.append(mid, bot);
     list.appendChild(card);
   }
 }
@@ -1025,11 +1094,14 @@ async function tweakAffinity(session_id, subject, affinity, anger) {
   } catch (_) {}
 }
 
-$("relEditSaveBtn").onclick = () => saveRelRemark($("relEditInput").value);
-$("relEditClearBtn").onclick = () => saveRelRemark("");
+$("relEditSaveBtn").onclick = () => saveRelRemark(false);
+$("relEditClearBtn").onclick = () => saveRelRemark(true);
 $("relEditCancelBtn").onclick = closeRelRemarkEditor;
 $("relEditInput").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); saveRelRemark($("relEditInput").value); }
+  if (e.key === "Enter") { e.preventDefault(); saveRelRemark(false); }
+});
+$("relEditBio").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveRelRemark(false); }
 });
 
 $("btnRelList").onclick = async () => { closeRelRemarkEditor(); $("relModal").classList.add("show"); await refreshRelModal(); };

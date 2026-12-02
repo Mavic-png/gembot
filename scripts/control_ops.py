@@ -517,16 +517,17 @@ _GROUP_DEFAULTS = {
     "bili_share_at": "",
     "group_overrides": {},
     "user_remarks": {},
+    "user_profiles": {},
     "group_remarks": {},
+    "group_notes": {},
     "updated_at": 0,
 }
 
 
 def get_group_settings(root: Path = ROOT_DIR) -> dict:
     out = dict(_GROUP_DEFAULTS)
-    out["group_overrides"] = {}
-    out["user_remarks"] = {}
-    out["group_remarks"] = {}
+    for k in ("group_overrides", "user_remarks", "user_profiles", "group_remarks", "group_notes"):
+        out[k] = {}
     p = root / "config" / "group_settings.json"
     if p.is_file():
         try:
@@ -537,7 +538,7 @@ def get_group_settings(root: Path = ROOT_DIR) -> dict:
                     out["group_reply_mode"] = "at_only" if out.get("group_at_only", True) else "free"
         except Exception:
             pass
-    for k in ("group_overrides", "user_remarks", "group_remarks"):
+    for k in ("group_overrides", "user_remarks", "user_profiles", "group_remarks", "group_notes"):
         out[k] = dict(out.get(k) or {}) if isinstance(out.get(k), dict) else {}
     return out
 
@@ -603,6 +604,22 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
             else:
                 ur.pop(kk, None)
         cur["user_remarks"] = ur
+    if isinstance(patch.get("user_profiles"), dict):
+        up = dict(cur.get("user_profiles") or {})
+        for k, v in patch["user_profiles"].items():
+            kk = str(k or "").strip()[:120]
+            if not kk:
+                continue
+            if not isinstance(v, dict):
+                up.pop(kk, None)
+                continue
+            call_on = bool(v.get("call_in_chat", False))
+            bio = str(v.get("bio") or "").strip()[:240]
+            if call_on or bio:
+                up[kk] = {"call_in_chat": call_on, "bio": bio}
+            else:
+                up.pop(kk, None)
+        cur["user_profiles"] = up
     if isinstance(patch.get("group_remarks"), dict):
         gr = dict(cur.get("group_remarks") or {})
         for k, v in patch["group_remarks"].items():
@@ -615,6 +632,18 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
             else:
                 gr.pop(kk, None)
         cur["group_remarks"] = gr
+    if isinstance(patch.get("group_notes"), dict):
+        gn = dict(cur.get("group_notes") or {})
+        for k, v in patch["group_notes"].items():
+            kk = str(k or "").strip()[:80]
+            if not kk:
+                continue
+            vv = str(v or "").strip()[:200]
+            if vv:
+                gn[kk] = vv
+            else:
+                gn.pop(kk, None)
+        cur["group_notes"] = gn
     cur["updated_at"] = int(_dt.datetime.now().timestamp() * 1000)
 
     p = root / "config" / "group_settings.json"
@@ -635,12 +664,12 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
                     pass
 
     patch_keys = set(patch.keys())
-    if patch_keys and patch_keys <= {"user_remarks", "group_remarks"}:
+    if patch_keys and patch_keys <= {"user_remarks", "user_profiles", "group_remarks", "group_notes"}:
         parts = []
-        if "user_remarks" in patch_keys:
-            parts.append(f"用户备注({len(cur['user_remarks'])})")
-        if "group_remarks" in patch_keys:
-            parts.append(f"群聊备注({len(cur['group_remarks'])})")
+        if patch_keys & {"user_remarks", "user_profiles"}:
+            parts.append("用户备注与人物设定")
+        if patch_keys & {"group_remarks", "group_notes"}:
+            parts.append("群聊备注与氛围设定")
         return True, f"已保存{' / '.join(parts)}并实时同步到机器人", cur
 
     mode_map = {"at_only": "仅 @ 回复", "smart": "智能读空气", "free": "自由畅聊"}

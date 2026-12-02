@@ -164,7 +164,7 @@ def decode_file_to_wav44k(src_path: Path, ffmpeg_bin: str = "") -> bytes:
 
 _BAD_SONG_CUES = (
     "鬼畜", "reaction", "教学", "教程", "钢琴", "纯音乐", "伴奏", "消音", "盘点", "合集",
-    "解说", "吉他谱", "简谱", "ai翻唱", "ai翻", "孙笑川", "丁真", "雷军", "科比", "宅舞",
+    "解说", "吉他谱", "简谱", "ai翻唱", "ai翻", "孙笑川", "丁真", "雷军", "科比", "宅舞", "舞蹈",
     "翻跳", "编舞", "填词", "恶搞", "整活", "空耳", "dj版", "变速", "0.8x", "1.2x",
 )
 _FEMALE_COVER_CUES = ("女声", "女生", "女版", "甜系", "甜妹", "少女", "御姐", "萝莉", "治愈女声", "翻唱", "cover")
@@ -178,6 +178,7 @@ _MALE_ARTIST_CUES = (
     "周杰伦", "林俊杰", "陈奕迅", "薛之谦", "陶喆", "王力宏", "方大同", "毛不易", "许嵩",
     "汪苏泷", "李荣浩", "张杰", "邓典", "林宥嘉", "李健", "朴树", "五月天", "告五人",
     "米津玄师", "藤井风", "vaundy", "髭男", "男声", "男生版", "男版", "周兴哲", "胡彦斌", "张学友",
+    "gai", "周延", "华晨宇", "王嘉尔", "张震岳", "热狗", "刀郎", "赵雷", "大张伟",
 )
 
 
@@ -234,11 +235,20 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
             return True
         return False
 
+    q_tokens = [t for t in re.split(r"[\s《》「」\-—_/·|丨]+", q_low) if t]
+
     def _score(it: dict[str, Any], prefer_fem: bool) -> float:
         low = f"{it.get('title', '')} {it.get('author', '')}".lower()
         s = math.log10(max(10, int(it.get("play") or 10))) * 2.0
         if q_low and q_low in low:
             s += 4.0
+        if q_tokens:
+            hits = sum(1 for tk in q_tokens if tk in low)
+            s += hits * 3.0
+            if hits == len(q_tokens):
+                s += 4.0
+            elif len(q_tokens) >= 2 and hits < len(q_tokens):
+                s -= 4.5
         if any(w in low for w in ("纯享", "无损", "hi-res", "高音质", "完整版", "官方")):
             s += 1.5
         if prefer_fem and _is_fem_cover(it):

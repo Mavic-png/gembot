@@ -40,7 +40,9 @@ from .humanize import (
     MessageDebouncer,
     calc_typing_delay,
     clean_reply_text,
+    extract_bili_tag,
     extract_mood_tag,
+    extract_sing_tag,
     is_no_reply,
     maybe_inject_typo,
     split_reply_segments,
@@ -291,19 +293,27 @@ class BotApp:
         except Exception as exc:
             return False, b"", {}, str(exc)
 
-    async def _handle_sing_request(self, msg: IncomingMessage, req: dict, *, is_admin: bool) -> None:
+    async def _handle_sing_request(
+        self,
+        msg: IncomingMessage,
+        req: dict,
+        *,
+        is_admin: bool,
+        warmup_text: str | None = None,
+        warmup_already_sent: bool = False,
+    ) -> bool:
         query = str(req.get("query") or "").strip()
         pitch = req.get("pitch")
         if self._sing_lock.locked():
             await self.channel.send_text(msg.session_id, "别催嘛，我刚在清嗓子唱上一首呢，等我喘口气再来~")
-            return
+            return False
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
         used = self.memory.get_daily_quota_used(msg.session_id, "sing", today_str)
         if not is_admin and used >= 5:
             await self.channel.send_text(msg.session_id, "今天连唱 5 首嗓子都要冒烟啦，明天再来点歌吧~")
-            return
+            return False
         async with self._sing_lock:
-            warmup = (
+            warmup = (warmup_text or "").strip() or (
                 random.choice((
                     f"行吧，给你唱段《{query}》的高潮，等我清清嗓子找下感觉~",
                     f"想听《{query}》是吧，等我几秒开个嗓马上来~",
@@ -314,7 +324,8 @@ class BotApp:
                     "突然要听我唱歌啊，等我清清嗓子几秒就好~",
                 ))
             )
-            await self.channel.send_text(msg.session_id, warmup)
+            if not warmup_already_sent:
+                await self.channel.send_text(msg.session_id, warmup)
             vconf = self.config.load_voice_config()
             cur_timbre = self.voice.get_session_timbre(msg.session_id, vconf) if hasattr(self.voice, "get_session_timbre") else ""
             ok, wav_bytes, meta, err = await asyncio.to_thread(self._call_host_sing_sync, query, pitch, cur_timbre)
@@ -324,7 +335,7 @@ class BotApp:
                     await self.channel.send_text(msg.session_id, "这会儿语音服务在休眠呢，宿主机打开语音开关我再唱给你听~")
                 else:
                     await self.channel.send_text(msg.session_id, f"嘶，刚才没找到合适的《{query or '这首'}》高潮素材，换首歌点试试？")
-                return
+                return False
             out_dir = self.config.resolve_path("data/voice_cache")
             out_dir.mkdir(parents=True, exist_ok=True)
             out_wav = out_dir / f"sing_{int(time.time() * 1000)}.wav"
@@ -335,17 +346,23 @@ class BotApp:
             sent = await self.channel.send_voice(msg.session_id, out_wav)
             if not sent:
                 await self.channel.send_text(msg.session_id, "刚唱完发语音条卡了一下，再点一次试试？")
-                return
+                return False
             self.memory.increment_daily_quota(msg.session_id, "sing", today_str)
             song_title = meta.get("title") or query or "随机翻唱"
             dur_s = meta.get("duration") or ""
-            self.memory.add_message(msg.session_id, "user", msg.text)
+            stored_u = (
+                f"[群友 {msg.sender_name}]: {msg.text}"
+                if msg.is_group and msg.sender_name
+                else msg.text
+            )
+            self.memory.add_message(msg.session_id, "user", stored_u)
             self.memory.add_message(
                 msg.session_id,
                 "assistant",
                 f"{warmup} [已发送《{song_title}》高潮翻唱语音条({dur_s}s)]",
             )
             logger.info("[sing] 已发送翻唱语音条 session=%s song=%s dur=%ss src=%s", msg.session_id, song_title, dur_s, meta.get("source"))
+            return True
 
     async def _handle_summary(self, msg: IncomingMessage, count: int = 60) -> None:
         logs = self.memory.get_group_log(msg.session_id, limit=count)
@@ -1059,7 +1076,41 @@ class BotApp:
             return
 
         mood = extract_mood_tag(result.text)
+        sing_tag = None if (allow_no_reply or is_sys_event) else extract_sing_tag(result.text)
+        bili_tag = "" if (allow_no_reply or is_sys_event or sing_tag is not None) else extract_bili_tag(result.text)
         cleaned = clean_reply_text(result.text)
+        if sing_tag is not None:
+            logger.info("[sing] 模型主动触发技能标签 [SING:%s] (warmup=%s)", sing_tag.get("query") or "random", cleaned[:40])
+            if cleaned:
+                await self.channel.send_text(msg.session_id, cleaned)
+            ok_sing = await self._handle_sing_request(
+                msg,
+                sing_tag,
+                is_admin=is_admin,
+                warmup_text=cleaned,
+                warmup_already_sent=bool(cleaned),
+            )
+            if not ok_sing and cleaned:
+                self.memory.add_message(msg.session_id, "user", stored_user_text)
+                self.memory.add_message(msg.session_id, "assistant", cleaned)
+            if msg.is_group and hasattr(self.channel, "mark_group_engaged"):
+                self.channel.mark_group_engaged(msg.session_id, msg.sender_name)
+            self.memory.update_relationship_state(
+                msg.session_id, rel_subject, user_text=msg.text, reply_mood=mood or "happy"
+            )
+            self.memory_extractor.record_turn(
+                msg.session_id, is_group=msg.is_group, sender_name=msg.sender_name
+            )
+            return
+        if bili_tag:
+            logger.info("[bili] 模型主动触发技能标签 [BILI:%s]", bili_tag)
+            if cleaned:
+                await self.channel.send_text(msg.session_id, cleaned)
+            self.memory.add_message(msg.session_id, "user", stored_user_text)
+            await self._handle_bili_browse(msg, bili_tag)
+            if msg.is_group and hasattr(self.channel, "mark_group_engaged"):
+                self.channel.mark_group_engaged(msg.session_id, msg.sender_name)
+            return
         if not cleaned:
             return
         if not mood:

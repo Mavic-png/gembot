@@ -2555,6 +2555,87 @@ class TestCore(unittest.TestCase):
             self.assertEqual((imgs_c, auds_c), ([], []))
             self.assertFalse(bad_c.exists())
 
+    def test_llm_sing_and_bili_action_tags_followup(self) -> None:
+        import unittest.mock as _mock
+        import numpy as np
+        from bot.humanize import clean_reply_text, extract_bili_tag, extract_sing_tag, is_no_reply
+        from bot.voice.sing import select_bili_song_candidates, write_wav_pcm
+
+        # 1. 标签解析与清洗：全角/半角冒号、升降调、随机、防误匹配 [SINGLE]
+        self.assertEqual(
+            extract_sing_tag("果然早说要听 GAI 的嘛，等我几秒换上~ [SING:GAI 兰花草]"),
+            {"query": "GAI 兰花草", "pitch": None, "random": False},
+        )
+        self.assertEqual(
+            extract_sing_tag("升两 key 给你唱 [SING：晴天 +2]"),
+            {"query": "晴天", "pitch": 2, "random": False},
+        )
+        self.assertEqual(extract_sing_tag("[SING:random]"), {"query": "", "pitch": None, "random": True})
+        self.assertIsNone(extract_sing_tag("这是 [SINGLE] 测试"))
+        self.assertEqual(clean_reply_text("&&happy&& 等我开个嗓~ [SING:GAI 兰花草]"), "等我开个嗓~")
+        self.assertEqual(extract_bili_tag("我去搜下发你 [BILI:明日方舟新干员]"), "明日方舟新干员")
+        self.assertEqual(clean_reply_text("我去搜下发你 [BILI:明日方舟新干员]"), "我去搜下发你")
+        self.assertTrue(is_no_reply("[NO_REPLY]"))
+
+        # 2. 多词版本搜索评分：GAI 兰花草 命中男原唱后直接优先 GAI 女声翻唱
+        orig = [{"bvid": "BV1GAIORIG1", "title": "GAI周延丨歌手2025《兰花草》", "author": "GAI周延", "duration": 230, "play": 1700000}]
+        fem = [
+            {"bvid": "BV1OTHERFEM", "title": "经典民谣《兰花草》女声翻唱", "author": "民谣女声", "duration": 210, "play": 90000},
+            {"bvid": "BV1GAIFEM01", "title": "【兰花草】女声翻唱GAI我是唱作人", "author": "翻唱小姐姐", "duration": 220, "play": 30000},
+        ]
+        picked = select_bili_song_candidates("GAI 兰花草", orig, fem)
+        self.assertEqual(picked[0]["bvid"], "BV1GAIFEM01")
+        self.assertEqual(picked[0]["pick_kind"], "female_cover")
+
+        # 3. 多轮对话续接复现：上一轮唱错版本 -> 追问确认 -> 用户回「是的」-> 模型带 [SING:GAI 兰花草] 自动无缝开唱
+        wav_dummy = write_wav_pcm(np.zeros(16000, dtype=np.float32), 16000)
+
+        class FollowupSingLLM(BaseLLM):
+            provider_name = "followup"
+
+            def __init__(self) -> None:
+                self.prompts: list[str] = []
+
+            async def generate(self, *, system_prompt: str, history: list[ChatMessage], user_message: ChatMessage) -> LLMResult:
+                self.prompts.append(system_prompt)
+                if "是的" in user_message.content:
+                    return LLMResult(text="&&happy&& 果然早说要听 GAI 的嘛，等我几秒给你换上~ [SING:GAI 兰花草]", model="m", provider="followup")
+                return LLMResult(text="那你是要听 GAI 那个说唱版吗？说清楚我给你换", model="m", provider="followup")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+
+            async def _run() -> None:
+                cfg = BotConfig(root_dir=root, db_path=root / "f.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                llm = FollowupSingLLM()
+                app = BotApp(cfg, channel=ch, llm=llm)
+                sing_calls: list[str] = []
+
+                def _fake_sing(query: str, pitch=None, timbre: str = ""):
+                    sing_calls.append(query)
+                    return True, wav_dummy, {"title": f"女声翻唱-{query}", "duration": "26.5", "source": "bili:BV1GAIFEM01:female_cover"}, ""
+
+                with _mock.patch.object(app, "_call_host_sing_sync", side_effect=_fake_sing):
+                    await app.on_incoming(IncomingMessage("fake", "xw", "xw", "xw", "我想听的不是这个版本", is_group=False))
+                    before_cnt = len(ch.sent_texts)
+                    await app.on_incoming(IncomingMessage("fake", "xw", "xw", "xw", "是的", is_group=False))
+                self.assertIn("[SING:", llm.prompts[-1])
+                self.assertEqual(sing_calls, ["GAI 兰花草"])
+                self.assertEqual(len(ch.sent_files), 1)
+                # 确认第二轮过渡台词只发一次且不泄露原始标签
+                turn2_texts = [t for _s, t in ch.sent_texts[before_cnt:]]
+                self.assertEqual(len(turn2_texts), 1)
+                self.assertNotIn("[SING", turn2_texts[0])
+                self.assertIn("GAI", turn2_texts[0])
+                hist = app.memory.get_recent_messages("xw", max_turns=10)
+                self.assertTrue(any("高潮翻唱语音条" in h.content for h in hist if h.role == "assistant"))
+                await app.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

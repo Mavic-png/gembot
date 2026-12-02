@@ -20,6 +20,9 @@ _INTERNAL_TAG_RE = re.compile(
 _DSML_RE = re.compile(r"</?[|｜]DSML[|｜][^>]*>", re.IGNORECASE)
 _MOOD_TAG_RE = re.compile(r"&&\s*([A-Za-z\u4e00-\u9fa5]+)\s*&&")
 _MEME_TAG_RE = re.compile(r"\[\s*meme\s*:\s*([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*\]", re.IGNORECASE)
+_SING_TAG_RE = re.compile(r"\[\s*SING(?:\s*[:：]\s*([^\[\]\n]{0,60})|\s*)\]", re.IGNORECASE)
+_SING_TAG_PITCH_RE = re.compile(r"\s+([+-]\d{1,2})\s*$")
+_BILI_TAG_RE = re.compile(r"\[\s*BILI\s*[:：]\s*([^\[\]\n]{1,40})\]", re.IGNORECASE)
 _NO_REPLY_RE = re.compile(r"^\s*\[?\s*(?:NO_REPLY|SKIP_REPLY|SILENT)\s*\]?\s*$", re.IGNORECASE)
 _SPLIT_PAT = re.compile(r"(?:(?<=[。！？!?~～\n])|(?<=……)|(?<=\.\.\.))\s*")
 _CLAUSE_PAT = re.compile(r"(?<=[，；：,;])\s*")
@@ -89,6 +92,28 @@ def extract_mood_tag(text: str) -> str | None:
     return match.group(1).strip().lower() if match else None
 
 
+def extract_sing_tag(text: str) -> dict[str, object] | None:
+    """提取模型回复中的点歌技能标签（如 [SING:GAI 兰花草] / [SING:晴天 +2] / [SING:random]）。"""
+    match = _SING_TAG_RE.search(text or "")
+    if not match:
+        return None
+    body = (match.group(1) or "").strip()
+    pitch: int | None = None
+    mp = _SING_TAG_PITCH_RE.search(body)
+    if mp:
+        pitch = max(-12, min(12, int(mp.group(1))))
+        body = body[: mp.start()].strip()
+    body = body.strip("《》「」“”\"' ")
+    is_rand = (not body) or (body.lower() in {"random", "rand", "随机", "随便", "任意"})
+    return {"query": "" if is_rand else body, "pitch": pitch, "random": is_rand}
+
+
+def extract_bili_tag(text: str) -> str:
+    """提取模型回复中的 B 站搜视频技能标签（如 [BILI:明日方舟新干员]）。"""
+    match = _BILI_TAG_RE.search(text or "")
+    return (match.group(1) or "").strip("《》「」“”\"' ") if match else ""
+
+
 def strip_casual_periods(text: str) -> str:
     """去掉微信日常回复中的中文句号「。」（保留代码块与英文小数点/序号），更像真人打字。"""
     s = (text or "").strip()
@@ -106,16 +131,20 @@ def is_no_reply(text: str) -> bool:
     raw = _INTERNAL_TAG_RE.sub("", text or "")
     raw = _DSML_RE.sub("", raw)
     raw = _MOOD_TAG_RE.sub("", raw)
-    raw = _MEME_TAG_RE.sub("", raw).strip(" \t\r\n。.,!！~～`\"'“”")
+    raw = _MEME_TAG_RE.sub("", raw)
+    raw = _SING_TAG_RE.sub("", raw)
+    raw = _BILI_TAG_RE.sub("", raw).strip(" \t\r\n。.,!！~～`\"'“”")
     return bool(raw and _NO_REPLY_RE.match(raw))
 
 
 def clean_reply_text(text: str) -> str:
-    """清洗模型回复：剥离内部思考标签、情绪标签、[meme:xxx] 标记以及生硬中文句号。"""
+    """清洗模型回复：剥离内部思考标签、情绪标签、[meme:xxx]/[SING:...]/[BILI:...] 标记以及生硬中文句号。"""
     cleaned = _INTERNAL_TAG_RE.sub("", text or "")
     cleaned = _DSML_RE.sub("", cleaned)
     cleaned = _MOOD_TAG_RE.sub("", cleaned)
     cleaned = _MEME_TAG_RE.sub("", cleaned)
+    cleaned = _SING_TAG_RE.sub("", cleaned)
+    cleaned = _BILI_TAG_RE.sub("", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return strip_casual_periods(cleaned)
 

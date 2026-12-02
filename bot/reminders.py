@@ -44,6 +44,29 @@ def _to_float_num(token: str) -> float:
 
 _PAST_CUES = ("昨晚", "昨天", "前天", "刚才", "刚刚", "上次", "之前", "没响", "忘了叫", "没叫我")
 _NEG_REMIND_RE = re.compile(r"(?:别|不要|不用|别再|千万别)\s*(?:提醒|叫我|喊我|通知我)")
+_LEAD_FILLER_RE = re.compile(r"^(?:要|去|记得|别忘了|一定得|得|帮我)\s*")
+
+
+def format_natural_time(fire_ts: float, *, now_dt: datetime.datetime | None = None) -> str:
+    """将提醒时间戳格式化为自然微信口语（如 '12点20'、'明天8点半'，避免 '12-02 12:20' 机器人腔）。"""
+    now = now_dt or datetime.datetime.now()
+    dt = datetime.datetime.fromtimestamp(fire_ts)
+    delta_days = (dt.date() - now.date()).days
+    if delta_days == 0:
+        day_txt = ""
+    elif delta_days == 1:
+        day_txt = "明天"
+    elif delta_days == 2:
+        day_txt = "后天"
+    else:
+        day_txt = f"{dt.month}月{dt.day}号"
+    if dt.minute == 0:
+        hm = f"{dt.hour}点"
+    elif dt.minute == 30:
+        hm = f"{dt.hour}点半"
+    else:
+        hm = f"{dt.hour}点{dt.minute:02d}"
+    return f"{day_txt}{hm}"
 
 
 def parse_reminder_request(
@@ -58,6 +81,9 @@ def parse_reminder_request(
     now = now_dt or datetime.datetime.now()
     m_act = _ACTION_RE.search(raw)
     task_body = (m_act.group(1) if m_act else "").strip(" ，,。.!！~")
+    cleaned_body = _LEAD_FILLER_RE.sub("", task_body).strip()
+    if cleaned_body:
+        task_body = cleaned_body
     if not task_body:
         task_body = "时间到了"
 

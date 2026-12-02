@@ -55,7 +55,7 @@ from .memory import MemoryStore, format_time_gap
 from .memory_extractor import AutoMemoryExtractor
 from .models import ChatMessage, IncomingMessage
 from .proactive import ProactiveScheduler
-from .reminders import ReminderScheduler, parse_reminder_request
+from .reminders import ReminderScheduler, format_natural_time, parse_reminder_request
 from .voice import VoicePipeline
 
 logger = logging.getLogger(__name__)
@@ -482,10 +482,10 @@ class BotApp:
         save_bili_kb_entry(self.config.root_dir, entry)
         if msg.channel not in {"cli", "fake"} and self.config.openai_api_base:
             asyncio.create_task(asyncio.to_thread(self._sync_bili_kb_sync))
-        vis = entry.get("visual") or "已记下画面特征"
+        vis = entry.get("visual") or "画面记下了"
         lore = entry.get("lore") or ""
-        top_url = f"\n{videos[0]['url']}" if videos else ""
-        reply = f"好嘞记住「{entry['topic']}」啦！\n视觉记忆点：{vis}" + (f"\n梗笔记：{lore}" if lore else "") + top_url
+        top_url = f"\n{videos[0]['url']}" if (videos and not extra_images) else ""
+        reply = f"好嘞，记住「{entry['topic']}」啦~ {vis}" + (f"\n{lore}" if lore else "") + top_url
         await self.channel.send_text(msg.session_id, reply)
         self.memory.add_message(msg.session_id, "assistant", f"[记住了B站图文梗：{entry['topic']}] {vis} {lore}")
 
@@ -719,7 +719,7 @@ class BotApp:
             if qid:
                 await self.channel.send_text(
                     msg.session_id,
-                    f"哈哈哈哈已刻进群史耻辱柱 (#{qid})！\n【{q_author.strip()}】「{q_body.strip()[:80]}」\n以后随时翻旧账鞭尸~",
+                    f"哈哈哈哈已钉进群史耻辱柱！{q_author.strip()} 这句「{q_body.strip()[:60]}」以后随时翻旧账~",
                 )
                 return
 
@@ -729,7 +729,7 @@ class BotApp:
             if m_sl:
                 term, meaning = m_sl.group(1).strip(), m_sl.group(2).strip(" 。!！~")
                 if len(term) >= 1 and len(meaning) >= 2 and self.memory.upsert_slang(msg.session_id, term, meaning):
-                    await self.channel.send_text(msg.session_id, f"懂了懂了，已记入群黑话词典：「{term}」= {meaning}")
+                    await self.channel.send_text(msg.session_id, f"懂了懂了，「{term}」就是{meaning}是吧，记脑子里了~")
                     return
 
         # 自然语言：现做配字表情包 (#6)
@@ -776,12 +776,25 @@ class BotApp:
         # 自然语言定时提醒触发（如 "20分钟后提醒我拿外卖" / "明早8点半叫我起床"）
         rem_parsed = None if is_sys_event else parse_reminder_request(msg.text)
         if rem_parsed is not None:
-            fire_ts, body, readable = rem_parsed
-            rid = self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
-            await self.channel.send_text(
-                msg.session_id,
-                f"行吧记下了（#{rid}）：{readable} 准时喊你「{body}」，到时候可别忘了~",
-            )
+            fire_ts, body, _readable = rem_parsed
+            self.memory.add_reminder(msg.session_id, msg.sender_name, msg.is_group, body, fire_ts)
+            when = format_natural_time(fire_ts)
+            if body == "时间到了":
+                reply = random.choice((
+                    f"好嘞，{when}准时喊你~",
+                    f"妥了，{when}叫你，包在我身上",
+                    f"行记住了，{when}喊你一声~",
+                ))
+            else:
+                reply = random.choice((
+                    f"好嘞，{when}准时喊你{body}，到时候别摸鱼忘了~",
+                    f"行记住了，{when}叫你{body}，包在我身上~",
+                    f"妥了，{when}喊你{body}，我可比闹钟靠谱多了",
+                    f"OK记脑子里了，{when}准时叫你{body}~",
+                ))
+            await self.channel.send_text(msg.session_id, reply)
+            self.memory.add_message(msg.session_id, "user", msg.text)
+            self.memory.add_message(msg.session_id, "assistant", reply)
             return
 
         if msg.channel != "cli":
@@ -1139,11 +1152,20 @@ class BotApp:
         sender = str(item.get("sender_name") or "")
         is_group = bool(item.get("is_group"))
         content = str(item.get("content") or "时间到了")
-        prefix = f"@{sender} " if (is_group and sender) else ""
-        text = f"{prefix}喂，到点啦！记得「{content}」哦~"
+        if content == "时间到了":
+            body = random.choice(("喂到点啦，别忘了你刚才定好的事~", "时间到啦，快去忙你说的那事吧~"))
+        else:
+            body = random.choice((
+                f"喂到点啦，快去{content}吧，别又忘了~",
+                f"时间到！快去{content}，我可准时喊你了~",
+                f"叮~ 到点该{content}了，别摸鱼啦",
+            ))
         async with self._lock_for(sid):
-            await self._deliver_reply(sid, content, text, text, "happy", allow_casual_quirks=False)
-            self.memory.add_message(sid, "assistant", text)
+            if is_group and sender:
+                await self.channel.send_text_at(sid, body, at_user=sender)
+            else:
+                await self._deliver_reply(sid, content, body, body, "happy", allow_casual_quirks=False)
+            self.memory.add_message(sid, "assistant", body)
 
     async def _send_daily_newspaper(self, sid: str, *, unlocked: bool = False) -> None:
         now = datetime.datetime.now()

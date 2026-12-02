@@ -116,19 +116,27 @@
       <section class="ctrl-grid">
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title">AI 对话主力模型</div>
+            <div class="panel-title">AI 对话模型</div>
             <div class="panel-head-r">
               <div class="panel-sub" id="modelCurLabel">--</div>
               <button class="mini-cfg" id="btnDsCfg" title="配置 DeepSeek API 地址与密钥">DS 接口</button>
             </div>
           </div>
-          <div class="model-grid" id="modelGrid">
-            <button class="chip" data-fam="gemini-4-hydrogen">4-Hydrogen</button>
-            <button class="chip" data-fam="gemini-4-neon">4-Neon</button>
-            <button class="chip" data-fam="gemini-4-carbon">4-Carbon</button>
-            <button class="chip" data-fam="gemini-4-argon">4-Argon</button>
-            <button class="chip" data-fam="gemini-3.8-flash">3.8-Flash</button>
-            <button class="chip" data-fam="deepseek" id="btnFamDs">DeepSeek</button>
+          <div class="dd-wrap" id="modelDdWrap">
+            <button class="dd-trigger" id="btnModelDd" type="button" title="点击切换主力对话模型">
+              <span class="dd-ico">✦</span>
+              <span class="dd-val" id="modelDdVal">4-Neon</span>
+              <span class="dd-hint" id="modelDdHint">均衡主力</span>
+              <span class="dd-caret">▾</span>
+            </button>
+            <div class="dd-menu" id="modelDdMenu">
+              <button class="dd-opt" data-fam="gemini-4-hydrogen"><span class="dd-opt-n">4-Hydrogen</span><span class="dd-opt-d">最强推理</span></button>
+              <button class="dd-opt" data-fam="gemini-4-neon"><span class="dd-opt-n">4-Neon</span><span class="dd-opt-d">均衡主力</span></button>
+              <button class="dd-opt" data-fam="gemini-4-carbon"><span class="dd-opt-n">4-Carbon</span><span class="dd-opt-d">轻快对话</span></button>
+              <button class="dd-opt" data-fam="gemini-4-argon"><span class="dd-opt-n">4-Argon</span><span class="dd-opt-d">高速响应</span></button>
+              <button class="dd-opt" data-fam="gemini-3.8-flash"><span class="dd-opt-n">3.8-Flash</span><span class="dd-opt-d">省额轻量</span></button>
+              <button class="dd-opt" data-fam="deepseek" id="btnFamDs"><span class="dd-opt-n">DeepSeek</span><span class="dd-opt-d">外置 API</span></button>
+            </div>
           </div>
           <div class="panel-div"></div>
           <div class="sub-row" id="effortRow">
@@ -151,7 +159,7 @@
 
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title">语音显存与默认音色</div>
+            <div class="panel-title">语音显存与翻唱</div>
             <div class="panel-sub" id="qhRange">01:00-08:00 休眠</div>
           </div>
           <div class="seg">
@@ -160,15 +168,20 @@
             <button class="seg-btn mode-off" id="segOff" data-mode="off">休眠省显存</button>
           </div>
           <div class="panel-div"></div>
-          <div class="timbre-wrap" id="timbreWrap">
-            <button class="tchip preview" id="btnPreviewVoice" title="用当前音色现场合成试听">▶ 试听</button>
-          </div>
-          <div class="panel-div"></div>
-          <div class="sub-row" id="singQualityRow">
-            <span class="sub-label">翻唱分离</span>
-            <div class="sub-seg cols-2" id="singQualitySeg">
-              <button class="seg-btn" data-sq="balanced" title="BS-Roformer ep317 + Anvuew 去混响（快且清澈，约 5-8 秒）">均衡 · BS-Roformer</button>
-              <button class="seg-btn mode-ultra" data-sq="ultra" title="Kim Mel-Band Roformer + Anvuew 去混响（极致高频咬字细节，约 9-13 秒）">极致 · Mel-Band</button>
+          <div class="voice-inline-row">
+            <div class="dd-wrap timbre-dd" id="timbreDdWrap">
+              <button class="dd-trigger compact" id="btnTimbreDd" type="button" title="点击切换默认 RVC 音色">
+                <span class="dd-ico">♪</span>
+                <span class="dd-val" id="timbreDdVal">温柔</span>
+                <span class="dd-caret">▾</span>
+              </button>
+              <div class="dd-menu cols-2" id="timbreDdMenu"></div>
+            </div>
+            <button class="tchip preview compact" id="btnPreviewVoice" title="用当前音色现场合成试听">▶ 试听</button>
+            <span class="v-sep" title="翻唱分离模式">翻唱</span>
+            <div class="sub-seg cols-2 sing-mini" id="singQualitySeg">
+              <button class="seg-btn" data-sq="balanced" title="均衡：BS-Roformer ep317 + Anvuew 去混响（快且清澈，约 5-8 秒）">均衡</button>
+              <button class="seg-btn mode-ultra" data-sq="ultra" title="极致：Kim Mel-Band Roformer + Anvuew 去混响（极致高频咬字细节）">极致</button>
             </div>
           </div>
         </div>

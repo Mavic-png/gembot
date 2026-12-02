@@ -10,21 +10,37 @@ function setPill(dotId, textId, state, text) {
   $(textId).textContent = text;
 }
 
+const _MODEL_META = {
+  "gemini-4-hydrogen": { label: "4-Hydrogen", hint: "最强推理" },
+  "gemini-4-neon": { label: "4-Neon", hint: "均衡主力" },
+  "gemini-4-carbon": { label: "4-Carbon", hint: "轻快对话" },
+  "gemini-4-argon": { label: "4-Argon", hint: "高速响应" },
+  "gemini-3.8-flash": { label: "3.8-Flash", hint: "省额轻量" },
+  "deepseek": { label: "DeepSeek", hint: "外置 API" },
+};
+
+function closeAllDropdowns() {
+  document.querySelectorAll(".dd-wrap.open").forEach((el) => el.classList.remove("open"));
+}
+
 function renderModelControls(st) {
   const backend = st.chat_backend || "agy";
   const fam = st.model_family || "gemini-4-hydrogen";
   const eff = st.thinking_effort || "low";
   const ds = st.deepseek || {};
   const isDs = backend === "deepseek" || fam === "deepseek";
+  const meta = _MODEL_META[isDs ? "deepseek" : fam] || { label: fam, hint: "" };
 
   $("modelCurLabel").textContent = isDs
     ? `DS · ${ds.model || "deepseek-chat"}`
     : String(st.current_model || "").replace(/^gemini-/, "");
+  $("modelDdVal").textContent = meta.label;
+  $("modelDdHint").textContent = isDs ? (ds.model || "deepseek-chat") : meta.hint;
 
-  document.querySelectorAll("#modelGrid .chip[data-fam]").forEach((btn) => {
+  document.querySelectorAll("#modelDdMenu .dd-opt[data-fam]").forEach((btn) => {
     const bf = btn.dataset.fam;
     btn.classList.remove("active", "ds-active");
-    if (bf === fam) btn.classList.add(bf === "deepseek" ? "ds-active" : "active");
+    if (bf === (isDs ? "deepseek" : fam)) btn.classList.add(bf === "deepseek" ? "ds-active" : "active");
   });
 
   $("btnDsCfg").textContent = ds.has_key ? "DS 已配" : "DS 接口";
@@ -47,19 +63,22 @@ function renderModelControls(st) {
 }
 
 function renderTimbres(timbres, current) {
+  $("timbreDdVal").textContent = current || (timbres && timbres[0]) || "默认";
   const key = (timbres || []).join(",") + "|" + current;
   if (key === renderedTimbresKey) return;
   renderedTimbresKey = key;
-  const wrap = $("timbreWrap");
-  const previewBtn = $("btnPreviewVoice");
-  wrap.querySelectorAll(".tchip:not(#btnPreviewVoice)").forEach((el) => el.remove());
+  const menu = $("timbreDdMenu");
+  menu.innerHTML = "";
   for (const t of timbres || []) {
     const b = document.createElement("button");
-    b.className = "tchip" + (t === current ? " active" : "");
+    b.className = "dd-opt" + (t === current ? " active" : "");
     b.textContent = t;
-    b.onclick = () => switchTimbre(t);
-    if (previewBtn) wrap.insertBefore(b, previewBtn);
-    else wrap.appendChild(b);
+    b.onclick = (e) => {
+      e.stopPropagation();
+      closeAllDropdowns();
+      switchTimbre(t);
+    };
+    menu.appendChild(b);
   }
 }
 
@@ -465,8 +484,22 @@ async function saveDs(activate, overrideModel) {
   poll();
 }
 
-document.querySelectorAll("#modelGrid .chip[data-fam]").forEach((btn) => {
-  btn.onclick = () => {
+function toggleDropdown(wrapId) {
+  const wrap = $(wrapId);
+  const willOpen = !wrap.classList.contains("open");
+  closeAllDropdowns();
+  if (willOpen) wrap.classList.add("open");
+}
+
+$("btnModelDd").onclick = (e) => { e.stopPropagation(); toggleDropdown("modelDdWrap"); };
+$("btnTimbreDd").onclick = (e) => { e.stopPropagation(); toggleDropdown("timbreDdWrap"); };
+document.addEventListener("click", () => closeAllDropdowns());
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAllDropdowns(); });
+
+document.querySelectorAll("#modelDdMenu .dd-opt[data-fam]").forEach((btn) => {
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    closeAllDropdowns();
     const fam = btn.dataset.fam;
     if (fam === "deepseek") {
       const ds = (lastStatus && lastStatus.deepseek) || {};

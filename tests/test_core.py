@@ -2668,6 +2668,19 @@ class TestCore(unittest.TestCase):
         self.assertEqual(info_b["quality"], "balanced")
         self.assertEqual(info_u["quality"], "ultra")
 
+        # 指定主播/切片版本（如 "康神 兰花草" 29s 直播切片）不被通用 3 分钟原版或无关女声翻唱劫持
+        from bot.voice.sing import select_bili_song_candidates
+
+        orig_k = [
+            {"bvid": "BV1KANG001", "title": "康康《兰花草》原版视频", "author": "录像厅", "duration": 29, "play": 240000, "rank": 0},
+            {"bvid": "BV1ZHUO002", "title": "【4K纯享版】兰花草（演唱:卓依婷）", "author": "老歌馆", "duration": 186, "play": 480000, "rank": 5},
+        ]
+        fem_k = [
+            {"bvid": "BV1RANDOM3", "title": "绝美女声翻唱《兰花草》", "author": "翻唱妹", "duration": 164, "play": 90000, "rank": 0},
+        ]
+        picked_k = select_bili_song_candidates("康神 兰花草", orig_k, fem_k)
+        self.assertEqual(picked_k[0]["bvid"], "BV1KANG001")
+
 
 if __name__ == "__main__":
     unittest.main()

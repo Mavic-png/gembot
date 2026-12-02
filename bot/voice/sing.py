@@ -191,7 +191,7 @@ def _parse_bili_dur(dur_str: str) -> int:
     return 0
 
 
-def _bili_search_raw(keyword: str, limit: int = 8) -> list[dict[str, Any]]:
+def _bili_search_raw(keyword: str, limit: int = 8, *, min_dur: int = 16) -> list[dict[str, Any]]:
     q = urllib.parse.urlencode({"search_type": "video", "keyword": keyword, "page": 1, "page_size": limit})
     req = urllib.request.Request(f"https://api.bilibili.com/x/web-interface/search/type?{q}", headers=_BILI_HEADERS)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -201,7 +201,7 @@ def _bili_search_raw(keyword: str, limit: int = 8) -> list[dict[str, Any]]:
     except Exception:
         return []
     out: list[dict[str, Any]] = []
-    for it in ((data.get("data") or {}).get("result") or []):
+    for rank_idx, it in enumerate((data.get("data") or {}).get("result") or []):
         if not isinstance(it, dict):
             continue
         bvid = str(it.get("bvid") or "").strip()
@@ -210,16 +210,16 @@ def _bili_search_raw(keyword: str, limit: int = 8) -> list[dict[str, Any]]:
         dur = _parse_bili_dur(str(it.get("duration") or ""))
         play = int(it.get("play") or 0)
         low = f"{title} {author}".lower()
-        if not bvid or dur < 55 or dur > 420:
+        if not bvid or dur < min_dur or dur > 420:
             continue
         if any(bad in low for bad in _BAD_SONG_CUES):
             continue
-        out.append({"bvid": bvid, "title": title, "author": author, "duration": dur, "play": play})
+        out.append({"bvid": bvid, "title": title, "author": author, "duration": dur, "play": play, "rank": rank_idx})
     return out
 
 
 def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fem_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """根据原唱性别与播放量排布候选列表：原唱偏男声时优先女声翻唱，同时保留声学兜底备选。"""
+    """根据原唱性别、搜索相关度与播放量排布候选：单曲男原唱优先女声翻唱，指定歌手/切片版本优先保留原版匹配。"""
     q_low = (query or "").lower()
 
     def _is_fem_cover(it: dict[str, Any]) -> bool:
@@ -237,18 +237,30 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
 
     q_tokens = [t for t in re.split(r"[\s《》「」\-—_/·|丨]+", q_low) if t]
 
+    def _matches_all_tokens(it: dict[str, Any]) -> bool:
+        if len(q_tokens) < 2:
+            return True
+        low = f"{it.get('title', '')} {it.get('author', '')}".lower()
+        return all(tk in low for tk in q_tokens)
+
     def _score(it: dict[str, Any], prefer_fem: bool) -> float:
         low = f"{it.get('title', '')} {it.get('author', '')}".lower()
-        s = math.log10(max(10, int(it.get("play") or 10))) * 2.0
+        s = math.log10(max(10, int(it.get("play") or 10))) * 1.6
+        rank = it.get("rank")
+        if isinstance(rank, int) and 0 <= rank < 5:
+            s += (5 - rank) * 1.5
+        dur = int(it.get("duration") or 0)
+        if len(q_tokens) <= 1 and dur >= 55:
+            s += 4.5
         if q_low and q_low in low:
             s += 4.0
         if q_tokens:
             hits = sum(1 for tk in q_tokens if tk in low)
             s += hits * 3.0
             if hits == len(q_tokens):
-                s += 4.0
+                s += 4.5
             elif len(q_tokens) >= 2 and hits < len(q_tokens):
-                s -= 4.5
+                s -= 4.0
         if any(w in low for w in ("纯享", "无损", "hi-res", "高音质", "完整版", "官方")):
             s += 1.5
         if prefer_fem and _is_fem_cover(it):
@@ -257,7 +269,7 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
             s += 3.5 if prefer_fem else 0.5
         return s
 
-    all_fem = [it for it in fem_items if _is_fem_cover(it)]
+    all_fem = [it for it in fem_items if _is_fem_cover(it) and _matches_all_tokens(it)]
     all_fem.sort(key=lambda x: _score(x, True), reverse=True)
     orig_sorted = sorted(orig_items, key=lambda x: _score(x, False), reverse=True)
 
@@ -470,6 +482,17 @@ def trim_to_complete_phrases(
             i = j
         else:
             i += 1
+
+    # 本身已经是短切片（<=36s，例如 29s 直播名场面切片）时仅裁头尾纯静音，绝不截掉开头段落
+    if dur <= max_sec - 2.0:
+        voiced_idx = np.where(~is_sil)[0]
+        if voiced_idx.size >= 10:
+            s0 = max(0.0, float(voiced_idx[0]) * 0.02 - 0.25)
+            e0 = min(dur, float(voiced_idx[-1]) * 0.02 + 0.40)
+            if e0 - s0 >= 8.0:
+                i0, i1 = int(s0 * sr), int(e0 * sr)
+                return write_wav_pcm(voc[i0:i1], sr), write_wav_pcm(ins[i0:i1], sr), round((i1 - i0) / float(sr), 2)
+        return write_wav_pcm(voc, sr), write_wav_pcm(ins, sr), round(dur, 2)
 
     # 1) 起点：优先在 2s~14s 内找一个停顿结束（下一句刚开口），留 0.28s 呼吸前导；找不到就找最早开口点
     start_s = 0.0

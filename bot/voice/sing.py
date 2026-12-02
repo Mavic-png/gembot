@@ -193,8 +193,12 @@ _BAD_SONG_CUES = (
     "解说", "吉他谱", "简谱", "ai翻唱", "ai翻", "ai演唱", "ai歌手", "ai版", "ai孙燕姿",
     "dif-svc", "sovits", "rvc", "孙笑川", "丁真", "雷军", "科比", "宅舞", "舞蹈",
     "翻跳", "编舞", "填词", "恶搞", "整活", "空耳", "dj版", "dj", "变速", "慢放",
-    "3d音效", "8d音效", "环绕音效", "立体环绕", "全景声", "车载", "升调", "降调",
+    "3d音效", "8d音效", "环绕音效", "立体环绕", "全景声", "空间音频", "杜比", "车载", "升调", "降调",
     "升key", "降key", "音高测量", "洒水车", "修音对比", "百万调音",
+    "百万豪装", "豪装录音棚", "百万录音", "百万级录音", "百万音响", "百万设备",
+    "录音棚大声听", "录音棚试听", "录音棚听", "大声听", "音响试听", "音响实录",
+    "影院试听", "私人影院", "混响版", "实录", "jlrs-leofm",
+    "哈曼卡顿", "柏林之声", "宝华韦健", "丹拿", "音响测试", "试音",
     "爵士鼓", "架子鼓", "打鼓", "吉他指弹", "指弹", "fingerstyle", "小提琴", "大提琴",
     "二胡", "古筝", "笛子", "萨克斯", "唢呐", "口琴", "手风琴", "贝斯翻弹",
     "日语版", "日文版", "日文翻唱", "英文版", "英语版", "方言版", "粤语改编",
@@ -373,10 +377,12 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
         if isinstance(rank, int) and 0 <= rank < 5:
             s += (5 - rank) * (1.35 if len(q_tokens) >= 2 else 1.0)
         dur = int(it.get("duration") or 0)
-        if len(q_tokens) <= 1 and dur >= 55:
-            s += 4.5
-        elif len(q_tokens) <= 1 and dur < 45:
-            s -= 3.5
+        if len(q_tokens) <= 1 and dur >= 110:
+            s += 5.5
+        elif len(q_tokens) <= 1 and dur >= 55:
+            s += 3.5
+        elif len(q_tokens) <= 1 and dur < 50:
+            s -= 7.5
         if it.get("music_zone") and len(q_tokens) <= 1:
             s += 3.0
         elif it.get("music_zone"):
@@ -394,11 +400,11 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
         books = [b.strip().lower() for b in _BOOK_TITLE_RE.findall(title_low) if b.strip()]
         if books and q_tokens:
             song_tk = q_tokens[-1]
-            if any(b == song_tk or (song_tk in b and len(b) <= len(song_tk) + 3) for b in books):
-                s += 4.0
+            if any(b == song_tk for b in books):
+                s += 4.5
             elif len(q_tokens) == 1 and not any(song_tk in b for b in books):
                 s -= 11.0
-            elif len(q_tokens) == 1 and all(len(b) > len(song_tk) + 4 for b in books):
+            elif len(q_tokens) == 1 and all(len(b) > len(song_tk) + 1 for b in books):
                 s -= 8.0
         if any(w in low for w in _STUDIO_GOOD_CUES):
             s += 2.8
@@ -990,9 +996,12 @@ def _search_bili_dual_route(query: str) -> tuple[list[dict[str, Any]], list[dict
     q_clean = (query or "").strip()
     q_tokens = [t for t in re.split(r"[\s《》「」\-—_/·|丨]+", q_clean.lower()) if t]
     orig_all = _bili_search_raw(q_clean, limit=10, query_ctx=q_clean)
-    # 单曲名（正经歌常见形式）补充音乐区原版检索；多词指定切片/热梗以全站为主避免被无关音乐区高播劫持
     orig_mus = _bili_search_raw(q_clean, limit=10, tids=3, query_ctx=q_clean) if len(q_tokens) <= 1 else []
     orig_items = _merge_bili_items(orig_all, orig_mus)
+    if len(q_tokens) <= 1:
+        probe0 = select_bili_song_candidates(q_clean, orig_items, [])
+        if (not probe0) or int(probe0[0].get("duration") or 0) < 90:
+            orig_items = _merge_bili_items(orig_items, _bili_search_raw(f"{q_clean} 无损", limit=8, tids=3, query_ctx=q_clean))
 
     # 若原版已明确命中女声原唱（如王心凌/杨丞琳/花泽香菜/邓紫棋/田馥甄/闻人听书）或非男歌手多词切片，跳过冗余女声搜请求
     if orig_items:

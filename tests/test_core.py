@@ -2688,6 +2688,8 @@ class TestCore(unittest.TestCase):
         self.assertTrue(_is_bad_song_entry("《雨爱dj》1.03x 一支yuuu", "雨爱"))
         self.assertTrue(_is_bad_song_entry("【ai艾尔莎】做一晚泥工", "做一晚泥工"))
         self.assertTrue(_is_bad_song_entry("星遥的翻唱笔记《稻香》ai-produced cover", "稻香"))
+        self.assertTrue(_is_bad_song_entry("在百万豪装录音棚大声听 杨丞琳《雨爱》【hi-res】", "雨爱"))
+        self.assertTrue(_is_bad_song_entry("百万级录音棚试听《七里香》", "七里香"))
         self.assertFalse(_is_bad_song_entry("女版晴天 3d音效完整版", "3d音效 晴天"))
 
         orig_lx = [

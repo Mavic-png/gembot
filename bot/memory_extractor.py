@@ -15,35 +15,52 @@ from .models import ChatMessage
 logger = logging.getLogger(__name__)
 
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
+_GROUP_SPEAKER_RE = re.compile(r"^\[群友\s+([^\]]{1,40})\]:\s*")
 _EXTRACTOR_SYSTEM = (
     "[UTILITY_TASK]\n"
-    "你是一个后台长期记忆提炼器。请从给定微信对话中提取真正值得长期记住的事实"
-    "（用户偏好、性格特点、常用昵称、游戏段位/常玩游戏、重要近期事件、人际关系等）。\n"
-    "严格规则：\n"
-    "1. 忽略无营养寒暄（如「在吗」「哈哈」「好的」「傻猫」等），没有值得记住的信息就返回空数组 []。\n"
-    "2. 每次最多提取 3 条，每条 fact 简洁自然（8~40 字），不要编造。\n"
-    "3. 若新信息更新了已有记忆（例如段位变化、换工作、改喜好），在 replaces 中填旧记忆里的关键片段以便覆盖。\n"
-    "4. 只输出严格 JSON 数组，不要任何解释或多余文字，格式：\n"
-    '[{"scope":"user|group|session","subject":"发言人昵称(私聊可留空)","category":"preference|trait|event|relationship|fact","fact":"简明事实","importance":3,"replaces":""}]'
+    "你是氢基米的后台长期记忆与「单人印象档案」提炼器。请从给定微信对话中同时完成两件事：\n"
+    "A) 提取值得长期记住的客观事实 memories（偏好、常玩游戏/段位、重要近事、习惯、人际关系等，忽略「在吗/哈哈/好的」等水话，最多 3 条）。\n"
+    "B) 以氢基米自己的视角，为本次真正互动且展现出明显特点的发言人生成/渐进更新「专属个人档案」profiles：\n"
+    "   - 每个人必须体现出**独一无二**的个性、说话风格、常聊话题、和氢基米的相处模式（严禁千人一面写“性格好/爱聊天”这种套话）；\n"
+    "   - 若某人已有旧档案，保留仍成立的特点并自然融入新观察，不要丢掉旧亮点；\n"
+    "   - 若某人本轮只说了 1~2 句无信息水话，不要硬编，直接省略。\n"
+    "只输出严格 JSON 对象，不要任何解释或 Markdown 之外文字：\n"
+    '{"memories":[{"scope":"user|group|session","subject":"发言人原昵称(私聊可留空)","category":"preference|trait|event|relationship|fact","fact":"8~40字简明事实","importance":3,"replaces":""}],'
+    '"profiles":[{"subject":"发言人原昵称","tags":["2~5字个性标签1","标签2","标签3"],"impression":"22~95字氢基米视角专属印象档案"}]}'
+)
+_REBUILD_PROFILE_SYSTEM = (
+    "[UTILITY_TASK]\n"
+    "你是氢基米的个人印象档案整理器。请根据下面的历史聊天记录，以氢基米自己的第一人称观察视角，"
+    "为每一位在记录里展现出明确特点的群友/私聊对象生成一份**彼此截然不同**的专属印象档案。\n"
+    "规则：\n"
+    "1. 只为聊天记录里有足够素材的对象生成（至少能看出话题偏好、语气风格或互动习惯），记录太少/纯水话的人直接跳过，绝不胡编。\n"
+    "2. 重点提炼：ta 的说话风格/梗习惯、常聊的游戏或生活话题、和氢基米相处的独特默契或吐槽点；避免千篇一律的客套话。\n"
+    "3. 若对方已有旧印象档案，在保留有效信息的基础上润色合并；若提供了管理员背景备注，只作理解参考，用氢基米自己的观察口吻写印象，不要照抄原文。\n"
+    '4. 只输出严格 JSON 对象：{"profiles":[{"subject":"发言人原昵称","tags":["标签1","标签2","标签3"],"impression":"22~95字专属印象档案"}]}'
 )
 
 
-def parse_extracted_memories(raw_text: str) -> list[dict[str, Any]]:
-    """从模型输出中稳健解析 JSON 记忆数组，异常时安全返回空列表。"""
-    text = (raw_text or "").strip()
-    if not text:
-        return []
-    m = _JSON_ARRAY_RE.search(text)
-    if not m:
-        return []
-    try:
-        data = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(data, list):
+def _decode_first_json(text: str) -> Any:
+    s = (text or "").strip()
+    if not s:
+        return None
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.IGNORECASE).strip()
+    dec = json.JSONDecoder()
+    for idx, ch in enumerate(s):
+        if ch in "{[":
+            try:
+                obj, _ = dec.raw_decode(s, idx)
+                return obj
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def _clean_memory_list(raw_list: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_list, list):
         return []
     out: list[dict[str, Any]] = []
-    for item in data[:4]:
+    for item in raw_list[:4]:
         if not isinstance(item, dict):
             continue
         fact = str(item.get("fact") or "").strip()
@@ -72,6 +89,53 @@ def parse_extracted_memories(raw_text: str) -> list[dict[str, Any]]:
     return out
 
 
+def _clean_profile_list(raw_list: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_list, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_list[:10]:
+        if not isinstance(item, dict):
+            continue
+        subj = str(item.get("subject") or "").strip()[:40]
+        imp = str(item.get("impression") or item.get("profile") or "").strip()[:160]
+        if not subj or len(imp) < 8:
+            continue
+        raw_tags = item.get("tags") or []
+        tags: list[str] = []
+        if isinstance(raw_tags, list):
+            for t in raw_tags:
+                ts = str(t or "").strip().lstrip("#")[:10]
+                if ts and ts not in tags:
+                    tags.append(ts)
+                if len(tags) >= 4:
+                    break
+        out.append({"subject": subj, "tags": tags, "impression": imp})
+    return out
+
+
+def parse_extraction_bundle(raw_text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """同时解析长期记忆列表与单人 AI 印象档案列表（兼容旧版纯数组格式）。"""
+    obj = _decode_first_json(raw_text)
+    if isinstance(obj, list):
+        return _clean_memory_list(obj), []
+    if isinstance(obj, dict):
+        mems = _clean_memory_list(obj.get("memories"))
+        profs = _clean_profile_list(obj.get("profiles"))
+        return mems, profs
+    m = _JSON_ARRAY_RE.search(raw_text or "")
+    if m:
+        try:
+            return _clean_memory_list(json.loads(m.group(0))), []
+        except json.JSONDecodeError:
+            pass
+    return [], []
+
+
+def parse_extracted_memories(raw_text: str) -> list[dict[str, Any]]:
+    """从模型输出中稳健解析 JSON 记忆数组，异常时安全返回空列表。"""
+    return parse_extraction_bundle(raw_text)[0]
+
+
 class AutoMemoryExtractor:
     """后台异步自动记忆提炼器：每 N 轮或空闲后零延迟提炼长期事实并去重更新。"""
 
@@ -82,14 +146,18 @@ class AutoMemoryExtractor:
         llm: BaseLLM,
         *,
         is_busy: Callable[[str], bool] | None = None,
+        on_profiles_updated: Callable[[], None] | None = None,
+        get_owner_bio: Callable[[str, str], str] | None = None,
         enabled: bool = True,
-        batch_turns: int = 4,
-        idle_seconds: float = 90.0,
+        batch_turns: int = 3,
+        idle_seconds: float = 75.0,
     ) -> None:
         self.config = config
         self.memory = memory
         self.llm = llm
         self._is_busy = is_busy or (lambda _sid: False)
+        self._on_profiles_updated = on_profiles_updated
+        self._get_owner_bio = get_owner_bio
         self.default_enabled = enabled
         self.batch_turns = max(1, batch_turns)
         self.idle_seconds = max(5.0, idle_seconds)
@@ -98,6 +166,47 @@ class AutoMemoryExtractor:
         self._last_ctx: dict[str, tuple[bool, str]] = {}
         self._idle_tasks: dict[str, asyncio.Task[None]] = {}
         self._running: set[str] = set()
+
+    @staticmethod
+    def _detect_speakers(recent: list[ChatMessage], *, session_id: str, is_group: bool, fallback_sender: str) -> list[str]:
+        if not is_group:
+            return [session_id] if session_id else []
+        found: list[str] = []
+        for m in recent:
+            if m.role != "user":
+                continue
+            mm = _GROUP_SPEAKER_RE.match(m.content or "")
+            if mm:
+                name = mm.group(1).strip()
+                if name and name not in found:
+                    found.append(name)
+        if fallback_sender and fallback_sender not in found:
+            found.append(fallback_sender)
+        return found
+
+    def _apply_extracted_profiles(
+        self,
+        session_id: str,
+        profiles: list[dict[str, Any]],
+        *,
+        is_group: bool,
+        allowed_speakers: set[str],
+    ) -> int:
+        updated = 0
+        for p in profiles:
+            raw_subj = str(p.get("subject") or "").strip()
+            subj = raw_subj if is_group else session_id
+            if is_group and allowed_speakers and subj not in allowed_speakers:
+                # 允许大小写或轻微空白差异匹配真实发言人，严禁凭空造人
+                match = next((s for s in allowed_speakers if s.lower() == subj.lower()), "")
+                if not match:
+                    continue
+                subj = match
+            if not subj:
+                continue
+            if self.memory.upsert_user_ai_profile(session_id, subj, p["impression"], tags=p.get("tags") or []):
+                updated += 1
+        return updated
 
     def is_enabled(self, session_id: str) -> bool:
         return self._overrides.get(session_id, self.default_enabled)
@@ -149,21 +258,37 @@ class AutoMemoryExtractor:
                 return 0
 
             existing = self.memory.list_memories(session_id, limit=25)
-            lines = [f"场景：{'微信群聊' if is_group else '微信私聊'}（会话={session_id}，最近发言人={sender_name or '未知'}）"]
+            speakers = self._detect_speakers(
+                recent, session_id=session_id, is_group=is_group, fallback_sender=sender_name
+            )
+            lines = [f"场景：{'微信群聊' if is_group else '微信私聊'}（会话={session_id}，本轮发言人={'、'.join(speakers) or '未知'}）"]
             if existing:
                 lines.append("【已有记忆（不要重复输出，如信息已变化请用 replaces 覆盖）】")
                 lines.extend(f"- {m}" for m in existing)
+            prof_lines: list[str] = []
+            for sp in speakers[:8]:
+                st = self.memory.get_relationship_state(session_id, sp)
+                old_p = str(st.get("ai_profile") or "").strip()
+                old_tags = st.get("ai_tags") or []
+                obio = (self._get_owner_bio(session_id, sp) if self._get_owner_bio else "").strip()
+                if old_p or obio:
+                    t_txt = f"[{'/'.join(old_tags)}] " if old_tags else ""
+                    b_txt = f" | 管理员背景参考：{obio}" if obio else ""
+                    prof_lines.append(f"- {sp}：{t_txt}{old_p or '暂无旧印象'}{b_txt}")
+            if prof_lines:
+                lines.append("【相关发言人已有印象档案（请在此基础上渐进融合更新，不要丢失旧特点）】")
+                lines.extend(prof_lines)
             lines.append("【待提炼的近期对话】")
             for m in recent:
-                lines.append(f"{'用户' if m.role == 'user' else '机器人'}：{m.content}")
-            lines.append("请输出 JSON 数组：")
+                lines.append(f"{'用户' if m.role == 'user' else '氢基米'}：{m.content}")
+            lines.append("请输出 JSON 对象（含 memories 与 profiles）：")
 
             res = await self.llm.generate(
                 system_prompt=_EXTRACTOR_SYSTEM,
                 history=[],
                 user_message=ChatMessage(role="user", content="\n".join(lines)),
             )
-            items = parse_extracted_memories(res.text)
+            items, profiles = parse_extraction_bundle(res.text)
             self._pending_turns[session_id] = 0
             changed = 0
             for it in items:
@@ -180,11 +305,93 @@ class AutoMemoryExtractor:
                 )
                 if status in {"added", "updated"}:
                     changed += 1
-            if changed:
-                logger.info("[memory] 后台自动提炼写入/更新 %d 条长期记忆 (session=%s)", changed, session_id)
-            return changed
+            prof_changed = self._apply_extracted_profiles(
+                session_id,
+                profiles,
+                is_group=is_group,
+                allowed_speakers=set(speakers),
+            )
+            if changed or prof_changed:
+                logger.info(
+                    "[memory] 后台提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份",
+                    session_id, changed, prof_changed,
+                )
+            if prof_changed and self._on_profiles_updated:
+                try:
+                    self._on_profiles_updated()
+                except Exception:
+                    pass
+            return changed + prof_changed
         finally:
             self._running.discard(session_id)
+
+    async def rebuild_profiles_now(self, session_id: str, *, is_group: bool) -> int:
+        """从已有聊天历史与群聊记录批量提炼/刷新该会话下每个人的专属 AI 印象档案。"""
+        if session_id in self._running:
+            return 0
+        self._running.add(session_id)
+        try:
+            recent = self.memory.get_recent_messages(session_id, max_turns=24)
+            glogs = self.memory.get_group_log(session_id, limit=80) if is_group else []
+            speakers = self._detect_speakers(recent, session_id=session_id, is_group=is_group, fallback_sender="")
+            if is_group:
+                for r in glogs:
+                    sn = str(r.get("sender_name") or "").strip()
+                    if sn and sn not in speakers:
+                        speakers.append(sn)
+            if not speakers or (len(recent) < 2 and len(glogs) < 3):
+                return 0
+            lines = [f"场景：{'微信群聊' if is_group else '微信私聊'}（会话={session_id}，待分析发言人={'、'.join(speakers[:12])}）"]
+            old_lines: list[str] = []
+            for sp in speakers[:12]:
+                st = self.memory.get_relationship_state(session_id, sp)
+                old_p = str(st.get("ai_profile") or "").strip()
+                obio = (self._get_owner_bio(session_id, sp) if self._get_owner_bio else "").strip()
+                if old_p or obio:
+                    old_lines.append(f"- {sp}：旧印象={old_p or '无'}{' | 管理员背景=' + obio if obio else ''}")
+            if old_lines:
+                lines.append("【已有印象与背景参考】")
+                lines.extend(old_lines)
+            if recent:
+                lines.append("【和氢基米的近期对话记录】")
+                for m in recent[-32:]:
+                    lines.append(f"{'用户' if m.role == 'user' else '氢基米'}：{m.content[:140]}")
+            if glogs:
+                lines.append("【近期群聊发言摘录（供观察每个人的风格与话题）】")
+                for r in glogs[-40:]:
+                    lines.append(f"[{r.get('sender_name', '群友')}]: {str(r.get('content') or '')[:120]}")
+            lines.append("请输出 JSON 对象（仅含 profiles 数组）：")
+
+            res = await self.llm.generate(
+                system_prompt=_REBUILD_PROFILE_SYSTEM,
+                history=[],
+                user_message=ChatMessage(role="user", content="\n".join(lines)),
+            )
+            _, profiles = parse_extraction_bundle(res.text)
+            updated = self._apply_extracted_profiles(
+                session_id, profiles, is_group=is_group, allowed_speakers=set(speakers)
+            )
+            if updated:
+                logger.info("[memory] 已批量提炼/更新 %d 份个人 AI 印象档案 (session=%s)", updated, session_id)
+                if self._on_profiles_updated:
+                    try:
+                        self._on_profiles_updated()
+                    except Exception:
+                        pass
+            return updated
+        finally:
+            self._running.discard(session_id)
+
+    async def rebuild_all_profiles(self) -> int:
+        total = 0
+        for sid, is_grp in self.memory.list_relationship_sessions():
+            if sid == "local_user":
+                continue
+            try:
+                total += await self.rebuild_profiles_now(sid, is_group=is_grp)
+            except Exception as exc:
+                logger.debug("[memory] 批量提炼印象失败 (session=%s): %s", sid, exc)
+        return total
 
     async def stop(self) -> None:
         for t in list(self._idle_tasks.values()):

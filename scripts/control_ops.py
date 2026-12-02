@@ -926,17 +926,18 @@ def get_relationships_snapshot(root: Path = ROOT_DIR) -> dict:
 def set_relationship_override(
     session_id: str,
     subject: str,
-    affinity: int,
+    affinity: int | None = None,
     *,
     anger: float | None = None,
+    clear_ai_profile: bool = False,
     root: Path = ROOT_DIR,
 ) -> tuple[bool, str, dict]:
-    """调整指定用户好感度（同时同步给宿主机网关队列待虚拟机 5 秒内落库，及本机记忆库）。"""
+    """调整指定用户好感度或清除 AI 自动印象档案（同步至宿主机网关队列待虚拟机 5 秒内落库）。"""
     import sys as _sys
 
     if str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
-    aff = max(0, min(100, int(affinity)))
+    aff = None if affinity is None else max(0, min(100, int(affinity)))
     sid = (session_id or "").strip()
     subj = (subject or sid).strip()
     if not sid or not subj:
@@ -949,7 +950,10 @@ def set_relationship_override(
 
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         body = json.dumps(
-            {"session_id": sid, "subject": subj, "affinity": aff, "anger": anger},
+            {
+                "session_id": sid, "subject": subj,
+                "affinity": aff, "anger": anger, "clear_ai_profile": bool(clear_ai_profile),
+            },
             ensure_ascii=False,
         ).encode("utf-8")
         req = urllib.request.Request(
@@ -967,16 +971,32 @@ def set_relationship_override(
     if snap is None:
         from bot.voice.gateway import queue_relationship_edit
 
-        snap = queue_relationship_edit(sid, subj, aff, anger=anger, root=root)
+        snap = queue_relationship_edit(sid, subj, aff, anger=anger, clear_ai_profile=clear_ai_profile, root=root)
     db_p = root / "data" / "bot_memory.db"
     if db_p.is_file():
         try:
             from bot.memory import MemoryStore
 
-            MemoryStore(db_p).set_relationship_affinity(sid, subj, aff, anger=anger)
+            ms = MemoryStore(db_p)
+            if clear_ai_profile:
+                ms.clear_user_ai_profile(sid, subj)
+            if aff is not None:
+                ms.set_relationship_affinity(sid, subj, aff, anger=anger)
         except Exception:
             pass
+    if clear_ai_profile and aff is None:
+        return True, f"已清除「{subj}」的氢基米印象档案（下次聊天会重新了解 ta）", snap
     return True, f"已将「{subj}」的好感度调整为 {aff}/100（5 秒内自动同步到虚拟机）", snap
+
+
+def trigger_rel_rebuild_profiles(root: Path = ROOT_DIR) -> tuple[bool, str]:
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if not port_open(gw_port):
+        return False, "宿主机网关 (:8142) 未运行，请先启动网关或氢基米。"
+    if _post_gateway_control({"action": "rel_rebuild_profiles"}, root):
+        return True, "已通知虚拟机：正在根据历史聊天记录为每位群友提炼专属印象档案，约 10~15 秒后点「刷新同步」即可查看！"
+    return False, "当前运行中的旧版网关尚未加载提炼接口，请先点一次「仅重启网关」。"
 
 
 def trigger_bili_share_now(root: Path = ROOT_DIR) -> tuple[bool, str]:

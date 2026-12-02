@@ -39,6 +39,7 @@ from control_ops import (
     synthesize_preview,
     test_deepseek_connection,
     trigger_bili_share_now,
+    trigger_rel_rebuild_profiles,
     trigger_vm_sync,
 )
 
@@ -260,16 +261,22 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 ok, bal = fetch_ds_balance(ROOT_DIR)
                 self._send_bytes(json.dumps({"ok": ok, "balance": bal}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/relationships/set":
+                raw_aff = data.get("affinity")
                 ok, msg, snap = set_relationship_override(
                     str(data.get("session_id") or ""),
                     str(data.get("subject") or ""),
-                    int(data.get("affinity", 55)),
+                    (None if raw_aff is None else int(raw_aff)),
                     anger=(None if data.get("anger") is None else float(data.get("anger"))),
+                    clear_ai_profile=bool(data.get("clear_ai_profile")),
                     root=ROOT_DIR,
                 )
                 state.add_log(msg, "ok" if ok else "err")
                 state.refresh_now()
                 self._send_bytes(json.dumps({"ok": ok, "message": msg, "relationships": snap}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/relationships/rebuild":
+                ok, msg = trigger_rel_rebuild_profiles(ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "warn")
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/sync_vm":
                 ok, msg = trigger_vm_sync(ROOT_DIR)
                 state.add_log(msg, "ok" if ok else "warn")

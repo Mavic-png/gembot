@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import json
 import re
 import sqlite3
 import threading
@@ -205,6 +206,16 @@ class MemoryStore:
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_def}")
             conn.execute("UPDATE memories SET updated_at = created_at WHERE updated_at = 0")
+
+            rel_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(relationship_state)").fetchall()}
+            rel_migrations = [
+                ("ai_profile", "TEXT NOT NULL DEFAULT ''"),
+                ("ai_tags", "TEXT NOT NULL DEFAULT '[]'"),
+                ("ai_updated_at", "REAL NOT NULL DEFAULT 0"),
+            ]
+            for col_name, col_def in rel_migrations:
+                if col_name not in rel_cols:
+                    conn.execute(f"ALTER TABLE relationship_state ADD COLUMN {col_name} {col_def}")
 
     def add_message(self, session_id: str, role: str, content: str) -> None:
         text = (content or "").strip()
@@ -510,6 +521,19 @@ class MemoryStore:
             return "略带嫌弃/有点冷淡"
         return "拉黑边缘/懒得搭理"
 
+    @staticmethod
+    def _parse_tags(raw: object) -> list[str]:
+        if isinstance(raw, list):
+            return [str(x).strip()[:12] for x in raw if str(x).strip()][:5]
+        if isinstance(raw, str) and raw.strip():
+            try:
+                arr = json.loads(raw)
+                if isinstance(arr, list):
+                    return [str(x).strip()[:12] for x in arr if str(x).strip()][:5]
+            except Exception:
+                pass
+        return []
+
     def get_relationship_state(
         self, session_id: str, subject: str, *, now_ts: float | None = None
     ) -> dict[str, Any]:
@@ -528,6 +552,9 @@ class MemoryStore:
                 "mood": "neutral",
                 "last_event": "",
                 "label": self._affinity_label(55),
+                "ai_profile": "",
+                "ai_tags": [],
+                "ai_updated_at": 0.0,
             }
         elapsed_h = max(0.0, (now - float(row["updated_at"] or now)) / 3600.0)
         decayed_anger = max(0.0, round(float(row["anger"] or 0.0) - elapsed_h * 2.0, 2))
@@ -542,6 +569,9 @@ class MemoryStore:
             "mood": mood,
             "last_event": str(row["last_event"] or ""),
             "label": self._affinity_label(aff),
+            "ai_profile": str(row["ai_profile"] or "").strip(),
+            "ai_tags": self._parse_tags(row["ai_tags"]),
+            "ai_updated_at": float(row["ai_updated_at"] or 0.0),
         }
 
     def update_relationship_state(
@@ -604,11 +634,12 @@ class MemoryStore:
         return self.get_relationship_state(session_id, subj, now_ts=now)
 
     def list_all_relationships(self, *, now_ts: float | None = None, limit: int = 80) -> list[dict[str, Any]]:
-        """列出所有会话中记录过的用户好感度与实时衰减后怒气值。"""
+        """列出所有会话中记录过的用户好感度、实时衰减后怒气值与 AI 自动印象档案。"""
         now = now_ts if now_ts is not None else time.time()
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT session_id, subject, affinity, anger, mood, last_event, updated_at "
+                "SELECT session_id, subject, affinity, anger, mood, last_event, updated_at, "
+                "ai_profile, ai_tags, ai_updated_at "
                 "FROM relationship_state ORDER BY affinity DESC, updated_at DESC LIMIT ?",
                 (max(1, int(limit)),),
             ).fetchall()
@@ -630,8 +661,81 @@ class MemoryStore:
                 "last_event": str(row["last_event"] or ""),
                 "label": self._affinity_label(aff),
                 "updated_at": upd,
+                "ai_profile": str(row["ai_profile"] or "").strip(),
+                "ai_tags": self._parse_tags(row["ai_tags"]),
+                "ai_updated_at": float(row["ai_updated_at"] or 0.0),
             })
         return out
+
+    def upsert_user_ai_profile(
+        self,
+        session_id: str,
+        subject: str,
+        profile: str,
+        *,
+        tags: list[str] | None = None,
+        now_ts: float | None = None,
+    ) -> bool:
+        """写入或更新氢基米根据真实聊天自动生成的单人专属印象档案。"""
+        sid = (session_id or "").strip()
+        subj = (subject or sid).strip()
+        prof = (profile or "").strip()[:180]
+        if not sid or not subj or not prof:
+            return False
+        clean_tags: list[str] = []
+        for t in tags or []:
+            s = str(t or "").strip().lstrip("#")[:10]
+            if s and s not in clean_tags:
+                clean_tags.append(s)
+            if len(clean_tags) >= 4:
+                break
+        now = now_ts if now_ts is not None else time.time()
+        tags_json = json.dumps(clean_tags, ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO relationship_state(
+                    session_id, subject, affinity, anger, mood, last_event, updated_at,
+                    ai_profile, ai_tags, ai_updated_at
+                )
+                VALUES (?, ?, 55, 0.0, 'neutral', '', ?, ?, ?, ?)
+                ON CONFLICT(session_id, subject) DO UPDATE SET
+                    ai_profile = excluded.ai_profile,
+                    ai_tags = excluded.ai_tags,
+                    ai_updated_at = excluded.ai_updated_at
+                """,
+                (sid, subj, now, prof, tags_json, now),
+            )
+        return True
+
+    def clear_user_ai_profile(self, session_id: str, subject: str) -> bool:
+        sid = (session_id or "").strip()
+        subj = (subject or sid).strip()
+        if not sid or not subj:
+            return False
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE relationship_state SET ai_profile = '', ai_tags = '[]', ai_updated_at = 0 "
+                "WHERE session_id = ? AND subject = ?",
+                (sid, subj),
+            )
+            return cur.rowcount > 0
+
+    def list_relationship_sessions(self) -> list[tuple[str, bool]]:
+        """返回所有出现过互动记录的会话列表 (session_id, is_group)。"""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.session_id,
+                       COALESCE(s.is_group, MAX(CASE WHEN r.session_id != r.subject THEN 1 ELSE 0 END)) AS is_grp
+                FROM relationship_state r
+                LEFT JOIN session_meta s ON r.session_id = s.session_id
+                GROUP BY r.session_id
+                ORDER BY MAX(r.updated_at) DESC
+                LIMIT 20
+                """
+            ).fetchall()
+        return [(str(r["session_id"]), bool(r["is_grp"])) for r in rows if str(r["session_id"] or "").strip()]
 
     def set_relationship_affinity(
         self,
@@ -669,15 +773,24 @@ class MemoryStore:
 
     def format_relationship_hint(self, session_id: str, subject: str) -> str:
         st = self.get_relationship_state(session_id, subject)
+        lines: list[str] = []
         if st["anger"] >= 2.5:
-            return (
+            lines.append(
                 f"对「{st['subject']}」当前情绪：好感度 {st['affinity']}/100（{st['label']}），"
                 f"余怒未消（怒气 {st['anger']:.1f}/10，{st['last_event'] or '刚惹毛过你'}），"
                 "接下来 1~2 轮保持带刺记仇，对方道歉哄你才顺毛。"
             )
-        if st["affinity"] >= 65 or st["affinity"] <= 35:
-            return f"对「{st['subject']}」当前关系：好感度 {st['affinity']}/100（{st['label']}），自然体现出亲疏差别。"
-        return ""
+        elif st["affinity"] >= 65 or st["affinity"] <= 35:
+            lines.append(f"对「{st['subject']}」当前关系：好感度 {st['affinity']}/100（{st['label']}），自然体现出亲疏差别。")
+        ai_prof = str(st.get("ai_profile") or "").strip()
+        ai_tags = [str(t).strip() for t in (st.get("ai_tags") or []) if str(t).strip()]
+        if ai_prof:
+            tag_txt = f"（印象标签：{' / '.join(ai_tags[:4])}）" if ai_tags else ""
+            lines.append(
+                f"- 你（氢基米）平时和「{st['subject']}」聊下来形成的专属印象档案{tag_txt}：{ai_prof}"
+                "（请据此保持只属于你和 ta 之间的独特聊天方式与熟人默契，不同人区别对待，绝不要念出档案原文）"
+            )
+        return "\n".join(lines)
 
     # ---- 定时提醒 ----
     def add_reminder(

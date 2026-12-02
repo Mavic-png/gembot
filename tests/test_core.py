@@ -2211,6 +2211,80 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_auto_ai_user_dossiers_per_person(self) -> None:
+        from bot.memory_extractor import AutoMemoryExtractor, parse_extraction_bundle
+        from bot.voice.gateway import queue_relationship_edit, save_relationships_from_vm
+
+        # 1. 新旧 JSON 兼容解析
+        mems_old, profs_old = parse_extraction_bundle('[{"scope":"user","subject":"小A","fact":"爱喝冰美式","importance":3}]')
+        self.assertEqual(len(mems_old), 1)
+        self.assertEqual(profs_old, [])
+
+        mems_new, profs_new = parse_extraction_bundle(
+            '{"memories":[{"scope":"user","subject":"小A","fact":"瓦洛兰特国服神话","importance":4}],'
+            '"profiles":[{"subject":"小A","tags":["瓦学大神","夜猫子"],"impression":"半夜爱约打瓦的技术流大佬，嘴上嘴硬其实很靠谱"}]}'
+        )
+        self.assertEqual(len(mems_new), 1)
+        self.assertEqual(len(profs_new), 1)
+        self.assertEqual(profs_new[0]["tags"], ["瓦学大神", "夜猫子"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+            mem = MemoryStore(root / "d.db")
+            mem.add_message("测试群", "user", "[群友 小A]: 刚打完一把瓦，国服神话晋级赛赢麻了")
+            mem.add_message("测试群", "assistant", "可以啊大高手，今天手感这么烫")
+            mem.add_message("测试群", "user", "[群友 小B]: 救命加班刚回家，谁来推荐个搞笑番")
+            mem.add_message("测试群", "assistant", "辛苦啦快先吃点热乎的")
+            mem.update_relationship_state("测试群", "小A", user_text="哈哈")
+            mem.update_relationship_state("测试群", "小B", user_text="哈哈")
+
+            class DossierLLM(BaseLLM):
+                provider_name = "dos"
+
+                async def generate(self, *, system_prompt, history, user_message):
+                    return LLMResult(
+                        text=(
+                            '{"memories":[{"scope":"user","subject":"小A","fact":"刚打上瓦洛兰特国服神话","importance":4}],'
+                            '"profiles":['
+                            '{"subject":"小A","tags":["瓦学大神","技术流"],"impression":"爱炫战绩的瓦洛兰特国服神话大佬，赢了会很得意，适合顺着吹捧再轻损两句"},'
+                            '{"subject":"小B","tags":["社畜番迷","爱吐槽"],"impression":"经常加班喊救命的二次元同好，累了喜欢求推搞笑番放松，多给点情绪价值"},'
+                            '{"subject":"幽灵路人","tags":["不存在"],"impression":"没发过言的幽灵账号绝不该被写入"}'
+                            ']}'
+                        ),
+                        provider="dos",
+                        model="m1",
+                    )
+
+            fired: list[int] = []
+            cfg = BotConfig(root_dir=root, db_path=root / "d.db")
+            ext = AutoMemoryExtractor(cfg, mem, DossierLLM(), on_profiles_updated=lambda: fired.append(1))
+            ext._last_ctx["测试群"] = (True, "小B")
+            ext._pending_turns["测试群"] = 3
+            changed = asyncio.run(ext.extract_now("测试群"))
+            self.assertGreaterEqual(changed, 3)
+            self.assertEqual(len(fired), 1)
+
+            # 两人各自拥有截然不同的专属档案，且幽灵路人绝不入库
+            hint_a = mem.format_relationship_hint("测试群", "小A")
+            hint_b = mem.format_relationship_hint("测试群", "小B")
+            self.assertIn("国服神话大佬", hint_a)
+            self.assertNotIn("搞笑番", hint_a)
+            self.assertIn("二次元同好", hint_b)
+            self.assertNotIn("国服神话", hint_b)
+            all_subjs = {r["subject"] for r in mem.list_all_relationships()}
+            self.assertNotIn("幽灵路人", all_subjs)
+
+            # 控制台清除 AI 印象档案不破坏原好感度
+            mem.set_relationship_affinity("测试群", "小A", 88)
+            snap = save_relationships_from_vm(mem.list_all_relationships(), root=root)
+            self.assertTrue(any(it["subject"] == "小A" and "国服神话" in it.get("ai_profile", "") for it in snap["items"]))
+            snap2 = queue_relationship_edit("测试群", "小A", None, clear_ai_profile=True, root=root)
+            a_item = next(it for it in snap2["items"] if it["subject"] == "小A")
+            self.assertEqual(a_item["affinity"], 88)
+            self.assertEqual(a_item["ai_profile"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

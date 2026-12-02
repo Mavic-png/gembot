@@ -47,6 +47,7 @@ _VM_HB_LOCK = threading.Lock()
 _VM_HB: dict = {"ts": 0.0, "channel": "", "chats": [], "ip": ""}
 _VM_SYNC_TOKEN: int = 0
 _BILI_SHARE_NOW_TOKEN: int = 0
+_REL_REBUILD_TOKEN: int = 0
 _REL_LOCK = threading.Lock()
 
 
@@ -109,23 +110,30 @@ def save_relationships_from_vm(
         for ed in pending:
             sid = str(ed.get("session_id") or "")
             subj = str(ed.get("subject") or "")
-            aff = max(0, min(100, int(ed.get("affinity", 55))))
+            aff_raw = ed.get("affinity")
+            aff = None if aff_raw is None else max(0, min(100, int(aff_raw)))
             ang = ed.get("anger")
+            clear_ai = bool(ed.get("clear_ai_profile"))
             hit = False
             for it in merged:
                 if str(it.get("session_id") or "") == sid and str(it.get("subject") or "") == subj:
-                    it["affinity"] = aff
+                    if aff is not None:
+                        it["affinity"] = aff
+                        it["label"] = _affinity_label_local(aff)
+                        it["last_event"] = "控制台手动调整"
                     if ang is not None:
                         it["anger"] = float(ang)
-                    it["label"] = _affinity_label_local(aff)
-                    it["last_event"] = "控制台手动调整"
+                    if clear_ai:
+                        it["ai_profile"] = ""
+                        it["ai_tags"] = []
                     hit = True
                     break
-            if not hit and sid and subj:
+            if not hit and sid and subj and aff is not None:
                 merged.append({
                     "session_id": sid, "subject": subj, "affinity": aff,
                     "anger": 0.0 if ang is None else float(ang), "mood": "neutral",
                     "last_event": "控制台手动调整", "label": _affinity_label_local(aff),
+                    "ai_profile": "", "ai_tags": [], "ai_updated_at": 0.0,
                     "updated_at": time.time(),
                 })
         merged.sort(key=lambda x: (-int(x.get("affinity") or 0), -float(x.get("updated_at") or 0)))
@@ -140,14 +148,15 @@ def save_relationships_from_vm(
 def queue_relationship_edit(
     session_id: str,
     subject: str,
-    affinity: int,
+    affinity: int | None = None,
     *,
     anger: float | None = None,
+    clear_ai_profile: bool = False,
     root: Path | None = None,
 ) -> dict:
     sid = (session_id or "").strip()
     subj = (subject or sid).strip()
-    aff = max(0, min(100, int(affinity)))
+    aff = None if affinity is None else max(0, min(100, int(affinity)))
     ang = None if anger is None else max(0.0, min(10.0, round(float(anger), 2)))
     with _REL_LOCK:
         cur = {"items": [], "updated_at": 0, "source": "", "pending_edits": []}
@@ -162,25 +171,33 @@ def queue_relationship_edit(
         pending = list(cur.get("pending_edits") or [])
         prev_max = max((int(e.get("edit_id") or 0) for e in pending if isinstance(e, dict)), default=0)
         eid = max(int(time.time() * 1000), prev_max + 1)
-        pending.append({"edit_id": eid, "session_id": sid, "subject": subj, "affinity": aff, "anger": ang})
+        pending.append({
+            "edit_id": eid, "session_id": sid, "subject": subj,
+            "affinity": aff, "anger": ang, "clear_ai_profile": bool(clear_ai_profile),
+        })
         cur["pending_edits"] = pending[-30:]
         items = list(cur.get("items") or [])
         hit = False
         for it in items:
             if str(it.get("session_id") or "") == sid and str(it.get("subject") or "") == subj:
-                it["affinity"] = aff
+                if aff is not None:
+                    it["affinity"] = aff
+                    it["label"] = _affinity_label_local(aff)
+                    it["last_event"] = "控制台手动调整"
                 if ang is not None:
                     it["anger"] = ang
-                it["label"] = _affinity_label_local(aff)
-                it["last_event"] = "控制台手动调整"
+                if clear_ai_profile:
+                    it["ai_profile"] = ""
+                    it["ai_tags"] = []
                 it["updated_at"] = time.time()
                 hit = True
                 break
-        if not hit and sid and subj:
+        if not hit and sid and subj and aff is not None:
             items.append({
                 "session_id": sid, "subject": subj, "affinity": aff,
                 "anger": 0.0 if ang is None else ang, "mood": "neutral",
                 "last_event": "控制台手动调整", "label": _affinity_label_local(aff),
+                "ai_profile": "", "ai_tags": [], "ai_updated_at": 0.0,
                 "updated_at": time.time(),
             })
         items.sort(key=lambda x: (-int(x.get("affinity") or 0), -float(x.get("updated_at") or 0)))
@@ -212,6 +229,18 @@ def trigger_bili_share_now_token() -> int:
 def get_bili_share_now_token() -> int:
     with _VM_HB_LOCK:
         return _BILI_SHARE_NOW_TOKEN
+
+
+def trigger_rel_rebuild_token() -> int:
+    global _REL_REBUILD_TOKEN
+    with _VM_HB_LOCK:
+        _REL_REBUILD_TOKEN = max(_REL_REBUILD_TOKEN + 1, int(time.time() * 1000))
+        return _REL_REBUILD_TOKEN
+
+
+def get_rel_rebuild_token() -> int:
+    with _VM_HB_LOCK:
+        return _REL_REBUILD_TOKEN
 
 
 def _record_vm_heartbeat(ip: str, *, channel: str = "", chats: list[str] | None = None) -> None:
@@ -711,6 +740,7 @@ def load_host_group_settings(root: Path | None = None) -> dict:
 
     defaults["vm_sync_token"] = get_vm_sync_token()
     defaults["bili_share_now_token"] = get_bili_share_now_token()
+    defaults["rel_profile_refresh_token"] = get_rel_rebuild_token()
     defaults["bili_kb_updated_at"] = get_bili_kb_mtime(base)
     defaults["rel_pending_count"] = len(load_relationships_cache(base).get("pending_edits") or [])
     return defaults
@@ -900,11 +930,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                raw_aff = req_obj.get("affinity")
                 data = queue_relationship_edit(
                     str(req_obj.get("session_id") or ""),
                     str(req_obj.get("subject") or ""),
-                    int(req_obj.get("affinity", 55)),
+                    (None if raw_aff is None else int(raw_aff)),
                     anger=(None if req_obj.get("anger") is None else float(req_obj.get("anger"))),
+                    clear_ai_profile=bool(req_obj.get("clear_ai_profile")),
                 )
                 self._send(200, json.dumps({"ok": True, **data}, ensure_ascii=False).encode("utf-8"), "application/json")
             except Exception as exc:
@@ -967,6 +999,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     tok = trigger_bili_share_now_token()
                     print(f"[host-gateway] 已下发主动推 B 站视频指令 token={tok}", flush=True)
                     body = json.dumps({"ok": True, "token": tok, "message": "已通知虚拟机立刻刷一条新鲜 B 站视频发卡片并 @你（约 5~10 秒送达）。"}, ensure_ascii=False).encode("utf-8")
+                    self._send(200, body, "application/json")
+                    return
+                if act == "rel_rebuild_profiles":
+                    tok = trigger_rel_rebuild_token()
+                    print(f"[host-gateway] 已下发批量提炼 AI 印象档案指令 token={tok}", flush=True)
+                    body = json.dumps({"ok": True, "token": tok, "message": "已通知虚拟机根据历史聊天记录为每个人提炼专属 AI 印象档案（约 10~15 秒后自动回传）。"}, ensure_ascii=False).encode("utf-8")
                     self._send(200, body, "application/json")
                     return
                 if act == "set_deepseek":

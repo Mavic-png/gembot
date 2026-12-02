@@ -1062,10 +1062,41 @@ function renderRelModal(snap) {
     if (prof.bio) {
       const bioEl = document.createElement("div");
       bioEl.className = "rel-bio";
-      bioEl.textContent = `✦ 人设：${prof.bio}`;
-      bioEl.title = `人物设定（点击编辑）：${prof.bio}`;
+      bioEl.textContent = `✎ 背景档案：${prof.bio}`;
+      bioEl.title = `你填写的背景档案（点击编辑）：${prof.bio}`;
       bioEl.onclick = () => openRelRemarkEditor("user", it.session_id, it.subject);
       card.append(bioEl);
+    }
+    const aiProf = String(it.ai_profile || "").trim();
+    const aiTags = Array.isArray(it.ai_tags) ? it.ai_tags.filter(Boolean) : [];
+    if (aiProf) {
+      const aibox = document.createElement("div");
+      aibox.className = "rel-ai-box";
+      const ahead = document.createElement("div");
+      ahead.className = "rel-ai-head";
+      const aleft = document.createElement("div");
+      aleft.className = "rel-ai-left";
+      const atit = document.createElement("span");
+      atit.className = "rel-ai-title";
+      atit.textContent = "✧ 氢基米印象";
+      aleft.appendChild(atit);
+      for (const tg of aiTags.slice(0, 4)) {
+        const sp = document.createElement("span");
+        sp.className = "rel-ai-tag";
+        sp.textContent = tg;
+        aleft.appendChild(sp);
+      }
+      const ax = document.createElement("button");
+      ax.className = "rel-ai-x";
+      ax.textContent = "×";
+      ax.title = "清除氢基米对 ta 的自动印象（下次聊天会重新生成）";
+      ax.onclick = () => clearAiProfile(it.session_id, it.subject);
+      ahead.append(aleft, ax);
+      const atxt = document.createElement("div");
+      atxt.className = "rel-ai-txt";
+      atxt.textContent = aiProf;
+      aibox.append(ahead, atxt);
+      card.append(aibox);
     }
     card.append(mid, bot);
     list.appendChild(card);
@@ -1076,6 +1107,21 @@ async function refreshRelModal() {
   try {
     const res = await fetch("/api/relationships");
     if (res.ok) renderRelModal(await res.json());
+  } catch (_) {}
+}
+
+async function clearAiProfile(session_id, subject) {
+  try {
+    const res = await fetch("/api/relationships/set", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id, subject, clear_ai_profile: true }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.relationships) renderRelModal(d.relationships);
+      poll();
+    }
   } catch (_) {}
 }
 
@@ -1106,6 +1152,18 @@ $("relEditBio").addEventListener("keydown", (e) => {
 
 $("btnRelList").onclick = async () => { closeRelRemarkEditor(); $("relModal").classList.add("show"); await refreshRelModal(); };
 $("relRefreshBtn").onclick = refreshRelModal;
+$("relRebuildBtn").onclick = async () => {
+  const btn = $("relRebuildBtn");
+  btn.disabled = true;
+  btn.textContent = "提炼中...";
+  try {
+    await fetch("/api/relationships/rebuild", { method: "POST" });
+    poll();
+    setTimeout(() => { if ($("relModal").classList.contains("show")) refreshRelModal(); }, 10000);
+  } finally {
+    setTimeout(() => { btn.disabled = false; btn.textContent = "✦ 提炼印象"; }, 3500);
+  }
+};
 $("relCloseBtn").onclick = () => { closeRelRemarkEditor(); $("relModal").classList.remove("show"); };
 $("relTopCloseBtn").onclick = () => { closeRelRemarkEditor(); $("relModal").classList.remove("show"); };
 

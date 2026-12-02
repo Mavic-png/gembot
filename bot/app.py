@@ -142,14 +142,18 @@ class BotApp:
         self._last_group_updated_at: int = -1
         self._seen_sync_token: int | None = None
         self._seen_bili_share_token: int | None = None
+        self._seen_rel_rebuild_token: int | None = None
         self._last_bili_kb_ts: float = 0.0
         self._bili_share_lock = asyncio.Lock()
+        self._rel_rebuild_lock = asyncio.Lock()
         self._rel_sync_lock = __import__("threading").Lock()
         self.memory_extractor = AutoMemoryExtractor(
             config,
             self.memory,
             self.llm,
             is_busy=lambda sid: sid in self._busy_sessions,
+            on_profiles_updated=self._schedule_relationships_sync,
+            get_owner_bio=self._get_owner_bio,
             enabled=config.auto_memory_enabled,
         )
         debounce = 0.0 if self.channel.channel_name == "cli" else config.debounce_seconds
@@ -1283,6 +1287,29 @@ class BotApp:
         except Exception as exc:
             logger.debug("[update] 重启完成回执发送失败: %s", exc)
 
+    def _get_owner_bio(self, session_id: str, subject: str) -> str:
+        sid = str(session_id or "").strip()
+        subj = str(subject or "").strip()
+        prof = self.user_profiles.get(f"{sid}::{subj}") or self.user_profiles.get(subj) or {}
+        return str(prof.get("bio") or "").strip() if isinstance(prof, dict) else ""
+
+    def _schedule_relationships_sync(self) -> None:
+        if self.channel.channel_name in {"cli", "fake"} or not (self.config.openai_api_base or "").strip():
+            return
+        try:
+            asyncio.get_running_loop().create_task(asyncio.to_thread(self._sync_relationships_sync))
+        except RuntimeError:
+            pass
+
+    async def _run_rel_profile_rebuild(self) -> None:
+        if self._rel_rebuild_lock.locked():
+            return
+        async with self._rel_rebuild_lock:
+            n = await self.memory_extractor.rebuild_all_profiles()
+            logger.info("[rel] 批量提炼 AI 印象档案完成，共更新 %d 份", n)
+            if self.channel.channel_name not in {"cli", "fake"} and (self.config.openai_api_base or "").strip():
+                await asyncio.to_thread(self._sync_relationships_sync)
+
     def _format_remark_hint(self, session_id: str, subject: str, *, is_group: bool) -> str:
         """生成允许称呼的自定义备注、人物设定与群氛围提示（默认不暴露仅面板用的备注名，并明确填写者视角）。"""
         parts: list[str] = []
@@ -1485,13 +1512,17 @@ class BotApp:
                         sid = str(ed.get("session_id") or "").strip()
                         subj = str(ed.get("subject") or "").strip()
                         if sid and subj:
-                            self.memory.set_relationship_affinity(
-                                sid,
-                                subj,
-                                int(ed.get("affinity", 55)),
-                                anger=(None if ed.get("anger") is None else float(ed.get("anger"))),
-                            )
-                            logger.info("[rel] 已同步宿主机控制台好感度调整: %s/%s -> %s", sid, subj, ed.get("affinity"))
+                            if ed.get("clear_ai_profile"):
+                                self.memory.clear_user_ai_profile(sid, subj)
+                                logger.info("[rel] 已同步宿主机控制台清除 AI 印象档案: %s/%s", sid, subj)
+                            if ed.get("affinity") is not None:
+                                self.memory.set_relationship_affinity(
+                                    sid,
+                                    subj,
+                                    int(ed.get("affinity", 55)),
+                                    anger=(None if ed.get("anger") is None else float(ed.get("anger"))),
+                                )
+                                logger.info("[rel] 已同步宿主机控制台好感度调整: %s/%s -> %s", sid, subj, ed.get("affinity"))
                     if max_eid > 0:
                         _post(max_eid)
         except Exception:
@@ -1564,7 +1595,10 @@ class BotApp:
                             return
                     clean_for_sig = {
                         k: v for k, v in data.items()
-                        if k not in {"vm_sync_token", "rel_pending_count", "bili_share_now_token", "bili_kb_updated_at"}
+                        if k not in {
+                            "vm_sync_token", "rel_pending_count",
+                            "bili_share_now_token", "bili_kb_updated_at", "rel_profile_refresh_token",
+                        }
                     }
                     sig = json.dumps(clean_for_sig, sort_keys=True, ensure_ascii=False)
                     if sig != self._last_group_sync_sig:
@@ -1585,6 +1619,13 @@ class BotApp:
                         self._seen_bili_share_token = share_tok
                         logger.info("[bili] 收到宿主机控制台「立刻推一条视频」指令 token=%d", share_tok)
                         asyncio.create_task(self._send_bili_auto_share(manual=True))
+                    rel_tok = int(data.get("rel_profile_refresh_token") or 0)
+                    if self._seen_rel_rebuild_token is None:
+                        self._seen_rel_rebuild_token = rel_tok
+                    elif rel_tok > self._seen_rel_rebuild_token:
+                        self._seen_rel_rebuild_token = rel_tok
+                        logger.info("[rel] 收到宿主机控制台「立即提炼 AI 印象档案」指令 token=%d", rel_tok)
+                        asyncio.create_task(self._run_rel_profile_rebuild())
             except asyncio.CancelledError:
                 raise
             except Exception:

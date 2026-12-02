@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -29,13 +30,16 @@ _BILI_HEADERS = {
     "Origin": "https://www.bilibili.com",
     "Cookie": "buvid3=infoc",
 }
+_BILI_COOKIE_LOCK = threading.Lock()
 _BILI_COOKIE_CACHE: dict[str, Any] = {"cookie": "", "ts": 0.0}
 
 
 def _get_bili_headers(*, force_refresh: bool = False) -> dict[str, str]:
-    """获取带有效访客 buvid3/buvid4 的 B 站请求头（走官方公开 finger/spi 端点，降低搜索 412 概率）。"""
+    """获取带有效访客 buvid3/buvid4 的 B 站请求头（走官方公开 finger/spi 端点，降低搜索/下载 412 概率）。"""
     now = time.time()
-    if force_refresh or not _BILI_COOKIE_CACHE["cookie"] or (now - float(_BILI_COOKIE_CACHE["ts"])) > 21600.0:
+    with _BILI_COOKIE_LOCK:
+        need_fetch = force_refresh or not _BILI_COOKIE_CACHE["cookie"] or (now - float(_BILI_COOKIE_CACHE["ts"])) > 21600.0
+    if need_fetch:
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             req = urllib.request.Request(
@@ -47,13 +51,15 @@ def _get_bili_headers(*, force_refresh: bool = False) -> dict[str, str]:
             b3 = str(d.get("b_3") or "").strip()
             b4 = str(d.get("b_4") or "").strip()
             if b3:
-                _BILI_COOKIE_CACHE["cookie"] = f"buvid3={b3}; buvid4={b4}" if b4 else f"buvid3={b3}"
-                _BILI_COOKIE_CACHE["ts"] = now
+                with _BILI_COOKIE_LOCK:
+                    _BILI_COOKIE_CACHE["cookie"] = f"buvid3={b3}; buvid4={b4}" if b4 else f"buvid3={b3}"
+                    _BILI_COOKIE_CACHE["ts"] = now
         except Exception:
             pass
     hdr = dict(_BILI_HEADERS)
-    if _BILI_COOKIE_CACHE["cookie"]:
-        hdr["Cookie"] = str(_BILI_COOKIE_CACHE["cookie"])
+    with _BILI_COOKIE_LOCK:
+        if _BILI_COOKIE_CACHE["cookie"]:
+            hdr["Cookie"] = str(_BILI_COOKIE_CACHE["cookie"])
     return hdr
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _SING_CMD_RE = re.compile(r"^/(?:sing|唱歌|点歌)(?:\s+(.*))?$", re.IGNORECASE)
@@ -221,6 +227,7 @@ _STUDIO_GOOD_CUES = (
     "录音室", "ncop", "nced", "mv", "4k修复", "2160p",
 )
 _FEMALE_COVER_CUES = ("女声", "女生", "女版", "甜系", "甜妹", "少女", "御姐", "萝莉", "治愈女声", "翻唱", "cover")
+_FEMALE_VOCAL_TAGS = ("女声", "女生", "女版", "女翻")
 _FEMALE_ARTIST_CUES = (
     "邓紫棋", "王菲", "张韶涵", "孙燕姿", "梁静茹", "蔡依林", "田馥甄", "花泽香菜", "买辣椒也用券",
     "陈粒", "单依纯", "张碧晨", "郁可唯", "袁娅维", "王心凌", "杨丞琳", "陈芳语", "闻人听书", "闻人听書",
@@ -231,19 +238,30 @@ _FEMALE_ARTIST_CUES = (
     "茶理理", "hanser", "祈inory", "黄龄", "萨顶顶", "周深", "张惠妹", "刘若英", "陈绮贞", "于文文",
     "庄心妍", "叶炫清", "司南", "封茗囧菌", "aimer", "yoasobi", "yorushika", "ado",
     "lisa", "milet", "iu", "taylor", "初音", "洛天依", "星街", "七海", "乃琳", "嘉然", "向晚",
-    "女声", "女生", "女版", "少女", "甜妹", "甜系",
 )
 _MALE_ARTIST_CUES = (
     "周杰伦", "林俊杰", "陈奕迅", "薛之谦", "陶喆", "王力宏", "方大同", "毛不易", "许嵩",
     "汪苏泷", "李荣浩", "张杰", "邓典", "林宥嘉", "李健", "朴树", "五月天", "告五人",
     "米津玄师", "藤井风", "vaundy", "髭男", "男声", "男生版", "男版", "周兴哲", "胡彦斌", "张学友",
     "gai", "周延", "华晨宇", "王嘉尔", "张震岳", "热狗", "刀郎", "赵雷", "大张伟",
-    "刘德华", "张国荣", "黄家驹", "beyond", "谭咏麟", "任贤齐", "伍佰", "周传雄", "胡夏",
-    "张敬轩", "侧田", "古巨基", "林峰", "陈小春", "郑中基", "谢霆锋", "潘玮柏", "罗志祥",
-    "曹格", "光良", "品冠", "杨宗纬", "萧敬腾", "李克勤", "陈楚生", "张远", "陆虎",
+    "刘德华", "郭富城", "黎明", "张国荣", "黄家驹", "beyond", "谭咏麟", "任贤齐", "伍佰", "周传雄",
+    "胡夏", "张敬轩", "侧田", "古巨基", "林峰", "陈小春", "郑中基", "谢霆锋", "潘玮柏", "罗志祥",
+    "曹格", "光良", "品冠", "杨宗纬", "萧敬腾", "李克勤", "陈楚生", "张远", "陆虎", "孙楠",
+    "张信哲", "周华健", "齐秦", "李宗盛", "罗大佑", "王杰", "汪峰", "许巍", "林志炫", "阿杜",
+    "李圣杰", "韦礼安", "卢广仲", "郭顶", "萧煌奇", "王赫野", "陈势安", "动力火车",
     "逃跑计划", "痛仰", "新裤子", "万能青年旅店", "二手玫瑰", "回春丹", "焦迈奇", "颜人中",
     "队长", "郑润泽", "隔壁老樊", "马思唯", "盛宇", "阿lok",
 )
+
+
+def _detect_orig_gender(text_low: str) -> tuple[bool, bool]:
+    """区分女原唱/女翻唱与男原唱（避免“我的少女时代”等形容词误把男歌手歌判成女声）。"""
+    has_fem_artist = any(w in text_low for w in _FEMALE_ARTIST_CUES)
+    has_fem_vocal = any(w in text_low for w in _FEMALE_VOCAL_TAGS)
+    has_male_artist = any(w in text_low for w in _MALE_ARTIST_CUES)
+    is_fem = has_fem_artist or has_fem_vocal
+    is_male = (not is_fem) and has_male_artist
+    return is_fem, is_male
 
 
 def _parse_bili_dur(dur_str: str) -> int:
@@ -426,8 +444,7 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
 
     top_orig = orig_sorted[0] if orig_sorted else None
     top_low = f"{q_low} {top_orig.get('title', '') if top_orig else ''} {top_orig.get('author', '') if top_orig else ''}".lower()
-    orig_is_fem = any(w in top_low for w in _FEMALE_ARTIST_CUES)
-    orig_is_male = (not orig_is_fem) and any(w in top_low for w in _MALE_ARTIST_CUES)
+    orig_is_fem, orig_is_male = _detect_orig_gender(top_low)
 
     picked: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -479,7 +496,8 @@ def find_local_song(root: Path, query: str) -> Path | None:
 def download_bili_audio_wav44k(bvid: str, ffmpeg_bin: str = "") -> bytes:
     """拉取 B 站 DASH 纯音频流并用 ffmpeg 解码为 44.1kHz 立体声 WAV。"""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    vreq = urllib.request.Request(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}", headers=_BILI_HEADERS)
+    hdr = _get_bili_headers()
+    vreq = urllib.request.Request(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}", headers=hdr)
     with opener.open(vreq, timeout=10.0) as resp:
         vdata = json.loads(resp.read().decode("utf-8", errors="replace"))
     cid = (vdata.get("data") or {}).get("cid")
@@ -487,7 +505,7 @@ def download_bili_audio_wav44k(bvid: str, ffmpeg_bin: str = "") -> bytes:
         raise RuntimeError(f"无法获取 B 站视频 cid ({bvid})")
     preq = urllib.request.Request(
         f"https://api.bilibili.com/x/player/playurl?bvid={bvid}&cid={cid}&fnval=16&try_look=1",
-        headers=_BILI_HEADERS,
+        headers=hdr,
     )
     with opener.open(preq, timeout=10.0) as resp:
         pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -509,7 +527,7 @@ def download_bili_audio_wav44k(bvid: str, ffmpeg_bin: str = "") -> bytes:
     last_err = ""
     for u in urls[:4]:
         try:
-            req = urllib.request.Request(u, headers=_BILI_HEADERS)
+            req = urllib.request.Request(u, headers=hdr)
             with opener.open(req, timeout=22.0) as resp:
                 raw_bytes = resp.read()
             if len(raw_bytes) > 16384:
@@ -1008,8 +1026,7 @@ def _search_bili_dual_route(query: str) -> tuple[list[dict[str, Any]], list[dict
         probe = select_bili_song_candidates(q_clean, orig_items, [])
         top_p = probe[0] if probe else None
         top_low = f"{q_clean} {top_p.get('title', '') if top_p else ''} {top_p.get('author', '') if top_p else ''}".lower()
-        is_fem = any(w in top_low for w in _FEMALE_ARTIST_CUES)
-        is_male = (not is_fem) and any(w in top_low for w in _MALE_ARTIST_CUES)
+        is_fem, is_male = _detect_orig_gender(top_low)
         if is_fem or (len(q_tokens) >= 2 and not is_male):
             return orig_items, []
 
@@ -1131,19 +1148,24 @@ def sing_song_sync(
     if (cdir / "vocal.wav").is_file() and (cdir / "inst.wav").is_file() and (cdir / "meta.json").is_file():
         try:
             meta_c = json.loads((cdir / "meta.json").read_text(encoding="utf-8"))
-            stems = {
-                "vocal_wav": (cdir / "vocal.wav").read_bytes(),
-                "inst_wav": (cdir / "inst.wav").read_bytes(),
-                "duration": float(meta_c.get("duration") or 24.0),
-                "title": str(meta_c.get("title") or q),
-                "source": str(meta_c.get("source") or "cache"),
-                "median_f0": float(meta_c.get("median_f0") or 0.0),
-                "suggested_pitch": int(meta_c.get("suggested_pitch") or 0),
-                "sep_engine": str(meta_c.get("sep_engine") or ""),
-                "cached": True,
-            }
-            os.utime(cdir, None)
-            _emit_prog(on_progress, 45, f"命中分离缓存《{stems['title'][:16]}》")
+            cached_title = str(meta_c.get("title") or q)
+            # 若历史缓存命中了后续拉黑的回响/坏源（如百万豪装录音棚），自动作废重拉干净原盘
+            if _is_bad_song_entry(cached_title.lower(), q.lower()):
+                stems = None
+            else:
+                stems = {
+                    "vocal_wav": (cdir / "vocal.wav").read_bytes(),
+                    "inst_wav": (cdir / "inst.wav").read_bytes(),
+                    "duration": float(meta_c.get("duration") or 24.0),
+                    "title": cached_title,
+                    "source": str(meta_c.get("source") or "cache"),
+                    "median_f0": float(meta_c.get("median_f0") or 0.0),
+                    "suggested_pitch": int(meta_c.get("suggested_pitch") or 0),
+                    "sep_engine": str(meta_c.get("sep_engine") or ""),
+                    "cached": True,
+                }
+                os.utime(cdir, None)
+                _emit_prog(on_progress, 45, f"命中分离缓存《{stems['title'][:16]}》")
         except Exception:
             stems = None
 

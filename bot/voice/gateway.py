@@ -151,6 +151,7 @@ def finish_audio_job(
 def get_audio_job_snapshot() -> dict:
     with _AUDIO_JOB_LOCK:
         snap = dict(_AUDIO_JOB)
+        has_audio = bool(_LAST_AUDIO_OUT.get("bytes"))
     st = float(snap.get("started_at") or 0.0)
     ft = float(snap.get("finished_at") or 0.0)
     if snap.get("state") == "running" and st > 0:
@@ -159,7 +160,7 @@ def get_audio_job_snapshot() -> dict:
         snap["elapsed_sec"] = round(ft - st, 1)
     else:
         snap["elapsed_sec"] = 0.0
-    snap["has_audio"] = bool(_LAST_AUDIO_OUT.get("bytes"))
+    snap["has_audio"] = has_audio
     return snap
 
 

@@ -2708,6 +2708,13 @@ class TestCore(unittest.TestCase):
         ]
         self.assertEqual(select_bili_song_candidates("十年", orig_sn, fem_sn)[0]["bvid"], "BV1RIGHT")
 
+        # 男原唱标题含“少女”等形容词不应误判为女原唱；郭富城等经典男歌手应识别为男原唱
+        from bot.voice.sing import _detect_orig_gender
+
+        self.assertEqual(_detect_orig_gender("周杰伦《晴天》致敬我的少女时代"), (False, True))
+        self.assertEqual(_detect_orig_gender("无损音质 郭富城《爱你》"), (False, True))
+        self.assertEqual(_detect_orig_gender("雨爱 - 杨丞琳"), (True, False))
+
         # 男原唱 + 歌名（如 "陈奕迅 白玫瑰"）应匹配张靓颖等专业女声翻唱，不再因标题不含“陈奕迅”而误退回男声原唱
         orig_bm = [
             {"bvid": "BV1EASONBM", "title": "陈奕迅《白玫瑰》【Hi-res】", "author": "JLRS", "duration": 243, "play": 2870000, "rank": 0, "music_zone": True},

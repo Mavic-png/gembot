@@ -2462,6 +2462,99 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_blank_wxgf_image_detection_and_recovery(self) -> None:
+        from bot.channels.wx4_channel import WX4DesktopChannel, _is_blank_wxgf_image
+
+        blank_lavc = b"\xff\xd8\xff\xfe\x00\x0fLavc63.1.102\x00" + b"\x11" * 200 + b"\x00" * 14 + b"\xff\xd9"
+        valid_jfif = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x33" * 200 + b"\x52\xa3\xff\xd9"
+        valid_lavc = b"\xff\xd8\xff\xfe\x00\x0fLavc63.1.102\x00" + b"\x22" * 200 + b"\xc7\xe9\xff\xd9"
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p_blank = root / "blank_lavc.jpg"
+            p_jfif = root / "valid_jfif.jpg"
+            p_lavc = root / "valid_lavc.jpg"
+            p_empty = root / "empty.jpg"
+            p_blank.write_bytes(blank_lavc)
+            p_jfif.write_bytes(valid_jfif)
+            p_lavc.write_bytes(valid_lavc)
+            p_empty.write_bytes(b"")
+
+            self.assertTrue(_is_blank_wxgf_image(p_blank))
+            self.assertTrue(_is_blank_wxgf_image(p_empty))
+            self.assertFalse(_is_blank_wxgf_image(p_jfif))
+            self.assertFalse(_is_blank_wxgf_image(p_lavc))
+
+            cfg = BotConfig(root_dir=root, wx4_listen_chats=["顶级被杀者"])
+            wx = WX4DesktopChannel(cfg)
+            wx._ensure_target_chat_sync = lambda _name: True  # type: ignore[method-assign]
+
+            class FakeChat:
+                _wxid = "room@chatroom"
+
+            # Case A: DB 解密出纯白 WXGF -> 删掉假白图 -> 通过 msg.capture 补救
+            cap_path = wx._incoming_img_dir / "cap_ok.jpg"
+            cap_path.write_bytes(valid_jfif)
+            bad_a = wx._incoming_img_dir / "bad_a.jpg"
+            bad_a.write_bytes(blank_lavc)
+
+            class FakeDownloaderA:
+                def download_image(self, wxid: str, local_id: int, save_dir: str = "", tier: str = "best"):
+                    return str(bad_a)
+
+            class FakeMsgCap:
+                local_id = 101
+
+                def capture(self, save_dir: str = "") -> str:
+                    return str(cap_path)
+
+            wx._media_downloader = FakeDownloaderA()
+            imgs_a, auds_a = asyncio.run(wx._extract_incoming_media(FakeMsgCap(), FakeChat(), "image", "顶级被杀者"))
+            self.assertEqual((imgs_a, auds_a), ([cap_path], []))
+            self.assertFalse(bad_a.exists())
+
+            # Case B: 无 capture 时，tier="mid" 仍纯白自动清理，继续回退 tier="thumb" 成功补救
+            bad_b = wx._incoming_img_dir / "bad_b.jpg"
+            bad_mid = wx._incoming_img_dir / "bad_mid.jpg"
+            good_thumb = wx._incoming_img_dir / "good_thumb.jpg"
+            bad_b.write_bytes(blank_lavc)
+            bad_mid.write_bytes(blank_lavc)
+            good_thumb.write_bytes(valid_jfif)
+            tiers_tried: list[str] = []
+
+            class FakeDownloaderB:
+                def download_image(self, wxid: str, local_id: int, save_dir: str = "", tier: str = "best"):
+                    tiers_tried.append(tier)
+                    if tier == "mid":
+                        return str(bad_mid)
+                    if tier == "thumb":
+                        return str(good_thumb)
+                    return str(bad_b)
+
+            class FakeMsgNoCap:
+                local_id = 102
+
+            wx._media_downloader = FakeDownloaderB()
+            imgs_b, auds_b = asyncio.run(wx._extract_incoming_media(FakeMsgNoCap(), FakeChat(), "image", "顶级被杀者"))
+            self.assertEqual((imgs_b, auds_b), ([good_thumb], []))
+            self.assertEqual(tiers_tried, ["best", "mid", "thumb"])
+            self.assertFalse(bad_b.exists())
+            self.assertFalse(bad_mid.exists())
+
+            # Case C: capture 与缩略图都不可用时，宁可返回空也不把假白图喂给模型
+            bad_c = wx._incoming_img_dir / "bad_c.jpg"
+            bad_c.write_bytes(blank_lavc)
+
+            class FakeDownloaderC:
+                def download_image(self, wxid: str, local_id: int, save_dir: str = "", tier: str = "best"):
+                    bad_c.write_bytes(blank_lavc)
+                    return str(bad_c)
+
+            wx._media_downloader = FakeDownloaderC()
+            imgs_c, auds_c = asyncio.run(wx._extract_incoming_media(FakeMsgNoCap(), FakeChat(), "image", "顶级被杀者"))
+            self.assertEqual((imgs_c, auds_c), ([], []))
+            self.assertFalse(bad_c.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -343,6 +343,34 @@ def _find_at_popup_item(win: Any, who: str, max_depth: int = 6) -> Any:
     return hit[0]
 
 
+def _is_blank_wxgf_image(path: Path) -> bool:
+    """检测 PC 微信 4.x WXGF 双层透明图错解导致的纯白/纯色异常帧（std<2.0 或 Lavc 零尾空白 JPEG）。"""
+    try:
+        raw = path.read_bytes()
+    except Exception:
+        return False
+    if not raw:
+        return True
+    # 1) 优先用 Pillow 精确校验像素标准差（全白/全黑/单色画布 stddev 接近 0，正常白底黑字表情包 stddev > 15）
+    try:
+        from PIL import Image, ImageStat
+
+        with Image.open(path) as im:
+            rgb = im.convert("RGB")
+            rgb.thumbnail((160, 160))
+            st = ImageStat.Stat(rgb)
+            return max(st.stddev) < 2.0
+    except Exception:
+        pass
+    # 2) 无 Pillow 时的零依赖字节指纹兜底（ffmpeg Lavc 解码纯白透明层 JPEG 的典型特征）
+    return (
+        raw[:2] == b"\xff\xd8"
+        and b"Lavc" in raw[:48]
+        and raw.endswith(b"\x00" * 8 + b"\xff\xd9")
+        and len(raw) < 32000
+    )
+
+
 def _chat_name_matches(cur: str | None, target: str) -> bool:
     """严格比对当前微信聊天窗口名与目标会话名（允许忽略群名末尾人数括号，拒绝模糊子串误发）。"""
     c = _GROUP_COUNT_TAIL_RE.sub("", (cur or "").strip()).strip()
@@ -909,6 +937,62 @@ class WX4DesktopChannel(BaseChannel):
         saved = md.download_image(wxid, int(local_id), save_dir=str(self._incoming_img_dir))
         return Path(saved) if (saved and Path(saved).exists()) else None
 
+    def _download_db_image_thumb_sync(self, wxid: str, local_id: int) -> Path | None:
+        """当 WXGF 原图错解成纯白透明层时，尝试拉取同消息的原生非透明层级/JFIF 缩略图 (_t.dat) 兜底。"""
+        import inspect
+
+        md = self._ensure_media_downloader()
+        if md is None or not wxid:
+            return None
+
+        def _accept_or_clean(saved: Any) -> Path | None:
+            if not saved:
+                return None
+            sp = Path(saved)
+            if not sp.is_file():
+                return None
+            if _is_blank_wxgf_image(sp):
+                sp.unlink(missing_ok=True)
+                return None
+            return sp
+
+        try:
+            sig = inspect.signature(md.download_image)
+            if "tier" in sig.parameters:
+                for tier in ("mid", "thumb"):
+                    try:
+                        ok = _accept_or_clean(
+                            md.download_image(wxid, int(local_id), save_dir=str(self._incoming_img_dir), tier=tier)
+                        )
+                        if ok is not None:
+                            return ok
+                    except Exception:
+                        pass
+            for kw in ("prefer_thumb", "thumbnail", "thumb", "only_thumb", "use_thumb"):
+                if kw in sig.parameters:
+                    try:
+                        ok = _accept_or_clean(
+                            md.download_image(
+                                wxid, int(local_id), save_dir=str(self._incoming_img_dir), **{kw: True}
+                            )
+                        )
+                        if ok is not None:
+                            return ok
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        for fn_name in ("download_image_thumb", "download_thumbnail", "download_thumb"):
+            fn = getattr(md, fn_name, None)
+            if callable(fn):
+                try:
+                    ok = _accept_or_clean(fn(wxid, int(local_id), save_dir=str(self._incoming_img_dir)))
+                    if ok is not None:
+                        return ok
+                except Exception:
+                    pass
+        return None
+
     def _download_db_voice_sync(self, wxid: str, local_id: int) -> Path | None:
         md = self._ensure_media_downloader()
         if md is None or not wxid or not hasattr(md, "download_voice"):
@@ -1043,12 +1127,21 @@ class WX4DesktopChannel(BaseChannel):
 
         if mtype == "image" and wxid and local_id is not None:
             img_waits = (0.25, 0.35, 0.5)
+            blank_hit = False
             for attempt in range(len(img_waits) + 1):
                 try:
                     p = await loop.run_in_executor(
                         None, lambda: self._download_db_image_sync(wxid, int(local_id))
                     )
                     if p is not None:
+                        if _is_blank_wxgf_image(p):
+                            logger.warning(
+                                "[wx4] 检测到 DB 解密图片为纯白异常帧 (WXGF 透明层错解): %s，自动切换高清补救...",
+                                p.name,
+                            )
+                            p.unlink(missing_ok=True)
+                            blank_hit = True
+                            break
                         vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_key))
                         self._prune_incoming_images(self._incoming_img_dir)
                         logger.info("[wx4] 已解密接收图片: %s", p.name)
@@ -1057,6 +1150,37 @@ class WX4DesktopChannel(BaseChannel):
                     logger.debug("[wx4] 图片解密尝试 %d 失败: %s", attempt + 1, exc)
                 if attempt < len(img_waits):
                     await asyncio.sleep(img_waits[attempt])
+            if blank_hit:
+                # 补救 1：直接截取 PC 微信已原生渲染出的聊天图片（高清全彩，彻底绕过 WXGF 双层错解）
+                if hasattr(msg, "capture"):
+                    try:
+                        async with self._ui_lock:
+                            def _cap_img() -> str | None:
+                                if chat_key:
+                                    self._ensure_target_chat_sync(chat_key)
+                                return msg.capture(save_dir=str(self._incoming_img_dir))
+
+                            saved = await self._run_ui(_cap_img, timeout=14.0, label="capture_image_fallback")
+                        if saved and Path(saved).is_file():
+                            cp = Path(saved)
+                            if _is_blank_wxgf_image(cp):
+                                cp.unlink(missing_ok=True)
+                            else:
+                                vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(cp, chat_key))
+                                self._prune_incoming_images(self._incoming_img_dir)
+                                logger.info("[wx4] 已通过微信窗口原生截图补救纯白 WXGF 图片: %s", cp.name)
+                                return [vis], []
+                    except Exception as exc:
+                        logger.debug("[wx4] WXGF 截图补救失败: %s", exc)
+                # 补救 2：回退同消息原生 JFIF 缩略图 (_t.dat)
+                th = await loop.run_in_executor(
+                    None, lambda: self._download_db_image_thumb_sync(wxid, int(local_id))
+                )
+                if th is not None:
+                    vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(th, chat_key))
+                    self._prune_incoming_images(self._incoming_img_dir)
+                    logger.info("[wx4] 已通过原生缩略图补救纯白 WXGF 图片: %s", th.name)
+                    return [vis], []
             return [], []
 
         if mtype == "video" and local_id is not None:
@@ -1306,6 +1430,9 @@ class WX4DesktopChannel(BaseChannel):
                 if lid is not None:
                     if looks_img:
                         p = await loop.run_in_executor(None, lambda: self._download_db_image_sync(wxid, lid))
+                        if p is not None and _is_blank_wxgf_image(p):
+                            p.unlink(missing_ok=True)
+                            p = await loop.run_in_executor(None, lambda: self._download_db_image_thumb_sync(wxid, lid))
                         if p is not None:
                             vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_name))
                             self._prune_incoming_images(self._incoming_img_dir)

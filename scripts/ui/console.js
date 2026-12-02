@@ -11,11 +11,11 @@ function setPill(dotId, textId, state, text) {
 }
 
 const _MODEL_META = {
-  "gemini-4-hydrogen": { label: "4-Hydrogen", hint: "最强推理" },
-  "gemini-4-neon": { label: "4-Neon", hint: "均衡主力" },
-  "gemini-4-carbon": { label: "4-Carbon", hint: "轻快对话" },
-  "gemini-4-argon": { label: "4-Argon", hint: "高速响应" },
-  "gemini-3.8-flash": { label: "3.8-Flash", hint: "省额轻量" },
+  "gemini-4-hydrogen": { label: "Gemini 4 Hydrogen", hint: "AGY" },
+  "gemini-4-neon": { label: "Gemini 4 Neon", hint: "AGY" },
+  "gemini-4-carbon": { label: "Gemini 4 Carbon", hint: "AGY" },
+  "gemini-4-argon": { label: "Gemini 4 Argon", hint: "AGY" },
+  "gemini-3.8-flash": { label: "Gemini 3.8 Flash", hint: "AGY" },
   "deepseek": { label: "DeepSeek", hint: "外置 API" },
 };
 
@@ -35,7 +35,7 @@ function renderModelControls(st) {
     ? `DS · ${ds.model || "deepseek-chat"}`
     : String(st.current_model || "").replace(/^gemini-/, "");
   $("modelDdVal").textContent = meta.label;
-  $("modelDdHint").textContent = isDs ? (ds.model || "deepseek-chat") : meta.hint;
+  $("modelDdHint").textContent = isDs ? (ds.model || "deepseek-chat") : `AGY · ${eff.toUpperCase()}`;
 
   document.querySelectorAll("#modelDdMenu .dd-opt[data-fam]").forEach((btn) => {
     const bf = btn.dataset.fam;

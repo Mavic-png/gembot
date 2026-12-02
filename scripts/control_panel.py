@@ -360,7 +360,7 @@ def _wake_existing_console() -> bool:
     import urllib.request
 
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    req = urllib.request.Request(f"http://127.0.0.1:{raw}/api/win/toggle", data=b"{}", method="POST")
+    req = urllib.request.Request(f"http://127.0.0.1:{raw}/api/win/show", data=b"{}", method="POST")
     try:
         with opener.open(req, timeout=1.2) as resp:
             return resp.status == 200
@@ -521,10 +521,14 @@ def main() -> None:
         def reveal(self) -> None:
             if os.name == "nt":
                 hwnd = int(self.winId())
+                u32 = ctypes.windll.user32
                 if not self.isVisible():
                     self.show()
-                ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE (触发 DWM 原生弹出动画)
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
+                u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                # 短暂置顶再恢复，绕过 Win11 跨进程 SetForegroundWindow 限制确保稳定弹到最前
+                u32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0003)  # HWND_TOPMOST | NOSIZE | NOMOVE
+                u32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0003)  # HWND_NOTOPMOST
+                u32.SetForegroundWindow(hwnd)
             else:
                 self.showNormal()
             self.raise_()

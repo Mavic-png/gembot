@@ -24,8 +24,16 @@ _WX_VAR_NICK_RE = re.compile(r'var\s+nickname\s*=\s*htmlDecode\("([^"]+)"\)|var\
 
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+_BILI_HEADERS = {
+    "User-Agent": _UA,
+    "Referer": "https://www.bilibili.com/",
+    "Origin": "https://www.bilibili.com",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Cookie": "buvid3=infoc",
+}
 
 
 def extract_first_url(text: str) -> str:
@@ -208,10 +216,10 @@ def _fetch_bilibili_hot_comments(aid: Any, opener: urllib.request.OpenerDirector
     try:
         req = urllib.request.Request(
             f"https://api.bilibili.com/x/v2/reply/main?type=1&oid={aid}&mode=3&ps=3",
-            headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+            headers=_BILI_HEADERS,
         )
         with opener.open(req, timeout=timeout) as resp:
-            payload = json.loads(_read_decoded_resp(resp, 32768))
+            payload = json.loads(_read_decoded_resp(resp, 65536))
         replies = ((payload.get("data") or {}).get("replies") or [])[:3]
         out: list[str] = []
         for r in replies:
@@ -231,12 +239,9 @@ def _fetch_bilibili_sync(url: str, timeout: float = 4.5) -> str:
         return ""
     query = f"bvid={bvid}" if bvid else f"aid={aid}"
     api_url = f"https://api.bilibili.com/x/web-interface/view?{query}"
-    req = urllib.request.Request(
-        api_url,
-        headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
-    )
+    req = urllib.request.Request(api_url, headers=_BILI_HEADERS)
     with opener.open(req, timeout=timeout) as resp:
-        payload = json.loads(_read_decoded_resp(resp, 65536))
+        payload = json.loads(_read_decoded_resp(resp, 262144))
     if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
         vdata = payload["data"]
         base_txt = format_bilibili_view(vdata)
@@ -307,13 +312,19 @@ def fetch_link_preview_sync(url: str, *, timeout: float = 4.5, proxy: str = "") 
     host = (urllib.parse.urlparse(clean_url).hostname or "").lower()
     try:
         if any(d in host for d in ("bilibili.com", "b23.tv")):
-            res = _fetch_bilibili_sync(clean_url, timeout=timeout)
-            if res:
-                return res
+            try:
+                res = _fetch_bilibili_sync(clean_url, timeout=timeout)
+                if res:
+                    return res
+            except Exception as exc_b:
+                logger.debug("[link] B站 API 抓取失败，降级抓网页元数据: %s", exc_b)
         if any(d in host for d in ("youtube.com", "youtu.be")):
-            res = _fetch_youtube_sync(clean_url, timeout=timeout, proxy=proxy)
-            if res:
-                return res
+            try:
+                res = _fetch_youtube_sync(clean_url, timeout=timeout, proxy=proxy)
+                if res:
+                    return res
+            except Exception as exc_y:
+                logger.debug("[link] YouTube oEmbed 失败，降级抓网页元数据: %s", exc_y)
         return _fetch_generic_page_sync(clean_url, timeout=timeout, proxy=proxy)
     except Exception as exc:
         logger.debug("[link] 抓取链接简介跳过 (%s): %s", host, exc)
@@ -357,10 +368,10 @@ def fetch_tldr_source_sync(url: str, *, timeout: float = 6.0, proxy: str = "", m
             q = f"bvid={bvid}" if bvid else f"aid={aid}"
             req = urllib.request.Request(
                 f"https://api.bilibili.com/x/web-interface/view?{q}",
-                headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+                headers=_BILI_HEADERS,
             )
             with opener.open(req, timeout=timeout) as resp:
-                data = (json.loads(_read_decoded_resp(resp, 131072)) or {}).get("data") or {}
+                data = (json.loads(_read_decoded_resp(resp, 262144)) or {}).get("data") or {}
             lines = [format_bilibili_view(data)] if data else []
             pages = [str(p.get("part") or "").strip() for p in (data.get("pages") or [])[:8] if isinstance(p, dict)]
             if len(pages) > 1:
@@ -369,7 +380,7 @@ def fetch_tldr_source_sync(url: str, *, timeout: float = 6.0, proxy: str = "", m
                 try:
                     treq = urllib.request.Request(
                         f"https://api.bilibili.com/x/tag/archive/tags?bvid={bvid}",
-                        headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+                        headers=_BILI_HEADERS,
                     )
                     with opener.open(treq, timeout=3.0) as tresp:
                         tdata = (json.loads(_read_decoded_resp(tresp, 32768)) or {}).get("data") or []

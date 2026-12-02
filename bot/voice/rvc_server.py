@@ -145,11 +145,20 @@ def init_rvc(model_path: str, voices_root: str) -> None:
     switch_weight_locked(model_path)
 
 
-def convert(wav_bytes: bytes, pitch: int, model_name: str = "", deesser: float | None = None) -> bytes:
+def convert(
+    wav_bytes: bytes,
+    pitch: int,
+    model_name: str = "",
+    deesser: float | None = None,
+    rms_mix: float = 1.0,
+    protect: float = 0.33,
+) -> bytes:
     import numpy as np, soundfile as sf
 
     target = resolve_model(model_name)
     audio_16k = decode_wav_to_16k(wav_bytes)
+    rm = max(0.0, min(1.0, float(rms_mix)))
+    pr = max(0.0, min(0.5, float(protect)))
     with LOCK:
         switch_weight_locked(target)
         audio_opt = VC.pipeline.pipeline(
@@ -167,9 +176,9 @@ def convert(wav_bytes: bytes, pitch: int, model_name: str = "", deesser: float |
             3,
             VC.tgt_sr,
             0,
-            1.0,
+            rm,
             VC.version,
-            0.33,
+            pr,
             None,
         )
         tgt_sr = int(VC.tgt_sr)
@@ -184,6 +193,28 @@ def convert(wav_bytes: bytes, pitch: int, model_name: str = "", deesser: float |
     buf = io.BytesIO()
     sf.write(buf, audio, tgt_sr, format="WAV")
     return buf.getvalue()
+
+
+def estimate_f0(wav_bytes: bytes) -> dict:
+    """使用常驻 RMVPE 快速测人声干声中位音高（供 Roformer 分离后的男/女声自动判断）。"""
+    import numpy as np
+
+    med_f0, v_ratio = 0.0, 0.0
+    if SHARED_RMVPE is not None:
+        a16 = decode_wav_to_16k(wav_bytes)
+        with LOCK:
+            f0 = np.asarray(SHARED_RMVPE.infer_from_audio(a16, thred=0.03), dtype=np.float32)
+        voiced = f0[(f0 >= 55.0) & (f0 <= 950.0)]
+        v_ratio = float(voiced.size / max(1, f0.size))
+        if voiced.size >= 8:
+            med_f0 = float(np.median(voiced))
+    sugg_pitch = 12 if (55.0 < med_f0 < 205.0) else 0
+    return {
+        "ok": True,
+        "median_f0": round(med_f0, 1),
+        "voiced_ratio": round(v_ratio, 3),
+        "suggested_pitch": sugg_pitch,
+    }
 
 
 def _uvr5_weight_path(name: str) -> str:
@@ -312,6 +343,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path.startswith("/f0"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(length)
+                res = estimate_f0(data)
+                self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
+            except Exception as exc:
+                self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
         if self.path.startswith("/separate"):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -334,7 +374,11 @@ class Handler(BaseHTTPRequestHandler):
             model_name = (qs.get("model") or [""])[0]
             ds_raw = (qs.get("deesser") or [""])[0]
             ds = float(ds_raw) if ds_raw else None
-            out = convert(data, pitch, model_name=model_name, deesser=ds)
+            rm_raw = (qs.get("rms_mix") or [""])[0]
+            pr_raw = (qs.get("protect") or [""])[0]
+            rm = float(rm_raw) if rm_raw else 1.0
+            pr = float(pr_raw) if pr_raw else 0.33
+            out = convert(data, pitch, model_name=model_name, deesser=ds, rms_mix=rm, protect=pr)
             self._send(200, out, "audio/wav")
         except Exception as exc:
             self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")

@@ -698,6 +698,7 @@ def load_host_group_settings(root: Path | None = None) -> dict:
         "pat_reply_enabled": True,
         "split_reply": True,
         "voice_probability": 0.38,
+        "sing_sep_quality": "balanced",
         "image_gen_daily_limit": 3,
         "bili_surf_group": True,
         "bili_surf_dm": True,
@@ -1165,6 +1166,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 raw_pitch = req_obj.get("pitch")
                 pitch = None if raw_pitch is None else max(-12, min(12, int(raw_pitch)))
                 timbre, rvc_model = _resolve_sing_timbre(str(req_obj.get("timbre") or ""))
+                sep_quality = str(
+                    req_obj.get("sep_quality") or load_host_group_settings(ROOT_DIR).get("sing_sep_quality") or "balanced"
+                ).strip().lower()
+                if sep_quality not in {"balanced", "ultra"}:
+                    sep_quality = "balanced"
                 t0 = time.time()
                 from bot.voice.sing import sing_song_sync
 
@@ -1176,6 +1182,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                         pitch=pitch,
                         rvc_base="http://127.0.0.1:8141",
                         ffmpeg_bin=_find_ffmpeg() or "",
+                        sep_quality=sep_quality,
                     )
                 try:
                     from bot.usage_stats import record_voice_usage
@@ -1185,7 +1192,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     pass
                 print(
                     f"[host-gateway] /sing OK title={meta.get('title')} dur={meta.get('duration')}s "
-                    f"src={meta.get('source')} timbre={timbre} pitch={meta.get('pitch'):+d} ({time.time()-t0:.1f}s)",
+                    f"src={meta.get('source')} sep={meta.get('sep_engine') or sep_quality} "
+                    f"timbre={timbre} pitch={meta.get('pitch'):+d} ({time.time()-t0:.1f}s)",
                     flush=True,
                 )
                 hdrs = {
@@ -1195,6 +1203,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     "X-Sing-Duration": str(meta.get("duration") or ""),
                     "X-Sing-Pitch": str(meta.get("pitch") or 0),
                     "X-Sing-Timbre": _up.quote(timbre, safe=""),
+                    "X-Sing-Quality": sep_quality,
                 }
                 self._send(200, wav_bytes, "audio/wav", extra_headers=hdrs)
             except Exception as exc:

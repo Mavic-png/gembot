@@ -509,6 +509,7 @@ _GROUP_DEFAULTS = {
     "pat_reply_enabled": True,
     "split_reply": True,
     "voice_probability": 0.38,
+    "sing_sep_quality": "balanced",
     "image_gen_daily_limit": 3,
     "bili_surf_group": True,
     "bili_surf_dm": True,
@@ -579,6 +580,10 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
         cur["split_reply"] = bool(patch["split_reply"])
     if "voice_probability" in patch:
         cur["voice_probability"] = max(0.0, min(1.0, round(float(patch["voice_probability"]), 2)))
+    if "sing_sep_quality" in patch:
+        sq = str(patch["sing_sep_quality"]).strip().lower()
+        if sq in ("balanced", "ultra"):
+            cur["sing_sep_quality"] = sq
     if "image_gen_daily_limit" in patch:
         cur["image_gen_daily_limit"] = max(0, min(50, int(patch["image_gen_daily_limit"])))
     if "bili_surf_group" in patch:

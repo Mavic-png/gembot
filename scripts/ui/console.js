@@ -266,6 +266,10 @@ function renderGroupSettings(gs) {
   $("chimeHint").textContent = chHints[chLv] || chHints.medium;
   $("togPat").classList.toggle("on", gs.pat_reply_enabled !== false);
   $("togSplit").classList.toggle("on", gs.split_reply !== false);
+  const sq = gs.sing_sep_quality === "ultra" ? "ultra" : "balanced";
+  document.querySelectorAll("#singQualitySeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.sq === sq);
+  });
   const lim = Number(gs.image_gen_daily_limit ?? 3);
   const ovCount = Object.keys(gs.group_overrides || {}).length;
   $("imgLimitBadge").textContent = (lim > 0 ? `${lim}张/天` : "已关") + (ovCount ? `·${ovCount}` : "");
@@ -329,6 +333,9 @@ $("grpVprobInput").addEventListener("keydown", (e) => {
 $("grpVprobInput").addEventListener("change", commitVprobInput);
 document.querySelectorAll("#grpChimeSeg .seg-btn").forEach((b) => {
   b.onclick = () => patchGroup({ group_chime_level: b.dataset.ch });
+});
+document.querySelectorAll("#singQualitySeg .seg-btn").forEach((b) => {
+  b.onclick = () => patchGroup({ sing_sep_quality: b.dataset.sq });
 });
 $("togPat").onclick = () => patchGroup({ pat_reply_enabled: !$("togPat").classList.contains("on") });
 $("togSplit").onclick = () => patchGroup({ split_reply: !$("togSplit").classList.contains("on") });

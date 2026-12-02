@@ -2636,6 +2636,38 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_sing_roformer_quality_settings_and_cache(self) -> None:
+        import sys as _sys
+        from bot.voice.gateway import load_host_group_settings
+        from bot.voice.roformer_sep import resolve_roformer_models
+        from bot.voice.sing import _song_cache_key
+
+        if str(Path(__file__).resolve().parents[1] / "scripts") not in _sys.path:
+            _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import control_ops
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            self.assertEqual(control_ops.get_group_settings(root)["sing_sep_quality"], "balanced")
+            ok, _msg, gs = control_ops.save_group_settings({"sing_sep_quality": "ultra"}, root=root)
+            self.assertTrue(ok)
+            self.assertEqual(gs["sing_sep_quality"], "ultra")
+            self.assertEqual(load_host_group_settings(root)["sing_sep_quality"], "ultra")
+            # 非法值保持原样不被破坏
+            _, _, gs2 = control_ops.save_group_settings({"sing_sep_quality": "invalid_mode"}, root=root)
+            self.assertEqual(gs2["sing_sep_quality"], "ultra")
+
+        k_bal = _song_cache_key("GAI 兰花草", "balanced")
+        k_ult = _song_cache_key("GAI 兰花草", "ultra")
+        self.assertTrue(k_bal.startswith("v2_balanced_"))
+        self.assertTrue(k_ult.startswith("v2_ultra_"))
+        self.assertNotEqual(k_bal, k_ult)
+        info_b = resolve_roformer_models("balanced")
+        info_u = resolve_roformer_models("ultra")
+        self.assertEqual(info_b["quality"], "balanced")
+        self.assertEqual(info_u["quality"], "ultra")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -534,8 +534,30 @@ def _light_vocal_reverb(mono: Any, sr: int, wet: float = 0.12) -> Any:
     return (x * (1.0 - wet * 0.3) + rev * wet).astype(np.float32)
 
 
+def _shape_sing_eq(v_mono: Any, i_mono: Any, sr: int) -> tuple[Any, Any]:
+    """微信绿条人声清晰度整形：人声去 95Hz 低频嗡声 + 2.4~5kHz 咬字提亮，伴奏同频段轻让位防发糊。"""
+    import numpy as np
+
+    v = np.asarray(v_mono, dtype=np.float32)
+    i = np.asarray(i_mono, dtype=np.float32)
+    if v.size < 256 or sr < 16000:
+        return v, i
+    try:
+        from scipy.signal import butter, sosfiltfilt
+
+        hp = butter(2, 95.0, btype="highpass", fs=sr, output="sos")
+        v = sosfiltfilt(hp, v).astype(np.float32)
+        bp_v = butter(2, [2400.0, min(5200.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
+        v = (v + 0.30 * sosfiltfilt(bp_v, v)).astype(np.float32)
+        bp_i = butter(2, [1800.0, min(4200.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
+        i = (i - 0.24 * sosfiltfilt(bp_i, i)).astype(np.float32)
+    except Exception:
+        pass
+    return v, i
+
+
 def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes | None = None) -> bytes:
-    """将 RVC 换声后的主唱干声与原伴奏响度对齐、加轻混响、伴奏轻闪避并淡入淡出输出 WAV。"""
+    """将 RVC 换声后的主唱干声与原伴奏做清晰度 EQ、响度对齐、极轻氛围、伴奏让位并淡入淡出输出 WAV。"""
     import numpy as np
 
     voc, sr_v = read_wav_pcm(rvc_vocal_wav)
@@ -551,21 +573,22 @@ def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes
         return rvc_vocal_wav
     v_mono = v_mono[:n]
     i_mono = i_mono[:n]
+    v_mono, i_mono = _shape_sing_eq(v_mono, i_mono, sr)
 
-    # 对齐主唱响度到原人声响度（或稳健目标值），并稍微压低伴奏凸显清晰歌词（适配微信绿条 SILK 压缩）
+    # 对齐主唱响度到原人声响度（或稳健目标值），伴奏适度让位凸显清晰歌词（适配微信绿条 SILK 压缩）
     v_rms = float(np.sqrt(np.mean(v_mono[np.abs(v_mono) > 0.015] ** 2))) if np.any(np.abs(v_mono) > 0.015) else 0.1
     i_rms = float(np.sqrt(np.mean(i_mono ** 2))) + 1e-6
-    target_v_rms = 0.20
+    target_v_rms = 0.21
     if orig_vocal_wav:
         ov, _ = read_wav_pcm(orig_vocal_wav)
         om = ov.mean(axis=1)
         if np.any(np.abs(om) > 0.015):
-            target_v_rms = float(np.clip(np.sqrt(np.mean(om[np.abs(om) > 0.015] ** 2)), 0.14, 0.28))
+            target_v_rms = float(np.clip(np.sqrt(np.mean(om[np.abs(om) > 0.015] ** 2)), 0.15, 0.28))
 
     v_scaled = v_mono * min(2.4, target_v_rms / max(v_rms, 1e-4))
-    v_wet = _light_vocal_reverb(v_scaled, sr, wet=0.12)
-    # 伴奏响度控制在主唱的 ~58%（约 -4.5dB，既保留饱满旋律，又让微信语音条里人声极其清晰）
-    i_gain = min(1.0, (target_v_rms * 0.58) / i_rms)
+    v_wet = _light_vocal_reverb(v_scaled, sr, wet=0.04)
+    # 伴奏响度控制在主唱的 ~52%（既保留饱满旋律，又保证微信单声道绿条人声清澈不糊）
+    i_gain = min(1.0, (target_v_rms * 0.52) / i_rms)
     mix = v_wet + i_mono * i_gain
 
     # 开头 0.35s 淡入 + 结尾 0.90s 平滑淡出
@@ -583,7 +606,82 @@ def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes
     return write_wav_pcm(mix, sr)
 
 
-def _call_rvc_separate(wav_bytes: bytes, *, rvc_base: str = "http://127.0.0.1:8141", dereverb: bool = True) -> dict[str, Any]:
+def _call_rvc_f0(vocal_wav: bytes, *, rvc_base: str = "http://127.0.0.1:8141") -> dict[str, Any]:
+    url = f"{rvc_base.rstrip('/')}/f0"
+    req = urllib.request.Request(url, data=vocal_wav, headers={"Content-Type": "audio/wav"}, method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=15.0) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if d.get("ok"):
+            return {
+                "median_f0": float(d.get("median_f0") or 0.0),
+                "voiced_ratio": float(d.get("voiced_ratio") or 0.0),
+                "suggested_pitch": int(d.get("suggested_pitch") or 0),
+            }
+    except Exception:
+        pass
+    return {"median_f0": 0.0, "voiced_ratio": 0.0, "suggested_pitch": 0}
+
+
+def _call_roformer_separate(
+    wav_bytes: bytes,
+    *,
+    sep_quality: str = "balanced",
+    rvc_base: str = "http://127.0.0.1:8141",
+    dereverb: bool = True,
+) -> dict[str, Any] | None:
+    """优先调用本地 SOTA Roformer（BS-Roformer / Kim Mel-Band + Anvuew 去混响），不可用时返回 None 回退 UVR5。"""
+    from .roformer_sep import resolve_roformer_models
+
+    info = resolve_roformer_models(sep_quality)
+    if not info.get("ready"):
+        return None
+    worker = Path(__file__).with_name("roformer_sep.py")
+    if not worker.is_file():
+        return None
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory(prefix="sing_rof_") as td:
+        in_p = Path(td) / "in.wav"
+        voc_p = Path(td) / "vocal.wav"
+        ins_p = Path(td) / "inst.wav"
+        in_p.write_bytes(wav_bytes)
+        cmd = [
+            str(info["runtime"]),
+            str(worker),
+            "--in", str(in_p),
+            "--out-vocal", str(voc_p),
+            "--out-inst", str(ins_p),
+            "--quality", str(info["quality"]),
+        ]
+        if not dereverb:
+            cmd.append("--no-dereverb")
+        proc = subprocess.run(cmd, capture_output=True, timeout=95, check=False, creationflags=flags)
+        if proc.returncode != 0 or not voc_p.is_file() or not ins_p.is_file():
+            return None
+        voc_bytes = voc_p.read_bytes()
+        ins_bytes = ins_p.read_bytes()
+    f0_info = _call_rvc_f0(voc_bytes, rvc_base=rvc_base)
+    return {
+        "vocal_wav": voc_bytes,
+        "inst_wav": ins_bytes,
+        "median_f0": f0_info["median_f0"],
+        "voiced_ratio": f0_info["voiced_ratio"],
+        "suggested_pitch": f0_info["suggested_pitch"],
+        "sep_engine": f"roformer:{info['quality']}:{Path(info['vocal_ckpt']).stem}",
+    }
+
+
+def _call_rvc_separate(
+    wav_bytes: bytes,
+    *,
+    rvc_base: str = "http://127.0.0.1:8141",
+    dereverb: bool = True,
+    sep_quality: str = "balanced",
+) -> dict[str, Any]:
+    rof = _call_roformer_separate(wav_bytes, sep_quality=sep_quality, rvc_base=rvc_base, dereverb=dereverb)
+    if rof is not None:
+        return rof
     url = f"{rvc_base.rstrip('/')}/separate?dereverb={'1' if dereverb else '0'}"
     req = urllib.request.Request(url, data=wav_bytes, headers={"Content-Type": "audio/wav"}, method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -597,6 +695,7 @@ def _call_rvc_separate(wav_bytes: bytes, *, rvc_base: str = "http://127.0.0.1:81
         "median_f0": float(data.get("median_f0") or 0.0),
         "voiced_ratio": float(data.get("voiced_ratio") or 0.0),
         "suggested_pitch": int(data.get("suggested_pitch") or 0),
+        "sep_engine": "uvr5:hp5",
     }
 
 
@@ -605,10 +704,18 @@ def _call_rvc_convert(
     *,
     pitch: int = 0,
     model: str = "",
-    deesser: float = 0.25,
+    deesser: float = 0.08,
+    rms_mix: float = 0.25,
+    protect: float = 0.45,
     rvc_base: str = "http://127.0.0.1:8141",
 ) -> bytes:
-    qs = urllib.parse.urlencode({"pitch": str(int(pitch)), "model": model, "deesser": f"{deesser:.2f}"})
+    qs = urllib.parse.urlencode({
+        "pitch": str(int(pitch)),
+        "model": model,
+        "deesser": f"{deesser:.2f}",
+        "rms_mix": f"{rms_mix:.2f}",
+        "protect": f"{protect:.2f}",
+    })
     url = f"{rvc_base.rstrip('/')}/convert?{qs}"
     req = urllib.request.Request(url, data=vocal_wav, headers={"Content-Type": "audio/wav"}, method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -616,9 +723,10 @@ def _call_rvc_convert(
         return resp.read()
 
 
-def _song_cache_key(query: str) -> str:
+def _song_cache_key(query: str, sep_quality: str = "balanced") -> str:
+    q = "ultra" if str(sep_quality or "").strip().lower() == "ultra" else "balanced"
     norm = re.sub(r"[\s《》「」“”\"'·\-_]+", "", (query or "").strip().lower())
-    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+    return f"v2_{q}_{hashlib.sha1(norm.encode('utf-8')).hexdigest()[:12]}"
 
 
 def _prune_song_cache(cache_root: Path, max_keep: int = 25) -> None:
@@ -629,9 +737,11 @@ def _prune_song_cache(cache_root: Path, max_keep: int = 25) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def _prepare_stems_from_bili(query: str, *, rvc_base: str, ffmpeg_bin: str) -> dict[str, Any]:
+def _prepare_stems_from_bili(
+    query: str, *, rvc_base: str, ffmpeg_bin: str, sep_quality: str = "balanced"
+) -> dict[str, Any]:
     orig_items = _bili_search_raw(query, limit=8)
-    fem_items = _bili_search_raw(f"{query} 女声翻唱", limit=8)
+    fem_items = _bili_search_raw(f"{query} 女声 翻唱", limit=8)
     cands = select_bili_song_candidates(query, orig_items, fem_items)
     if not cands:
         raise RuntimeError(f"B 站暂未搜到合适的《{query}》歌曲素材")
@@ -643,7 +753,7 @@ def _prepare_stems_from_bili(query: str, *, rvc_base: str, ffmpeg_bin: str) -> d
         try:
             full_wav = download_bili_audio_wav44k(cand["bvid"], ffmpeg_bin=ffmpeg_bin)
             cand_wav = slice_chorus_candidate(full_wav, cand_sec=46.0)
-            cur_sep = _call_rvc_separate(cand_wav, rvc_base=rvc_base, dereverb=True)
+            cur_sep = _call_rvc_separate(cand_wav, rvc_base=rvc_base, dereverb=True, sep_quality=sep_quality)
             chosen, sep_res = cand, cur_sep
             # 声学兜底：如果首个原唱实测是男声 (<205Hz)，而备选里存在女声翻唱，自动切女声翻唱素材！
             med_f0 = float(cur_sep.get("median_f0") or 0.0)
@@ -653,7 +763,7 @@ def _prepare_stems_from_bili(query: str, *, rvc_base: str, ffmpeg_bin: str) -> d
                     try:
                         fw2 = download_bili_audio_wav44k(fem_alt["bvid"], ffmpeg_bin=ffmpeg_bin)
                         cw2 = slice_chorus_candidate(fw2, cand_sec=46.0)
-                        sep2 = _call_rvc_separate(cw2, rvc_base=rvc_base, dereverb=True)
+                        sep2 = _call_rvc_separate(cw2, rvc_base=rvc_base, dereverb=True, sep_quality=sep_quality)
                         if float(sep2.get("median_f0") or 0.0) >= 205.0 or float(sep2.get("median_f0") or 0.0) > med_f0 + 35.0:
                             chosen, sep_res = fem_alt, sep2
                     except Exception:
@@ -675,6 +785,7 @@ def _prepare_stems_from_bili(query: str, *, rvc_base: str, ffmpeg_bin: str) -> d
         "source": f"bili:{chosen['bvid']}:{chosen.get('pick_kind', 'original')}",
         "median_f0": sep_res["median_f0"],
         "suggested_pitch": sep_res["suggested_pitch"],
+        "sep_engine": str(sep_res.get("sep_engine") or ""),
     }
 
 
@@ -686,9 +797,11 @@ def sing_song_sync(
     pitch: int | None = None,
     rvc_base: str = "http://127.0.0.1:8141",
     ffmpeg_bin: str = "",
+    sep_quality: str = "balanced",
 ) -> tuple[bytes, dict[str, Any]]:
-    """端到端翻唱入口：缓存/本地库/B站女声优先 → 完整乐句高潮 → RVC 换声 → 混伴奏 WAV。"""
+    """端到端翻唱入口：缓存/本地库/B站女声优先 → Roformer/UVR5分离 → 完整乐句高潮 → RVC 换声 → 清晰度混音。"""
     q = (query or "").strip()
+    sq = "ultra" if str(sep_quality or "").strip().lower() == "ultra" else "balanced"
     cache_root = root / "data" / "song_cache"
     cache_root.mkdir(parents=True, exist_ok=True)
     local_p: Path | None = None
@@ -697,7 +810,7 @@ def sing_song_sync(
         if local_p is not None:
             q = local_p.stem
         else:
-            cached = [d for d in cache_root.iterdir() if d.is_dir() and (d / "meta.json").is_file()]
+            cached = [d for d in cache_root.iterdir() if d.is_dir() and d.name.startswith("v2_") and (d / "meta.json").is_file()]
             if cached and random.random() < 0.45:
                 try:
                     q = str(json.loads((random.choice(cached) / "meta.json").read_text(encoding="utf-8")).get("query") or "")
@@ -708,7 +821,7 @@ def sing_song_sync(
     else:
         local_p = find_local_song(root, q)
 
-    cdir = cache_root / _song_cache_key(q)
+    cdir = cache_root / _song_cache_key(q, sq)
     stems: dict[str, Any] | None = None
     if (cdir / "vocal.wav").is_file() and (cdir / "inst.wav").is_file() and (cdir / "meta.json").is_file():
         try:
@@ -721,6 +834,7 @@ def sing_song_sync(
                 "source": str(meta_c.get("source") or "cache"),
                 "median_f0": float(meta_c.get("median_f0") or 0.0),
                 "suggested_pitch": int(meta_c.get("suggested_pitch") or 0),
+                "sep_engine": str(meta_c.get("sep_engine") or ""),
                 "cached": True,
             }
             os.utime(cdir, None)
@@ -732,16 +846,16 @@ def sing_song_sync(
         ins_p = local_p.with_name(f"{local_p.stem}_inst.wav")
         if voc_p.is_file() and ins_p.is_file():
             voc_t, ins_t, dur_s = trim_to_complete_phrases(voc_p.read_bytes(), ins_p.read_bytes())
-            stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": "local_stems", "median_f0": 0.0, "suggested_pitch": 0}
+            stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": "local_stems", "median_f0": 0.0, "suggested_pitch": 0, "sep_engine": "local_stems"}
         else:
             full_w = decode_file_to_wav44k(local_p, ffmpeg_bin=ffmpeg_bin)
             cand_w = slice_chorus_candidate(full_w, cand_sec=46.0)
-            sep = _call_rvc_separate(cand_w, rvc_base=rvc_base, dereverb=True)
+            sep = _call_rvc_separate(cand_w, rvc_base=rvc_base, dereverb=True, sep_quality=sq)
             voc_t, ins_t, dur_s = trim_to_complete_phrases(sep["vocal_wav"], sep["inst_wav"])
-            stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": f"local:{local_p.name}", "median_f0": sep["median_f0"], "suggested_pitch": sep["suggested_pitch"]}
+            stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": f"local:{local_p.name}", "median_f0": sep["median_f0"], "suggested_pitch": sep["suggested_pitch"], "sep_engine": str(sep.get("sep_engine") or "")}
 
     if stems is None:
-        stems = _prepare_stems_from_bili(q, rvc_base=rvc_base, ffmpeg_bin=ffmpeg_bin)
+        stems = _prepare_stems_from_bili(q, rvc_base=rvc_base, ffmpeg_bin=ffmpeg_bin, sep_quality=sq)
 
     if not stems.get("cached"):
         cdir.mkdir(parents=True, exist_ok=True)
@@ -751,14 +865,24 @@ def sing_song_sync(
             json.dumps({
                 "query": q, "title": stems["title"], "source": stems["source"],
                 "duration": stems["duration"], "median_f0": stems["median_f0"],
-                "suggested_pitch": stems["suggested_pitch"], "ts": time.time(),
+                "suggested_pitch": stems["suggested_pitch"],
+                "sep_quality": sq, "sep_engine": stems.get("sep_engine", ""),
+                "ts": time.time(),
             }, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         _prune_song_cache(cache_root, max_keep=25)
 
     use_pitch = int(pitch) if pitch is not None else int(stems.get("suggested_pitch") or 0)
-    rvc_voc = _call_rvc_convert(stems["vocal_wav"], pitch=use_pitch, model=rvc_model, deesser=0.25, rvc_base=rvc_base)
+    rvc_voc = _call_rvc_convert(
+        stems["vocal_wav"],
+        pitch=use_pitch,
+        model=rvc_model,
+        deesser=0.08,
+        rms_mix=0.25,
+        protect=0.45,
+        rvc_base=rvc_base,
+    )
     mixed = mix_singing_wav(rvc_voc, stems["inst_wav"], orig_vocal_wav=stems["vocal_wav"])
     out_meta = {
         "query": q,
@@ -768,6 +892,8 @@ def sing_song_sync(
         "pitch": use_pitch,
         "median_f0": stems["median_f0"],
         "rvc_model": rvc_model,
+        "sep_quality": sq,
+        "sep_engine": stems.get("sep_engine", ""),
         "cached": bool(stems.get("cached")),
     }
     return mixed, out_meta

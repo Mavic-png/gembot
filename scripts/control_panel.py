@@ -36,6 +36,7 @@ from control_ops import (
     set_relationship_override,
     synthesize_preview,
     test_deepseek_connection,
+    trigger_bili_share_now,
     trigger_vm_sync,
 )
 
@@ -282,6 +283,10 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 snap = get_bili_surf_snapshot(ROOT_DIR, refresh=True)
                 state.add_log(f"已刷新 B 站冲浪缓存：命中专属圈子 {len(snap.get('matched') or [])} 条，热搜 {len(snap.get('hot_words') or [])} 条。", "ok")
                 self._send_bytes(json.dumps({"ok": True, "bili": snap}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/bili/share_now":
+                ok, msg = trigger_bili_share_now(ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "warn")
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/bili/open_profile":
                 bp = ROOT_DIR / "config" / "bili_profile.json"
                 if bp.is_file():

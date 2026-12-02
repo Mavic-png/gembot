@@ -508,6 +508,10 @@ _GROUP_DEFAULTS = {
     "image_gen_daily_limit": 3,
     "bili_surf_group": True,
     "bili_surf_dm": True,
+    "bili_auto_share": True,
+    "bili_share_daily_limit": 2,
+    "bili_share_target": "",
+    "bili_share_at": "",
     "group_overrides": {},
     "updated_at": 0,
 }
@@ -558,6 +562,14 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
         cur["bili_surf_group"] = bool(patch["bili_surf_group"])
     if "bili_surf_dm" in patch:
         cur["bili_surf_dm"] = bool(patch["bili_surf_dm"])
+    if "bili_auto_share" in patch:
+        cur["bili_auto_share"] = bool(patch["bili_auto_share"])
+    if "bili_share_daily_limit" in patch:
+        cur["bili_share_daily_limit"] = max(1, min(3, int(patch["bili_share_daily_limit"])))
+    if "bili_share_target" in patch:
+        cur["bili_share_target"] = str(patch.get("bili_share_target") or "").strip()[:48]
+    if "bili_share_at" in patch:
+        cur["bili_share_at"] = str(patch.get("bili_share_at") or "").strip()[:32]
     if isinstance(patch.get("group_overrides"), dict):
         cleaned: dict[str, object] = {}
         for k, v in patch["group_overrides"].items():
@@ -893,6 +905,16 @@ def set_relationship_override(
     return True, f"已将「{subj}」的好感度调整为 {aff}/100（5 秒内自动同步到虚拟机）", snap
 
 
+def trigger_bili_share_now(root: Path = ROOT_DIR) -> tuple[bool, str]:
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if not port_open(gw_port):
+        return False, "宿主机网关 (:8142) 未运行，请先启动网关或氢基米。"
+    if _post_gateway_control({"action": "bili_share_now"}, root):
+        return True, "已通知虚拟机：约 5~10 秒内将刷一条新鲜 B 站视频发卡片并 @你！"
+    return False, "当前运行中的旧版网关尚未加载主动推视频接口，请先点一次「仅重启网关」。"
+
+
 def get_bili_surf_snapshot(root: Path = ROOT_DIR, *, refresh: bool = False) -> dict:
     import sys as _sys
 
@@ -903,9 +925,26 @@ def get_bili_surf_snapshot(root: Path = ROOT_DIR, *, refresh: bool = False) -> d
     prof = load_bili_profile(root)
     cache = fetch_bili_surf_sync(root) if refresh else load_bili_surf_cache(root)
     gs = get_group_settings(root)
+    env = read_dotenv(root)
+    admins = [x.strip() for x in (env.get("ADMIN_USERS") or "").split(",") if x.strip()]
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    vm_chats = ((_fetch_gateway_health(gw_port).get("vm_bot") or {}).get("chats") or []) if port_open(gw_port) else []
+    chats = [str(x).strip() for x in vm_chats if str(x).strip()] or [
+        x.strip() for x in (env.get("WX4_LISTEN_CHATS") or "").split(",") if x.strip()
+    ]
+    def_at = admins[0] if admins else "xw"
+    non_helper = [c for c in chats if c != "文件传输助手"]
+    groups = [c for c in non_helper if c != def_at]
+    def_target = groups[0] if groups else (non_helper[0] if non_helper else "顶级被杀者")
     return {
         "bili_surf_dm": bool(gs.get("bili_surf_dm", True)),
         "bili_surf_group": bool(gs.get("bili_surf_group", True)),
+        "bili_auto_share": bool(gs.get("bili_auto_share", True)),
+        "bili_share_daily_limit": int(gs.get("bili_share_daily_limit", 2)),
+        "bili_share_target": str(gs.get("bili_share_target") or ""),
+        "bili_share_at": str(gs.get("bili_share_at") or ""),
+        "default_target": def_target,
+        "default_at": def_at,
         "circles": [str(c.get("name") or "") for c in (prof.get("circles") or []) if isinstance(c, dict) and c.get("name")],
         "fav_up_count": len(prof.get("favorite_ups") or []),
         "matched": list(cache.get("matched") or [])[:8],

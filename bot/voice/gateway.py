@@ -46,6 +46,7 @@ _CHAT_CFG: dict[str, str] | None = None
 _VM_HB_LOCK = threading.Lock()
 _VM_HB: dict = {"ts": 0.0, "channel": "", "chats": [], "ip": ""}
 _VM_SYNC_TOKEN: int = 0
+_BILI_SHARE_NOW_TOKEN: int = 0
 _REL_LOCK = threading.Lock()
 
 
@@ -199,6 +200,18 @@ def trigger_vm_sync_token() -> int:
 def get_vm_sync_token() -> int:
     with _VM_HB_LOCK:
         return _VM_SYNC_TOKEN
+
+
+def trigger_bili_share_now_token() -> int:
+    global _BILI_SHARE_NOW_TOKEN
+    with _VM_HB_LOCK:
+        _BILI_SHARE_NOW_TOKEN = max(_BILI_SHARE_NOW_TOKEN + 1, int(time.time() * 1000))
+        return _BILI_SHARE_NOW_TOKEN
+
+
+def get_bili_share_now_token() -> int:
+    with _VM_HB_LOCK:
+        return _BILI_SHARE_NOW_TOKEN
 
 
 def _record_vm_heartbeat(ip: str, *, channel: str = "", chats: list[str] | None = None) -> None:
@@ -657,6 +670,10 @@ def load_host_group_settings(root: Path | None = None) -> dict:
         "image_gen_daily_limit": 3,
         "bili_surf_group": True,
         "bili_surf_dm": True,
+        "bili_auto_share": True,
+        "bili_share_daily_limit": 2,
+        "bili_share_target": "",
+        "bili_share_at": "",
         "updated_at": 0,
     }
     p = base / "config" / "group_settings.json"
@@ -687,6 +704,7 @@ def load_host_group_settings(root: Path | None = None) -> dict:
             if mode in {"on", "off"} and (exp == 0 or time.time() <= exp):
                 defaults["audio_mode"] = mode
     defaults["vm_sync_token"] = get_vm_sync_token()
+    defaults["bili_share_now_token"] = get_bili_share_now_token()
     defaults["rel_pending_count"] = len(load_relationships_cache(base).get("pending_edits") or [])
     return defaults
 
@@ -917,6 +935,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     tok = trigger_vm_sync_token()
                     print(f"[host-gateway] 已下发虚拟机远程代码同步指令 token={tok}", flush=True)
                     body = json.dumps({"ok": True, "token": tok, "message": "已通知虚拟机拉取最新代码并重启（约 5 秒内自动执行，无需在微信发 /update）。"}, ensure_ascii=False).encode("utf-8")
+                    self._send(200, body, "application/json")
+                    return
+                if act == "bili_share_now":
+                    tok = trigger_bili_share_now_token()
+                    print(f"[host-gateway] 已下发主动推 B 站视频指令 token={tok}", flush=True)
+                    body = json.dumps({"ok": True, "token": tok, "message": "已通知虚拟机立刻刷一条新鲜 B 站视频发卡片并 @你（约 5~10 秒送达）。"}, ensure_ascii=False).encode("utf-8")
                     self._send(200, body, "application/json")
                     return
                 if act == "set_deepseek":

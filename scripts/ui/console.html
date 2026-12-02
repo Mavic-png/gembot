@@ -351,8 +351,25 @@
       </div>
       <p id="biliSub">按你的真实 B 站小圈子定期静默抓热门与热搜涨网感，聊天自然接梗不刷屏。</p>
       <div class="bili-togs">
-        <button class="tog-btn on" id="togBiliDm">私聊网感：开</button>
-        <button class="tog-btn on" id="togBiliGrp">群聊网感：开</button>
+        <button class="tog-btn on" id="togBiliDm">私聊 B站网感：开</button>
+        <button class="tog-btn on" id="togBiliGrp">群聊 B站网感：开</button>
+      </div>
+      <div class="bili-share-box">
+        <div class="bili-share-head">
+          <button class="tog-btn on" id="togBiliAutoShare">主动 @我 推视频：开</button>
+          <div class="g-seg c3 bili-lim-seg" id="biliLimSeg">
+            <button class="seg-btn" data-lim="1">1条/天</button>
+            <button class="seg-btn active" data-lim="2">2条/天</button>
+            <button class="seg-btn" data-lim="3">3条/天</button>
+          </div>
+        </div>
+        <div class="bili-share-row">
+          <input type="text" id="biliTargetInput" placeholder="推送群/私聊（默认监听群）" />
+          <input type="text" id="biliAtInput" placeholder="@昵称" style="flex:0 0 92px" />
+          <button class="m-btn" id="biliShareSaveBtn" style="flex:0 0 54px">保存</button>
+          <button class="m-btn primary" id="biliShareNowBtn" style="flex:0 0 112px">✦ 发一条试试</button>
+        </div>
+        <div class="bili-share-hint">09:00–23:00 白天限量发封面卡片 + 真 @你安利，深夜免打扰（点「发一条试试」可随时测试）</div>
       </div>
       <span class="field-lbl" id="biliCircleHead">已提取的小圈子画像</span>
       <div class="bili-tags" id="biliCircles"></div>

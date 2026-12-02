@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import io
 import json
 import logging
 import threading
 import time
 import urllib.request
+import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from .link_preview import _UA, _fmt_count
+from .link_preview import _UA, _fetch_bilibili_sync, _fmt_count
 
 logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
@@ -119,6 +122,15 @@ def _http_get_json(url: str, *, proxy: str = "", timeout: float = 6.5) -> dict[s
         return json.loads(resp.read(524288).decode("utf-8", errors="replace"))
 
 
+def _normalize_pic_url(raw_pic: Any) -> str:
+    pic = str(raw_pic or "").strip()
+    if pic.startswith("//"):
+        return "https:" + pic
+    if pic.startswith("http://"):
+        return "https://" + pic[7:]
+    return pic
+
+
 def _normalize_pop_item(raw: dict[str, Any]) -> dict[str, Any]:
     bvid = str(raw.get("bvid") or "").strip()
     stat = raw.get("stat") or {}
@@ -130,6 +142,7 @@ def _normalize_pop_item(raw: dict[str, Any]) -> dict[str, Any]:
         "views": _fmt_count(stat.get("view")),
         "view_num": int(stat.get("view") or 0),
         "desc": str(raw.get("desc") or "").strip()[:100],
+        "pic": _normalize_pic_url(raw.get("pic")),
         "url": f"https://www.bilibili.com/video/{bvid}" if bvid else "",
     }
 
@@ -259,12 +272,230 @@ def pick_bili_recommendations(
     return pool[:6], list(cache.get("hot_words") or [])[:6]
 
 
-class BiliSurfScheduler:
-    """后台静默刷 B 站调度器：定时刷新本地冲浪缓存，零大模型 Token 消耗。"""
+_CARD_FONTS_REG = (
+    Path(r"C:\Windows\Fonts\msyh.ttc"),
+    Path(r"C:\Windows\Fonts\simhei.ttf"),
+    Path(r"C:\Windows\Fonts\simsun.ttc"),
+)
 
-    def __init__(self, root: Path, *, proxy: str = "") -> None:
+
+def _load_card_font(size: int):
+    from PIL import ImageFont
+
+    for fp in _CARD_FONTS_REG:
+        if fp.is_file():
+            try:
+                return ImageFont.truetype(str(fp), size=size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _wrap_px(draw: Any, text: str, font: Any, max_w: int, max_lines: int = 2) -> list[str]:
+    s = " ".join((text or "").split())
+    if not s:
+        return [""]
+    lines: list[str] = []
+    cur = ""
+    for i, ch in enumerate(s):
+        cand = cur + ch
+        if cur and draw.textlength(cand, font=font) > max_w:
+            if len(lines) + 1 >= max_lines:
+                while cur and draw.textlength(cur + "...", font=font) > max_w:
+                    cur = cur[:-1]
+                lines.append(cur + "...")
+                return lines
+            lines.append(cur)
+            cur = ch
+        else:
+            cur = cand
+    if cur and len(lines) < max_lines:
+        lines.append(cur)
+    return lines or [""]
+
+
+def _download_bili_cover(pic_url: str, *, proxy: str = "", timeout: float = 5.0) -> bytes:
+    url = _normalize_pic_url(pic_url)
+    if not url.startswith("http"):
+        return b""
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        if proxy
+        else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    )
+    req = urllib.request.Request(url, headers=_BILI_HEADERS)
+    with opener.open(req, timeout=timeout) as resp:
+        return resp.read(2 * 1024 * 1024)
+
+
+def render_bili_card_image(
+    video: dict[str, Any], out_dir: Path, *, proxy: str = ""
+) -> Path | None:
+    """用 Pillow 渲染高仿真微信 B 站分享卡片（封面缩略图 + 标题 + UP主/播放 + 粉色小电视底栏）。"""
+    try:
+        from PIL import Image, ImageDraw, ImageOps
+    except Exception:
+        return None
+    title = str(video.get("title") or "").strip()
+    if not title:
+        return None
+    out_dir.mkdir(parents=True, exist_ok=True)
+    w, pad = 580, 28
+    f_title = _load_card_font(28)
+    f_meta = _load_card_font(22)
+    f_foot = _load_card_font(20)
+
+    probe = ImageDraw.Draw(Image.new("RGB", (w, 100)))
+    t_lines = _wrap_px(probe, title, f_title, w - pad * 2, max_lines=2)
+    mid_y = 22 + len(t_lines) * 38 + 14
+    tw, th = 108, 94
+    div_y = mid_y + th + 16
+    foot_y = div_y + 13
+    h = foot_y + 28 + 16
+
+    img = Image.new("RGB", (w, h), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, w - 1, h - 1), outline=(235, 235, 235), width=1)
+
+    for idx, ln in enumerate(t_lines):
+        draw.text((pad, 22 + idx * 38), ln, font=f_title, fill=(25, 25, 25))
+
+    meta_max_w = w - pad * 2 - tw - 18
+    owner = str(video.get("owner") or "B站UP主").strip()
+    views = str(video.get("views") or "").strip()
+    meta1 = _wrap_px(draw, f"UP主：{owner}", f_meta, meta_max_w, max_lines=1)[0]
+    meta2_raw = f"播放：{views}" if views else f"分区：{video.get('tname') or '热门'}"
+    meta2 = _wrap_px(draw, meta2_raw, f_meta, meta_max_w, max_lines=1)[0]
+    draw.text((pad, mid_y + 6), meta1, font=f_meta, fill=(136, 136, 136))
+    draw.text((pad, mid_y + 44), meta2, font=f_meta, fill=(136, 136, 136))
+
+    tx, ty = w - pad - tw, mid_y
+    thumb: Any = None
+    pic_url = str(video.get("pic") or "").strip()
+    if pic_url:
+        try:
+            raw = _download_bili_cover(pic_url, proxy=proxy)
+            if raw:
+                with Image.open(io.BytesIO(raw)) as cov:
+                    thumb = ImageOps.fit(cov.convert("RGB"), (tw, th), method=Image.Resampling.LANCZOS)
+        except Exception as exc:
+            logger.debug("[bili] 封面下载失败，使用默认占位图: %s", exc)
+    if thumb is not None:
+        mask = Image.new("L", (tw * 4, th * 4), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, tw * 4 - 1, th * 4 - 1), radius=24, fill=255)
+        mask = mask.resize((tw, th), Image.Resampling.LANCZOS)
+        img.paste(thumb, (tx, ty), mask)
+    else:
+        draw.rounded_rectangle((tx, ty, tx + tw, ty + th), radius=6, fill=(251, 114, 153))
+        cx, cy = tx + tw // 2, ty + th // 2
+        draw.polygon([(cx - 10, cy - 14), (cx - 10, cy + 14), (cx + 15, cy)], fill=(255, 255, 255))
+
+    draw.line((pad, div_y, w - pad, div_y), fill=(238, 238, 238), width=1)
+    bx, by = pad, foot_y
+    badge = Image.new("RGBA", (112, 112), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(badge)
+    bd.rounded_rectangle((0, 0, 111, 111), radius=24, fill=(251, 114, 153, 255))
+    bd.line((36, 20, 48, 36), fill=(255, 255, 255, 255), width=8)
+    bd.line((76, 20, 64, 36), fill=(255, 255, 255, 255), width=8)
+    bd.rounded_rectangle((20, 36, 92, 88), radius=12, outline=(255, 255, 255, 255), width=8)
+    bd.rounded_rectangle((38, 52, 48, 66), radius=4, fill=(255, 255, 255, 255))
+    bd.rounded_rectangle((64, 52, 74, 66), radius=4, fill=(255, 255, 255, 255))
+    badge_s = badge.resize((28, 28), Image.Resampling.LANCZOS)
+    img.paste(badge_s, (bx, by), badge_s)
+    draw.text((bx + 36, by + 1), "哔哩哔哩", font=f_foot, fill=(136, 136, 136))
+
+    bv = str(video.get("bvid") or "card")[:16]
+    out_path = out_dir / f"bili_{bv}_{uuid.uuid4().hex[:6]}.png"
+    img.save(out_path, format="PNG")
+    for old in sorted((p for p in out_dir.iterdir() if p.is_file()), key=lambda x: x.stat().st_mtime, reverse=True)[20:]:
+        old.unlink(missing_ok=True)
+    return out_path
+
+
+def pick_unshared_bili_video(
+    root: Path,
+    sent_bvids: set[str],
+    *,
+    force_refresh: bool = False,
+    proxy: str = "",
+) -> dict[str, Any] | None:
+    """挑一条尚未分享过且最贴合用户小圈子的 B 站视频，并补充详情、热评与封面图。"""
+    cache = load_bili_surf_cache(root)
+    stale = (time.time() - float(cache.get("updated_at") or 0.0)) > 1800
+    if force_refresh or stale or (not cache.get("matched") and not cache.get("general")):
+        cache = fetch_bili_surf_sync(root, proxy=proxy)
+    pool = list(cache.get("matched") or []) + list(cache.get("general") or [])
+    chosen: dict[str, Any] | None = None
+    for v in pool:
+        bv = str(v.get("bvid") or "").strip()
+        if bv and bv not in sent_bvids:
+            chosen = dict(v)
+            break
+    if chosen is None and not force_refresh:
+        cache = fetch_bili_surf_sync(root, proxy=proxy)
+        for v in list(cache.get("matched") or []) + list(cache.get("general") or []):
+            bv = str(v.get("bvid") or "").strip()
+            if bv and bv not in sent_bvids:
+                chosen = dict(v)
+                break
+    if chosen is None:
+        return None
+    bvid = str(chosen.get("bvid") or "")
+    if not chosen.get("pic") and bvid:
+        try:
+            vd = _http_get_json(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}", proxy=proxy, timeout=4.5)
+            pic = _normalize_pic_url((vd.get("data") or {}).get("pic"))
+            if pic:
+                chosen["pic"] = pic
+        except Exception:
+            pass
+    try:
+        detail = _fetch_bilibili_sync(str(chosen.get("url") or ""), timeout=4.5)
+        if detail:
+            chosen["detail"] = detail
+    except Exception:
+        pass
+    return chosen
+
+
+def load_sent_bvids(memory: Any) -> list[str]:
+    if memory is None:
+        return []
+    try:
+        raw = json.loads(memory.get_kv("bili_shared_bvids") or "[]")
+        if isinstance(raw, list):
+            return [str(x) for x in raw if x]
+    except Exception:
+        pass
+    return []
+
+
+def record_sent_bvid(memory: Any, bvid: str) -> None:
+    if memory is None or not bvid:
+        return
+    cur = [x for x in load_sent_bvids(memory) if x != bvid]
+    cur.append(bvid)
+    memory.set_kv("bili_shared_bvids", json.dumps(cur[-150:], ensure_ascii=False))
+
+
+class BiliSurfScheduler:
+    """后台静默刷 B 站调度器：定时刷新冲浪缓存 + 白天限量主动分享好视频（深夜免打扰）。"""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        proxy: str = "",
+        memory: Any = None,
+        on_auto_share: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
+        get_share_config: Callable[[], dict[str, Any]] | None = None,
+    ) -> None:
         self.root = root
         self.proxy = proxy
+        self.memory = memory
+        self.on_auto_share = on_auto_share
+        self.get_share_config = get_share_config
+        self._started_at = time.time()
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
 
@@ -286,6 +517,43 @@ class BiliSurfScheduler:
                 pass
             self._task = None
 
+    async def _maybe_auto_share(self, now: datetime.datetime | None = None) -> bool:
+        if self.on_auto_share is None or self.memory is None:
+            return False
+        cfg = self.get_share_config() if self.get_share_config else {}
+        if not cfg.get("enabled", False):
+            return False
+        limit = max(0, min(5, int(cfg.get("daily_limit", 2))))
+        if limit <= 0:
+            return False
+        dt = now or datetime.datetime.now()
+        if not (9 <= dt.hour < 23):
+            return False
+        day_key = f"bili_share_day:{dt.strftime('%Y-%m-%d')}"
+        sent_today = int(self.memory.get_kv(day_key) or 0)
+        if sent_today >= limit:
+            return False
+        now_ts = dt.timestamp()
+        last_ts = float(self.memory.get_kv("bili_share_last_ts") or 0.0)
+        min_gap = 10800.0 if limit >= 3 else 12600.0
+        if last_ts > 0 and (now_ts - last_ts) < min_gap:
+            return False
+        if last_ts <= 0 and (now_ts - self._started_at) < 600.0:
+            return False
+        sent_set = set(load_sent_bvids(self.memory))
+        video = await asyncio.to_thread(
+            pick_unshared_bili_video, self.root, sent_set, force_refresh=False, proxy=self.proxy
+        )
+        if not video:
+            return False
+        ok = await self.on_auto_share(video)
+        if ok:
+            record_sent_bvid(self.memory, str(video.get("bvid") or ""))
+            self.memory.set_kv(day_key, str(sent_today + 1))
+            self.memory.set_kv("bili_share_last_ts", str(now_ts))
+            logger.info("[bili] 已自动安利视频 (%d/%d): 《%s》", sent_today + 1, limit, video.get("title", ""))
+        return bool(ok)
+
     async def _loop(self) -> None:
         while not self._stop.is_set():
             try:
@@ -303,6 +571,7 @@ class BiliSurfScheduler:
                             len(res.get("matched") or []),
                             len(res.get("hot_words") or []),
                         )
+                await self._maybe_auto_share()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

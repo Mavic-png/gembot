@@ -14,7 +14,11 @@ from .bili_surf import (
     BiliSurfScheduler,
     format_surf_prompt_hint,
     learn_from_bili_share,
+    load_sent_bvids,
     pick_bili_recommendations,
+    pick_unshared_bili_video,
+    record_sent_bvid,
+    render_bili_card_image,
 )
 from .channels import BaseChannel, create_channel
 from .commands import handle_command, is_admin_user
@@ -82,11 +86,22 @@ class BotApp:
             on_weather=self._send_morning_weather,
             on_subscription=self._send_subscription_update,
         )
-        self.bili_surf = BiliSurfScheduler(
-            config.root_dir, proxy=config.https_proxy or config.http_proxy
-        )
         self.bili_surf_group: bool = True
         self.bili_surf_dm: bool = True
+        self.bili_auto_share: bool = True
+        self.bili_share_daily_limit: int = 2
+        self.bili_share_target: str = ""
+        self.bili_share_at: str = ""
+        self.bili_surf = BiliSurfScheduler(
+            config.root_dir,
+            proxy=config.https_proxy or config.http_proxy,
+            memory=self.memory,
+            on_auto_share=self._send_bili_auto_share,
+            get_share_config=lambda: {
+                "enabled": self.bili_auto_share,
+                "daily_limit": self.bili_share_daily_limit,
+            },
+        )
         self.rate_limiter = GroupRateLimiter(
             config.group_rate_limit, config.group_rate_window, config.group_rate_cooldown
         )
@@ -102,6 +117,7 @@ class BotApp:
         self._last_group_sync_sig: str = ""
         self._last_group_updated_at: int = -1
         self._seen_sync_token: int | None = None
+        self._seen_bili_share_token: int | None = None
         self._rel_sync_lock = __import__("threading").Lock()
         self.memory_extractor = AutoMemoryExtractor(
             config,
@@ -333,6 +349,76 @@ class BotApp:
             return
         await self._send_morning_weather(msg.session_id, city, unlocked=True)
 
+    def _resolve_bili_share_dest(self) -> tuple[str, str]:
+        at_user = (self.bili_share_at or "").strip()
+        if not at_user and self.config.admin_users:
+            at_user = str(self.config.admin_users[0]).strip()
+        target = (self.bili_share_target or "").strip()
+        if not target:
+            chats = [str(c).strip() for c in (getattr(self.channel, "listen_chats", None) or self.config.wx4_listen_chats or []) if str(c).strip()]
+            groups = [c for c in chats if c != at_user and c != "文件传输助手"]
+            target = groups[0] if groups else (chats[0] if chats else at_user)
+        if target and at_user and target == at_user:
+            at_user = ""
+        return target, at_user
+
+    async def _send_bili_auto_share(self, video: dict | None = None, *, manual: bool = False) -> bool:
+        target, at_who = self._resolve_bili_share_dest()
+        if not target:
+            logger.warning("[bili] 主动推视频跳过：未配置目标群聊或私聊对象")
+            return False
+        proxy = self.config.https_proxy or self.config.http_proxy
+        chosen = dict(video) if isinstance(video, dict) else None
+        if chosen is None:
+            sent = set(load_sent_bvids(self.memory))
+            chosen = await asyncio.to_thread(
+                pick_unshared_bili_video, self.config.root_dir, sent, force_refresh=manual, proxy=proxy
+            )
+            if chosen is None and manual:
+                chosen = await asyncio.to_thread(
+                    pick_unshared_bili_video, self.config.root_dir, set(), force_refresh=True, proxy=proxy
+                )
+        if not chosen or not chosen.get("title"):
+            logger.warning("[bili] 主动推视频跳过：暂无可分享的新视频")
+            return False
+        card_dir = self.config.resolve_path("data/bili_cards")
+        card_path = await asyncio.to_thread(render_bili_card_image, chosen, card_dir, proxy=proxy)
+        detail = str(chosen.get("detail") or "").strip() or (
+            f"标题：{chosen.get('title')}\nUP主：{chosen.get('owner')}\n播放：{chosen.get('views')}\n简介：{chosen.get('desc')}"
+        )
+        circle = str(chosen.get("circle") or chosen.get("tname") or "热门")
+        sys_p = (
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人损友，自称“我”）。你刚才自己刷 B 站刷到了下面这条很对胃口的视频，顺手发到微信喊对方来看。\n"
+            "请结合视频内容或热评，写 1~2 句极其自然、有活人感的简短安利或吐槽（20~60字）：\n"
+            "- 像真朋友随手丢个视频喊你过来看一样，可以吐槽热评或亮点\n"
+            "- 不要复读完整视频标题，不要客服腔，不要自己加 @名字，不要自己附带网址（系统会自动发送卡片并补直链）"
+        )
+        reaction = ""
+        try:
+            res = await self.llm.generate(
+                system_prompt=sys_p,
+                history=[],
+                user_message=ChatMessage(role="user", content=f"命中圈子：{circle}\n{detail}", session_id=target),
+            )
+            reaction = clean_reply_text(res.text)
+            if at_who and reaction.startswith(f"@{at_who}"):
+                reaction = reaction[len(at_who) + 1 :].lstrip(" ，,：:")
+        except Exception as exc:
+            logger.warning("[bili] 主动安利文案生成失败，使用保底台词: %s", exc)
+        if not reaction:
+            reaction = f"刚刷到 {chosen.get('owner') or '这个UP'} 这期太有意思了，快来看两眼！"
+        url = str(chosen.get("url") or "").strip()
+        body = reaction if (not url or url in reaction) else f"{reaction}\n{url}"
+        async with self._lock_for(target):
+            if card_path is not None and card_path.is_file():
+                await self.channel.send_image(target, card_path)
+                await asyncio.sleep(0.4)
+            await self.channel.send_text_at(target, body, at_user=at_who)
+        record_sent_bvid(self.memory, str(chosen.get("bvid") or ""))
+        self.memory.add_message(target, "assistant", f"[分享B站视频《{chosen.get('title', '')}》] {reaction}")
+        logger.info("[bili] 已向 %s (at=%s) 发送视频卡片与安利：《%s》", target, at_who or "无", chosen.get("title", ""))
+        return True
+
     async def _handle_bili_browse(self, msg: IncomingMessage, query: str = "") -> None:
         proxy = self.config.https_proxy or self.config.http_proxy
         picks, hots = await asyncio.to_thread(
@@ -341,6 +427,12 @@ class BotApp:
         if not picks:
             await self.channel.send_text(msg.session_id, "刚才 B 站接口有点抽风，过两分钟再让我刷一遍~")
             return
+        card_path = await asyncio.to_thread(
+            render_bili_card_image, picks[0], self.config.resolve_path("data/bili_cards"), proxy=proxy
+        )
+        if card_path is not None and card_path.is_file():
+            await self.channel.send_image(msg.session_id, card_path)
+            await asyncio.sleep(0.35)
         lines = [
             f"{i}. [{v.get('circle') or v.get('tname') or '热门'}] 《{v.get('title')}》 UP:{v.get('owner')} ({v.get('views')}播) {v.get('url')}"
             for i, v in enumerate(picks[:5], 1)
@@ -1105,6 +1197,14 @@ class BotApp:
             self.bili_surf_group = bool(data["bili_surf_group"])
         if "bili_surf_dm" in data:
             self.bili_surf_dm = bool(data["bili_surf_dm"])
+        if "bili_auto_share" in data:
+            self.bili_auto_share = bool(data["bili_auto_share"])
+        if "bili_share_daily_limit" in data:
+            self.bili_share_daily_limit = max(0, min(5, int(data["bili_share_daily_limit"])))
+        if "bili_share_target" in data:
+            self.bili_share_target = str(data.get("bili_share_target") or "").strip()
+        if "bili_share_at" in data:
+            self.bili_share_at = str(data.get("bili_share_at") or "").strip()
         prob = float(data["voice_probability"]) if "voice_probability" in data else None
         timbre = str(data["default_timbre"]) if data.get("default_timbre") else None
         if prob is not None or timbre is not None:
@@ -1224,8 +1324,16 @@ class BotApp:
                                 os._exit(42)
                             asyncio.create_task(self.stop())
                             return
+                    share_tok = int(data.get("bili_share_now_token") or 0)
+                    if self._seen_bili_share_token is None:
+                        self._seen_bili_share_token = share_tok
+                    elif share_tok > self._seen_bili_share_token:
+                        self._seen_bili_share_token = share_tok
+                        logger.info("[bili] 收到宿主机控制台「立刻推一条视频」指令 token=%d", share_tok)
+                        asyncio.create_task(self._send_bili_auto_share(manual=True))
                     clean_for_sig = {
-                        k: v for k, v in data.items() if k not in {"vm_sync_token", "rel_pending_count"}
+                        k: v for k, v in data.items()
+                        if k not in {"vm_sync_token", "rel_pending_count", "bili_share_now_token"}
                     }
                     sig = json.dumps(clean_for_sig, sort_keys=True, ensure_ascii=False)
                     if sig != self._last_group_sync_sig:

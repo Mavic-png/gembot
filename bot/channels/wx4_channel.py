@@ -1598,6 +1598,41 @@ class WX4DesktopChannel(BaseChannel):
             if res is not None and hasattr(res, "is_success") and not res.is_success:
                 logger.warning("[wx4] 发送文字失败 (%s): %s", session_id, getattr(res, "message", res))
 
+    def _send_text_at_sync(self, session_id: str, text: str, at_user: str) -> Any:
+        who = (at_user or "").strip()
+        if not who:
+            return self._send_text_sync(session_id, text)
+        if self._backend_name == "wechatauto":
+            if not self._ensure_target_chat_sync(session_id):
+                return None
+            gui = getattr(self._wx, "_gui", None)
+            if gui is not None and hasattr(gui, "at_member"):
+                try:
+                    res = gui.at_member(who, text, None)
+                    if res is None or not hasattr(res, "is_success") or res.is_success:
+                        logger.info("[wx4] 已在 %s 真正 @%s 发送消息", session_id, who)
+                        return res
+                    logger.warning("[wx4] at_member 未成功 (%s/@%s): %s，回退纯文本 @", session_id, who, getattr(res, "message", res))
+                except Exception as exc:
+                    logger.warning("[wx4] at_member 异常 (%s/@%s): %s，回退纯文本 @", session_id, who, exc)
+            if gui is not None and hasattr(gui, "send_msg"):
+                return gui.send_msg(f"@{who} {text}", who=None)
+        return self._send_text_sync(session_id, f"@{who} {text}")
+
+    async def send_text_at(self, session_id: str, text: str, at_user: str = "") -> None:
+        who = (at_user or "").strip()
+        if not who or self._backend_name != "wechatauto":
+            await self.send_text(session_id, f"@{who} {text}" if who else text)
+            return
+        async with self._ui_lock:
+            res = await self._run_ui(
+                lambda: self._send_text_at_sync(session_id, text, who),
+                timeout=25.0,
+                label="send_text_at",
+            )
+            if res is not None and hasattr(res, "is_success") and not res.is_success:
+                logger.warning("[wx4] @消息发送失败 (%s/@%s): %s", session_id, who, getattr(res, "message", res))
+
     async def send_image(self, session_id: str, image_path: Path) -> bool:
         abs_path = str(Path(image_path).resolve())
         gui = getattr(self._wx, "_gui", None)

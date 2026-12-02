@@ -495,14 +495,31 @@ html, body {
 }
 .rel-op:hover { border-color: var(--border-bright); color: #fff; background: rgba(124, 108, 255, 0.32); }
 
-.bili-togs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 11px; }
-.bili-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 11px; }
+.bili-togs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 9px; }
+.bili-share-box {
+  padding: 9px 10px; border-radius: 11px; margin-bottom: 10px;
+  background: rgba(16, 22, 48, 0.72); border: 1px solid rgba(125, 211, 252, 0.24);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.bili-share-head { display: flex; align-items: center; gap: 8px; }
+.bili-share-head .tog-btn { flex: 1; }
+.bili-lim-seg { flex: 0 0 176px; margin: 0; }
+.bili-share-row { display: flex; align-items: center; gap: 6px; }
+.bili-share-row input[type="text"] {
+  flex: 1; min-width: 0; padding: 6px 9px; border-radius: 8px;
+  background: rgba(7, 9, 22, 0.82); border: 1px solid var(--border);
+  color: #f1f5f9; font-size: 11.5px; outline: none;
+}
+.bili-share-row input[type="text"]:focus { border-color: rgba(56, 189, 248, 0.65); }
+.bili-share-row .m-btn { padding: 6px 8px; font-size: 11px; }
+.bili-share-hint { font-size: 10px; color: var(--muted); line-height: 1.35; }
+.bili-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }
 .bili-tag {
   padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
   background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(125, 211, 252, 0.34); color: #bae6fd;
 }
 .bili-list {
-  max-height: 185px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px;
+  max-height: 122px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px;
 }
 .bili-list::-webkit-scrollbar { width: 5px; }
 .bili-list::-webkit-scrollbar-thumb { background: rgba(182, 166, 255, 0.28); border-radius: 99px; }

@@ -30,6 +30,11 @@ class BaseChannel(ABC):
         """可选：带微信引用回复发送文本（不支持或匹配失败时默认回退 send_text）。"""
         await self.send_text(session_id, text)
 
+    async def send_text_at(self, session_id: str, text: str, at_user: str = "") -> None:
+        """可选：在群聊中真正 @ 指定成员发送文本（不支持时自动回退普通文本 @）。"""
+        who = (at_user or "").strip()
+        await self.send_text(session_id, f"@{who} {text}" if who else text)
+
     def group_message_seq(self, session_id: str) -> int:
         """返回指定群聊最新消息序号，用于判断思考期间是否有新群聊刷屏。"""
         return 0

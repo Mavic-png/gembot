@@ -1885,6 +1885,89 @@ class TestCore(unittest.TestCase):
             self.assertIn("水泵实测", hint)
             self.assertIn("显卡日报", hint)
 
+    def test_bili_card_auto_share_and_real_at_mention(self) -> None:
+        import datetime
+        import json
+        from bot.bili_surf import BiliSurfScheduler, load_sent_bvids, render_bili_card_image
+        from bot.channels.wx4_channel import WX4DesktopChannel
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "data").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+            sample = {
+                "bvid": "BV1xx411c7mD",
+                "title": "奇异博士为什么要帮助蜘蛛侠？删除记忆的咒语具体是如何逐步崩坏的深度拉片",
+                "owner": "王全行",
+                "views": "17.6万",
+                "tname": "影视杂谈",
+                "pic": "",
+                "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+            }
+            has_real_pil = False
+            try:
+                from PIL import Image as _PilImg  # noqa: F401
+                has_real_pil = True
+            except Exception:
+                pass
+            card = render_bili_card_image(sample, root / "data" / "cards")
+            if has_real_pil:
+                self.assertIsNotNone(card)
+                self.assertTrue(card.is_file() and card.stat().st_size > 1500)
+
+            (root / "data" / "bili_surf_cache.json").write_text(
+                json.dumps({"matched": [sample], "general": [], "hot_words": [], "updated_at": __import__("time").time()}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            mem = MemoryStore(root / "mem.db")
+            shared: list[dict] = []
+
+            async def _on_share(v: dict) -> bool:
+                shared.append(v)
+                return True
+
+            sched = BiliSurfScheduler(
+                root, memory=mem, on_auto_share=_on_share,
+                get_share_config=lambda: {"enabled": True, "daily_limit": 1},
+            )
+            sched._started_at = 0.0
+            # 深夜 02:00 免打扰拦截
+            self.assertFalse(asyncio.run(sched._maybe_auto_share(datetime.datetime(2026, 12, 2, 2, 0))))
+            self.assertEqual(len(shared), 0)
+            # 白天 14:00 正常发出，且第 2 次受每日限量=1 拦截
+            self.assertTrue(asyncio.run(sched._maybe_auto_share(datetime.datetime(2026, 12, 2, 14, 0))))
+            self.assertEqual(len(shared), 1)
+            self.assertIn("BV1xx411c7mD", load_sent_bvids(mem))
+            self.assertFalse(asyncio.run(sched._maybe_auto_share(datetime.datetime(2026, 12, 2, 19, 0))))
+
+            # 真 @mention 走 gui.at_member，失败时在已校验窗口回退 gui.send_msg
+            calls: list[tuple] = []
+
+            class FakeGui:
+                def __init__(self, ok: bool = True) -> None:
+                    self.ok = ok
+
+                def at_member(self, who, msg, target):
+                    calls.append(("at", who, msg, target))
+                    return type("R", (), {"is_success": self.ok, "message": "err"})()
+
+                def send_msg(self, msg, who=None):
+                    calls.append(("msg", msg, who))
+                    return type("R", (), {"is_success": True})()
+
+            wx = WX4DesktopChannel(BotConfig(root_dir=root, wx4_listen_chats=["顶级被杀者"]))
+            wx._backend_name = "wechatauto"
+            wx._ensure_target_chat_sync = lambda sid: True
+            wx._wx = type("W", (), {"_gui": FakeGui(ok=True)})()
+            asyncio.run(wx.send_text_at("顶级被杀者", "快来看这期！", at_user="xw"))
+            self.assertEqual(calls[-1], ("at", "xw", "快来看这期！", None))
+
+            wx._wx = type("W", (), {"_gui": FakeGui(ok=False)})()
+            asyncio.run(wx.send_text_at("顶级被杀者", "保底来一下", at_user="xw"))
+            self.assertEqual(calls[-1], ("msg", "@xw 保底来一下", None))
+            asyncio.run(wx.stop())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -825,16 +825,36 @@ $("relCloseBtn").onclick = () => $("relModal").classList.remove("show");
 $("relTopCloseBtn").onclick = () => $("relModal").classList.remove("show");
 
 // === B站悄悄冲浪与小圈子画像弹窗 ===
-let biliSnap = { bili_surf_dm: true, bili_surf_group: true, circles: [], matched: [], hot_words: [] };
+let biliSnap = {
+  bili_surf_dm: true, bili_surf_group: true, bili_auto_share: true,
+  bili_share_daily_limit: 2, bili_share_target: "", bili_share_at: "",
+  default_target: "顶级被杀者", default_at: "xw",
+  circles: [], matched: [], hot_words: [],
+};
 
 function renderBiliModal(d) {
   biliSnap = d || biliSnap;
   const dmOn = biliSnap.bili_surf_dm !== false;
   const grpOn = biliSnap.bili_surf_group !== false;
+  const autoOn = biliSnap.bili_auto_share !== false;
+  const lim = Number(biliSnap.bili_share_daily_limit || 2);
   $("togBiliDm").classList.toggle("on", dmOn);
   $("togBiliDm").textContent = dmOn ? "私聊 B站网感：开" : "私聊 B站网感：关";
   $("togBiliGrp").classList.toggle("on", grpOn);
   $("togBiliGrp").textContent = grpOn ? "群聊 B站网感：开" : "群聊 B站网感：关";
+  $("togBiliAutoShare").classList.toggle("on", autoOn);
+  $("togBiliAutoShare").textContent = autoOn ? "主动 @我 推视频：开" : "主动 @我 推视频：关";
+  document.querySelectorAll("#biliLimSeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.lim) === lim);
+  });
+  if (document.activeElement !== $("biliTargetInput")) {
+    $("biliTargetInput").value = biliSnap.bili_share_target || "";
+    $("biliTargetInput").placeholder = `默认群：${biliSnap.default_target || "顶级被杀者"}`;
+  }
+  if (document.activeElement !== $("biliAtInput")) {
+    $("biliAtInput").value = biliSnap.bili_share_at || "";
+    $("biliAtInput").placeholder = `@${biliSnap.default_at || "xw"}`;
+  }
 
   const cs = biliSnap.circles || [];
   $("biliCircleHead").textContent = `已提取的小圈子画像（${cs.length} 个圈子 · ${biliSnap.fav_up_count || 0} 位常看 UP）`;
@@ -899,6 +919,40 @@ $("togBiliGrp").onclick = async () => {
   const next = !($("togBiliGrp").classList.contains("on"));
   await patchGroup({ bili_surf_group: next });
   renderBiliModal(Object.assign({}, biliSnap, { bili_surf_group: next }));
+};
+$("togBiliAutoShare").onclick = async () => {
+  const next = !($("togBiliAutoShare").classList.contains("on"));
+  await patchGroup({ bili_auto_share: next });
+  renderBiliModal(Object.assign({}, biliSnap, { bili_auto_share: next }));
+};
+document.querySelectorAll("#biliLimSeg .seg-btn").forEach((b) => {
+  b.onclick = async () => {
+    const lim = Number(b.dataset.lim);
+    await patchGroup({ bili_share_daily_limit: lim });
+    renderBiliModal(Object.assign({}, biliSnap, { bili_share_daily_limit: lim }));
+  };
+});
+$("biliShareSaveBtn").onclick = async () => {
+  const target = $("biliTargetInput").value.trim();
+  const atUser = $("biliAtInput").value.trim().replace(/^@+/, "");
+  await patchGroup({ bili_share_target: target, bili_share_at: atUser });
+  renderBiliModal(Object.assign({}, biliSnap, { bili_share_target: target, bili_share_at: atUser }));
+};
+$("biliShareNowBtn").onclick = async () => {
+  const btn = $("biliShareNowBtn");
+  const target = $("biliTargetInput").value.trim();
+  const atUser = $("biliAtInput").value.trim().replace(/^@+/, "");
+  if (target !== (biliSnap.bili_share_target || "") || atUser !== (biliSnap.bili_share_at || "")) {
+    await patchGroup({ bili_share_target: target, bili_share_at: atUser });
+  }
+  btn.disabled = true;
+  btn.textContent = "已发送...";
+  try {
+    await fetch("/api/bili/share_now", { method: "POST" });
+    poll();
+  } finally {
+    setTimeout(() => { btn.disabled = false; btn.textContent = "✦ 发一条试试"; }, 2200);
+  }
 };
 $("biliRefreshBtn").onclick = async () => {
   const btn = $("biliRefreshBtn");

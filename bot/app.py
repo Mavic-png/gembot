@@ -118,6 +118,7 @@ class BotApp:
         self._last_group_updated_at: int = -1
         self._seen_sync_token: int | None = None
         self._seen_bili_share_token: int | None = None
+        self._bili_share_lock = asyncio.Lock()
         self._rel_sync_lock = __import__("threading").Lock()
         self.memory_extractor = AutoMemoryExtractor(
             config,
@@ -363,6 +364,13 @@ class BotApp:
         return target, at_user
 
     async def _send_bili_auto_share(self, video: dict | None = None, *, manual: bool = False) -> bool:
+        if self._bili_share_lock.locked():
+            logger.info("[bili] 已有正在发送中的 B 站推视频任务，跳过重复并发触发")
+            return False
+        async with self._bili_share_lock:
+            return await self._send_bili_auto_share_unlocked(video=video, manual=manual)
+
+    async def _send_bili_auto_share_unlocked(self, video: dict | None = None, *, manual: bool = False) -> bool:
         target, at_who = self._resolve_bili_share_dest()
         if not target:
             logger.warning("[bili] 主动推视频跳过：未配置目标群聊或私聊对象")
@@ -441,7 +449,7 @@ class BotApp:
             lines.append("当前B站热搜：" + " / ".join(hots[:5]))
         sys_p = (
             "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人损友，自称“我”）。"
-            "请从下面刚刷到的 B 站视频里挑 1~2 个最对胃口、最好玩的，用自然安利/吐槽的微信口语分享给对方，"
+            "系统已先发出了第 1 条视频的封面卡片，请优先用自然安利/吐槽的微信口语聊聊第 1 条（可顺带提 1 条其他的），"
             "附带对应的 B 站直链，不要写长篇大论或客服腔。"
         )
         prompt = (f"用户想看的关键词：{query}\n" if query else "") + "\n".join(lines)
@@ -1324,13 +1332,6 @@ class BotApp:
                                 os._exit(42)
                             asyncio.create_task(self.stop())
                             return
-                    share_tok = int(data.get("bili_share_now_token") or 0)
-                    if self._seen_bili_share_token is None:
-                        self._seen_bili_share_token = share_tok
-                    elif share_tok > self._seen_bili_share_token:
-                        self._seen_bili_share_token = share_tok
-                        logger.info("[bili] 收到宿主机控制台「立刻推一条视频」指令 token=%d", share_tok)
-                        asyncio.create_task(self._send_bili_auto_share(manual=True))
                     clean_for_sig = {
                         k: v for k, v in data.items()
                         if k not in {"vm_sync_token", "rel_pending_count", "bili_share_now_token"}
@@ -1347,6 +1348,13 @@ class BotApp:
                                 data.get("recall_catch_mode"), data.get("pat_reply_enabled"),
                                 data.get("split_reply"), float(data.get("voice_probability", 0.38)) * 100,
                             )
+                    share_tok = int(data.get("bili_share_now_token") or 0)
+                    if self._seen_bili_share_token is None:
+                        self._seen_bili_share_token = share_tok
+                    elif share_tok > self._seen_bili_share_token:
+                        self._seen_bili_share_token = share_tok
+                        logger.info("[bili] 收到宿主机控制台「立刻推一条视频」指令 token=%d", share_tok)
+                        asyncio.create_task(self._send_bili_auto_share(manual=True))
             except asyncio.CancelledError:
                 raise
             except Exception:

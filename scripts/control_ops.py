@@ -585,7 +585,9 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
 
     p = root / "config" / "group_settings.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(p)
 
     if "voice_probability" in patch:
         for rel in ("config/voice_style.json", "scripts/vm_guest/voice_style.vm.json"):

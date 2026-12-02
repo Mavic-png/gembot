@@ -987,6 +987,7 @@ $("biliShareNowBtn").onclick = async () => {
   const atUser = $("biliAtInput").value.trim().replace(/^@+/, "");
   if (target !== (biliSnap.bili_share_target || "") || atUser !== (biliSnap.bili_share_at || "")) {
     await patchGroup({ bili_share_target: target, bili_share_at: atUser });
+    biliSnap = Object.assign({}, biliSnap, { bili_share_target: target, bili_share_at: atUser });
   }
   btn.disabled = true;
   btn.textContent = "已发送...";

@@ -1729,13 +1729,14 @@ class WX4DesktopChannel(BaseChannel):
         time.sleep(0.32)
         val1 = uia._read_edit_value(ctrl) if hasattr(uia, "_read_edit_value") else None
         opened = bool(_list_pid_visible_hwnds(wx_pid) - before_hwnds) or (_count_win_children(win) > before_children)
+        inp = getattr(gui, "_input", None)
         if (not opened) and (val1 is None or "@" not in val1):
-            inp = getattr(gui, "_input", None)
             if inp is not None and hasattr(inp, "type_unicode"):
+                ctrl.SendKeys("{Ctrl}a{Delete}", waitTime=0.05)
+                time.sleep(0.06)
                 inp.type_unicode("@")
                 time.sleep(0.32)
 
-        inp = getattr(gui, "_input", None)
         if inp is not None and hasattr(inp, "type_unicode"):
             inp.type_unicode(who)
         else:
@@ -1753,7 +1754,10 @@ class WX4DesktopChannel(BaseChannel):
         if popup_item is not None:
             uia._click_ctrl(popup_item)
         elif new_hwnds or child_delta > 0:
-            ctrl.SendKeys("{Enter}", waitTime=0.05)
+            if inp is not None and hasattr(inp, "key"):
+                inp.key(0x0D)
+            else:
+                ctrl.SendKeys("{Enter}", waitTime=0.05)
         else:
             ctrl.SendKeys("{Ctrl}a{Delete}", waitTime=0.05)
             return False
@@ -1769,9 +1773,16 @@ class WX4DesktopChannel(BaseChannel):
         else:
             return False
         time.sleep(0.08)
-        ctrl.SendKeys("{End}{Ctrl}v", waitTime=0.05)
-        time.sleep(0.25)
-        ctrl.SendKeys("{Enter}", waitTime=0.05)
+        if inp is not None and hasattr(inp, "key"):
+            inp.key(0x23)
+            time.sleep(0.04)
+            inp.key(0x56, ctrl=True)
+            time.sleep(0.25)
+            inp.key(0x0D)
+        else:
+            ctrl.SendKeys("{End}{Ctrl}v", waitTime=0.05)
+            time.sleep(0.25)
+            ctrl.SendKeys("{Enter}", waitTime=0.05)
         time.sleep(0.15)
         logger.info("[wx4] 已通过 UIA 真正 @%s 发送消息 (mention=%r)", who, (after_val or "")[:24])
         return True

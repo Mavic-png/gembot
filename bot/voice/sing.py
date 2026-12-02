@@ -533,32 +533,31 @@ def trim_to_complete_phrases(
     return write_wav_pcm(voc[i0:i1], sr), write_wav_pcm(ins[i0:i1], sr), round((i1 - i0) / float(sr), 2)
 
 
-def _light_vocal_reverb(mono: Any, sr: int, wet: float = 0.12) -> Any:
-    """轻量人声自然房间混响（多抽头早期反射 + 柔和尾音，让 RVC 干声自然融进伴奏）。"""
+def _light_vocal_reverb(mono: Any, sr: int, wet: float = 0.025) -> Any:
+    """抗微信降噪超短早期反射（无长尾混响，避免被微信麦克风 ANS 当底噪涂抹发糊）。"""
     import numpy as np
 
     x = np.asarray(mono, dtype=np.float32).reshape(-1)
     if wet <= 0.001 or x.size < 256:
         return x
-    taps = ((0.029, 0.34), (0.047, 0.25), (0.073, 0.18), (0.111, 0.12), (0.163, 0.07))
+    taps = ((0.019, 0.45), (0.031, 0.30), (0.047, 0.18))
     rev = np.zeros_like(x)
     for delay_s, gain in taps:
         d = int(delay_s * sr)
         if 0 < d < x.size:
             rev[d:] += x[:-d] * gain
-    # 轻微低通衰减混响高频，防止齿音发毛
     try:
         from scipy.signal import butter, sosfilt
 
-        lp = butter(2, min(5200.0, sr * 0.42), btype="lowpass", fs=sr, output="sos")
+        lp = butter(2, min(4800.0, sr * 0.42), btype="lowpass", fs=sr, output="sos")
         rev = sosfilt(lp, rev).astype(np.float32)
     except Exception:
         pass
-    return (x * (1.0 - wet * 0.3) + rev * wet).astype(np.float32)
+    return (x * (1.0 - wet * 0.35) + rev * wet).astype(np.float32)
 
 
 def _shape_sing_eq(v_mono: Any, i_mono: Any, sr: int) -> tuple[Any, Any]:
-    """自然棚级翻唱 EQ：人声去 85Hz 低频嗡声 + 轻度 3~5.5kHz 空气感，伴奏中高频微让位防浑浊且不发尖。"""
+    """微信绿条抗 SILK / 抗降噪特调 EQ：切掉伴奏 260Hz 低频泥潭并防混叠，人声去闷提咬字。"""
     import numpy as np
 
     v = np.asarray(v_mono, dtype=np.float32)
@@ -568,19 +567,30 @@ def _shape_sing_eq(v_mono: Any, i_mono: Any, sr: int) -> tuple[Any, Any]:
     try:
         from scipy.signal import butter, sosfiltfilt
 
-        hp = butter(2, 85.0, btype="highpass", fs=sr, output="sos")
-        v = sosfiltfilt(hp, v).astype(np.float32)
-        bp_v = butter(2, [3000.0, min(5500.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
-        v = (v + 0.10 * sosfiltfilt(bp_v, v)).astype(np.float32)
-        bp_i = butter(2, [1500.0, min(3800.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
-        i = (i - 0.10 * sosfiltfilt(bp_i, i)).astype(np.float32)
+        # 伴奏：4 阶 260Hz 高通砍掉 78% 撑爆 SILK 与触发微信 AGC 的低频鼓贝斯，6.2kHz 低通防高频混叠，中频为人声让出清晰通道
+        hp_i = butter(4, 260.0, btype="highpass", fs=sr, output="sos")
+        i = sosfiltfilt(hp_i, i).astype(np.float32)
+        lp_i = butter(2, min(6200.0, sr * 0.42), btype="lowpass", fs=sr, output="sos")
+        i = sosfiltfilt(lp_i, i).astype(np.float32)
+        bp_i = butter(2, [900.0, min(3200.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
+        i = (i - 0.22 * sosfiltfilt(bp_i, i)).astype(np.float32)
+
+        # 人声：135Hz 高通 + 250~480Hz 去闷 + 2.2~4.8kHz 咬字清晰提亮 + 7.4kHz 平滑防混叠低通
+        hp_v = butter(2, 135.0, btype="highpass", fs=sr, output="sos")
+        v = sosfiltfilt(hp_v, v).astype(np.float32)
+        mud_v = butter(2, [250.0, 480.0], btype="bandpass", fs=sr, output="sos")
+        v = (v - 0.14 * sosfiltfilt(mud_v, v)).astype(np.float32)
+        bp_v = butter(2, [2200.0, min(4800.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
+        v = (v + 0.22 * sosfiltfilt(bp_v, v)).astype(np.float32)
+        lp_v = butter(2, min(7400.0, sr * 0.42), btype="lowpass", fs=sr, output="sos")
+        v = sosfiltfilt(lp_v, v).astype(np.float32)
     except Exception:
         pass
     return v, i
 
 
 def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes | None = None) -> bytes:
-    """将 RVC 换声后的主唱干声与原伴奏做自然 EQ、柔和动态粘合、自然房混响与饱满响度平衡后淡入淡出输出 WAV。"""
+    """微信绿条抗 SILK/ANS 轻伴奏混音：去伴奏低频、人声侧链压伴奏、超短微反射、麦克风防爆头余量。"""
     import numpy as np
 
     voc, sr_v = read_wav_pcm(rvc_vocal_wav)
@@ -598,35 +608,39 @@ def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes
     i_mono = i_mono[:n]
     v_mono, i_mono = _shape_sing_eq(v_mono, i_mono, sr)
 
-    # 对齐主唱响度到原人声响度，经轻度软膝限幅平滑高音尖刺，加自然房混响融入饱满伴奏
     v_rms = float(np.sqrt(np.mean(v_mono[np.abs(v_mono) > 0.015] ** 2))) if np.any(np.abs(v_mono) > 0.015) else 0.1
     i_rms = float(np.sqrt(np.mean(i_mono ** 2))) + 1e-6
-    target_v_rms = 0.21
+    target_v_rms = 0.20
     if orig_vocal_wav:
         ov, _ = read_wav_pcm(orig_vocal_wav)
         om = ov.mean(axis=1)
         if np.any(np.abs(om) > 0.015):
-            target_v_rms = float(np.clip(np.sqrt(np.mean(om[np.abs(om) > 0.015] ** 2)), 0.16, 0.26))
+            target_v_rms = float(np.clip(np.sqrt(np.mean(om[np.abs(om) > 0.015] ** 2)), 0.17, 0.24))
 
     v_scaled = v_mono * min(2.4, target_v_rms / max(v_rms, 1e-4))
-    v_glued = (np.tanh(v_scaled * 1.15) / 1.15).astype(np.float32)
-    v_wet = _light_vocal_reverb(v_glued, sr, wet=0.11)
-    # 伴奏响度控制在主唱的 ~68%（饱满融洽、不再出现干嗓飘在伴奏外面的割裂感）
-    i_gain = min(1.0, (target_v_rms * 0.68) / i_rms)
-    mix = v_wet + i_mono * i_gain
+    v_glued = (np.tanh(v_scaled * 1.12) / 1.12).astype(np.float32)
+    v_wet = _light_vocal_reverb(v_glued, sr, wet=0.025)
 
-    # 开头 0.35s 淡入 + 结尾 0.90s 平滑淡出
-    fi = min(int(0.35 * sr), n // 6)
-    fo = min(int(0.90 * sr), n // 4)
+    # 动态侧链避让：开口唱词时伴奏轻退到 ~26%（让 SILK 全力锁死清晰人声），换气间隙回弹到 ~40% 保留旋律
+    win_n = max(1, int(sr * 0.08))
+    env_v = np.sqrt(np.convolve(v_glued * v_glued, np.ones(win_n, dtype=np.float32) / win_n, mode="same")).astype(np.float32)
+    duck = np.clip((env_v - 0.018) / 0.09, 0.0, 1.0)
+    base_i_gain = min(1.0, (target_v_rms * 0.40) / i_rms)
+    i_ducked = i_mono * base_i_gain * (1.0 - 0.36 * duck)
+    mix = v_wet + i_ducked
+
+    # 开头 0.30s 淡入 + 结尾 0.75s 平滑淡出
+    fi = min(int(0.30 * sr), n // 6)
+    fo = min(int(0.75 * sr), n // 4)
     if fi > 1:
         mix[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
     if fo > 1:
         mix[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
 
-    # 柔和峰值限幅防爆音（输出单声道 44.1kHz WAV，VB-CABLE 录微信绿条最稳不掉相）
+    # 麦克风友好安全峰值 0.72（约 -2.8dBFS），避免 VB-CABLE 进微信麦克风触发 AGC 强压发闷
     peak = float(np.max(np.abs(mix))) if mix.size else 0.0
     if peak > 0.0:
-        mix = mix / peak * 0.91
+        mix = mix / peak * 0.72
     return write_wav_pcm(mix, sr)
 
 

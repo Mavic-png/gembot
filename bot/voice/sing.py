@@ -29,6 +29,32 @@ _BILI_HEADERS = {
     "Origin": "https://www.bilibili.com",
     "Cookie": "buvid3=infoc",
 }
+_BILI_COOKIE_CACHE: dict[str, Any] = {"cookie": "", "ts": 0.0}
+
+
+def _get_bili_headers(*, force_refresh: bool = False) -> dict[str, str]:
+    """获取带有效访客 buvid3/buvid4 的 B 站请求头（走官方公开 finger/spi 端点，降低搜索 412 概率）。"""
+    now = time.time()
+    if force_refresh or not _BILI_COOKIE_CACHE["cookie"] or (now - float(_BILI_COOKIE_CACHE["ts"])) > 21600.0:
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(
+                "https://api.bilibili.com/x/frontend/finger/spi",
+                headers={"User-Agent": _BILI_HEADERS["User-Agent"], "Referer": _BILI_HEADERS["Referer"]},
+            )
+            with opener.open(req, timeout=5.0) as resp:
+                d = json.loads(resp.read().decode("utf-8", errors="replace")).get("data") or {}
+            b3 = str(d.get("b_3") or "").strip()
+            b4 = str(d.get("b_4") or "").strip()
+            if b3:
+                _BILI_COOKIE_CACHE["cookie"] = f"buvid3={b3}; buvid4={b4}" if b4 else f"buvid3={b3}"
+                _BILI_COOKIE_CACHE["ts"] = now
+        except Exception:
+            pass
+    hdr = dict(_BILI_HEADERS)
+    if _BILI_COOKIE_CACHE["cookie"]:
+        hdr["Cookie"] = str(_BILI_COOKIE_CACHE["cookie"])
+    return hdr
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _SING_CMD_RE = re.compile(r"^/(?:sing|唱歌|点歌)(?:\s+(.*))?$", re.IGNORECASE)
 _SING_PREFIX_RE = re.compile(
@@ -164,13 +190,38 @@ def decode_file_to_wav44k(src_path: Path, ffmpeg_bin: str = "") -> bytes:
 
 _BAD_SONG_CUES = (
     "鬼畜", "reaction", "教学", "教程", "钢琴", "纯音乐", "伴奏", "消音", "盘点", "合集",
-    "解说", "吉他谱", "简谱", "ai翻唱", "ai翻", "孙笑川", "丁真", "雷军", "科比", "宅舞", "舞蹈",
-    "翻跳", "编舞", "填词", "恶搞", "整活", "空耳", "dj版", "变速", "0.8x", "1.2x",
+    "解说", "吉他谱", "简谱", "ai翻唱", "ai翻", "ai演唱", "ai歌手", "ai版", "ai孙燕姿",
+    "dif-svc", "sovits", "rvc", "孙笑川", "丁真", "雷军", "科比", "宅舞", "舞蹈",
+    "翻跳", "编舞", "填词", "恶搞", "整活", "空耳", "dj版", "dj", "变速", "慢放",
+    "3d音效", "8d音效", "环绕音效", "立体环绕", "全景声", "车载", "升调", "降调",
+    "升key", "降key", "音高测量", "洒水车", "修音对比", "百万调音",
+    "日语版", "日文版", "日文翻唱", "英文版", "英语版", "方言版", "粤语改编",
+    "童声版", "童声", "儿歌", "奥特曼", "混剪", "口水",
+)
+_SPEED_TAG_RE = re.compile(r"(?:^|[^0-9])(?:0\.[5-9]\d*|1\.[0-9]\d*)\s*(?:x|倍速)", re.IGNORECASE)
+_AI_BRACKET_RE = re.compile(
+    r"[【\[（(]\s*ai[\u4e00-\u9fa5a-z0-9_\-]{1,10}\s*[】\]）)]|(?:^|[^a-z])ai(?=$|[^a-z])|ai制作|ai生成|suno|udio",
+    re.IGNORECASE,
+)
+_BOOK_TITLE_RE = re.compile(r"[《『「]([^《》『』「」]{1,28})[》』」]")
+_NOISY_LIVE_CUES = (
+    "现场", "live", "演唱会", "初舞台", "舞台", "打call", "怒吼", "大合唱",
+    "合唱", "音乐节", "街头", "路演", "弹唱", "吉他弹唱", "尤克里里", "ukulele",
+    "宿舍", "寝室", "浴室", "厕所", "楼道", "ktv", "车内", "车里",
+    "串烧", "联唱", "改编版",
+)
+_STUDIO_GOOD_CUES = (
+    "纯享", "无损", "hi-res", "flac", "高音质", "完整版", "官方", "原唱", "原版",
+    "录音室", "ncop", "nced", "mv", "4k修复", "2160p",
 )
 _FEMALE_COVER_CUES = ("女声", "女生", "女版", "甜系", "甜妹", "少女", "御姐", "萝莉", "治愈女声", "翻唱", "cover")
 _FEMALE_ARTIST_CUES = (
     "邓紫棋", "王菲", "张韶涵", "孙燕姿", "梁静茹", "蔡依林", "田馥甄", "花泽香菜", "买辣椒也用券",
-    "陈粒", "单依纯", "张碧晨", "郁可唯", "袁娅维", "aimer", "yoasobi", "yorushika", "ado",
+    "陈粒", "单依纯", "张碧晨", "郁可唯", "袁娅维", "王心凌", "杨丞琳", "陈芳语", "闻人听书", "闻人听書",
+    "卓依婷", "徐佳莹", "莫文蔚", "那英", "容祖儿", "梁咏琪", "范玮琪", "郭静", "金莎", "弦子",
+    "本兮", "房东的猫", "程响", "任然", "阿悠悠", "等什么君", "银临", "双笙", "祖娅纳惜", "三无",
+    "茶理理", "hanser", "祈inory", "黄龄", "萨顶顶", "周深", "张惠妹", "刘若英", "陈绮贞", "于文文",
+    "庄心妍", "叶炫清", "司南", "封茗囧菌", "aimer", "yoasobi", "yorushika", "ado",
     "lisa", "milet", "iu", "taylor", "初音", "洛天依", "星街", "七海", "乃琳", "嘉然", "向晚",
     "女声", "女生", "女版", "少女", "甜妹", "甜系",
 )
@@ -179,6 +230,11 @@ _MALE_ARTIST_CUES = (
     "汪苏泷", "李荣浩", "张杰", "邓典", "林宥嘉", "李健", "朴树", "五月天", "告五人",
     "米津玄师", "藤井风", "vaundy", "髭男", "男声", "男生版", "男版", "周兴哲", "胡彦斌", "张学友",
     "gai", "周延", "华晨宇", "王嘉尔", "张震岳", "热狗", "刀郎", "赵雷", "大张伟",
+    "刘德华", "张国荣", "黄家驹", "beyond", "谭咏麟", "任贤齐", "伍佰", "周传雄", "胡夏",
+    "张敬轩", "侧田", "古巨基", "林峰", "陈小春", "郑中基", "谢霆锋", "潘玮柏", "罗志祥",
+    "曹格", "光良", "品冠", "杨宗纬", "萧敬腾", "李克勤", "陈楚生", "张远", "陆虎",
+    "逃跑计划", "痛仰", "新裤子", "万能青年旅店", "二手玫瑰", "回春丹", "焦迈奇", "颜人中",
+    "队长", "郑润泽", "隔壁老樊", "马思唯", "盛宇", "阿lok",
 )
 
 
@@ -191,15 +247,51 @@ def _parse_bili_dur(dur_str: str) -> int:
     return 0
 
 
-def _bili_search_raw(keyword: str, limit: int = 8, *, min_dur: int = 16) -> list[dict[str, Any]]:
-    q = urllib.parse.urlencode({"search_type": "video", "keyword": keyword, "page": 1, "page_size": limit})
-    req = urllib.request.Request(f"https://api.bilibili.com/x/web-interface/search/type?{q}", headers=_BILI_HEADERS)
+_MUSIC_ZONE_TYPEIDS = frozenset({"3", "28", "29", "30", "31", "59", "130", "193", "243", "244", "265", "266", "267"})
+
+
+def _is_bad_song_entry(low: str, q_ctx: str = "") -> bool:
+    for bad in _BAD_SONG_CUES:
+        if bad in low and (not q_ctx or bad not in q_ctx):
+            return True
+    if _SPEED_TAG_RE.search(low) and ("x" not in q_ctx and "倍速" not in q_ctx):
+        return True
+    if _AI_BRACKET_RE.search(low) and ("ai" not in q_ctx):
+        return True
+    return False
+
+
+def _bili_search_raw(
+    keyword: str,
+    limit: int = 8,
+    *,
+    min_dur: int = 16,
+    tids: int = 0,
+    order: str = "",
+    query_ctx: str = "",
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"search_type": "video", "keyword": keyword, "page": 1, "page_size": limit}
+    if tids:
+        params["tids"] = int(tids)
+    if order:
+        params["order"] = str(order)
+    q = urllib.parse.urlencode(params)
+    url = f"https://api.bilibili.com/x/web-interface/search/type?{q}"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=8.0) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception:
-        return []
+    data: dict[str, Any] = {}
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers=_get_bili_headers(force_refresh=(attempt > 0)))
+            with opener.open(req, timeout=8.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, dict) and data.get("code") == 0:
+                break
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.35)
+                continue
+            return []
+    q_ctx = (query_ctx or keyword or "").lower()
     out: list[dict[str, Any]] = []
     for rank_idx, it in enumerate((data.get("data") or {}).get("result") or []):
         if not isinstance(it, dict):
@@ -212,9 +304,18 @@ def _bili_search_raw(keyword: str, limit: int = 8, *, min_dur: int = 16) -> list
         low = f"{title} {author}".lower()
         if not bvid or dur < min_dur or dur > 420:
             continue
-        if any(bad in low for bad in _BAD_SONG_CUES):
+        if _is_bad_song_entry(low, q_ctx):
             continue
-        out.append({"bvid": bvid, "title": title, "author": author, "duration": dur, "play": play, "rank": rank_idx})
+        tid = str(it.get("typeid") or "").strip()
+        out.append({
+            "bvid": bvid,
+            "title": title,
+            "author": author,
+            "duration": dur,
+            "play": play,
+            "rank": rank_idx,
+            "music_zone": bool(tids == 3 or tid in _MUSIC_ZONE_TYPEIDS),
+        })
     return out
 
 
@@ -238,20 +339,37 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
     q_tokens = [t for t in re.split(r"[\s《》「」\-—_/·|丨]+", q_low) if t]
 
     def _matches_all_tokens(it: dict[str, Any]) -> bool:
+        title_low = str(it.get("title") or "").lower()
+        low = f"{title_low} {str(it.get('author') or '').lower()}"
+        if q_tokens and q_tokens[-1] not in title_low:
+            return False
         if len(q_tokens) < 2:
             return True
-        low = f"{it.get('title', '')} {it.get('author', '')}".lower()
         return all(tk in low for tk in q_tokens)
 
     def _score(it: dict[str, Any], prefer_fem: bool) -> float:
-        low = f"{it.get('title', '')} {it.get('author', '')}".lower()
-        s = math.log10(max(10, int(it.get("play") or 10))) * 1.6
+        title_low = str(it.get("title") or "").lower()
+        low = f"{title_low} {str(it.get('author') or '').lower()}"
+        if _is_bad_song_entry(low, q_low):
+            return -50.0
+        play = int(it.get("play") or 10)
+        s = math.log10(max(10, play)) * 2.0
+        if play < 500:
+            s -= 6.0
+        elif play < 5000:
+            s -= 2.2
         rank = it.get("rank")
         if isinstance(rank, int) and 0 <= rank < 5:
-            s += (5 - rank) * 1.5
+            s += (5 - rank) * (1.35 if len(q_tokens) >= 2 else 1.0)
         dur = int(it.get("duration") or 0)
         if len(q_tokens) <= 1 and dur >= 55:
             s += 4.5
+        elif len(q_tokens) <= 1 and dur < 45:
+            s -= 3.5
+        if it.get("music_zone") and len(q_tokens) <= 1:
+            s += 3.0
+        elif it.get("music_zone"):
+            s += 0.8
         if q_low and q_low in low:
             s += 4.0
         if q_tokens:
@@ -261,12 +379,28 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
                 s += 4.5
             elif len(q_tokens) >= 2 and hits < len(q_tokens):
                 s -= 4.0
-        if any(w in low for w in ("纯享", "无损", "hi-res", "高音质", "完整版", "官方")):
-            s += 1.5
+        # 书名号精确核验：命中《歌名》大幅加分；书名号写的是另一首毫不相干的歌时重罚防错配
+        books = [b.strip().lower() for b in _BOOK_TITLE_RE.findall(title_low) if b.strip()]
+        if books and q_tokens:
+            song_tk = q_tokens[-1]
+            if any(b == song_tk or (song_tk in b and len(b) <= len(song_tk) + 3) for b in books):
+                s += 4.0
+            elif len(q_tokens) == 1 and not any(song_tk in b for b in books):
+                s -= 11.0
+            elif len(q_tokens) == 1 and all(len(b) > len(song_tk) + 4 for b in books):
+                s -= 8.0
+        if any(w in low for w in _STUDIO_GOOD_CUES):
+            s += 2.8
+        # 惩罚现场/演唱会/怒吼/合唱/弹唱/清唱（用户明确指定时除外）
+        live_hits = sum(1 for w in _NOISY_LIVE_CUES if w in low and w not in q_low)
+        if live_hits:
+            s -= min(16.0, live_hits * 8.0)
+        if "清唱" in low and "清唱" not in q_low:
+            s -= 4.5
         if prefer_fem and _is_fem_cover(it):
             s += 8.0
         if any(w in low for w in ("女声", "女生", "女版", "甜系", "少女")):
-            s += 3.5 if prefer_fem else 0.5
+            s += 1.6 if prefer_fem else 0.5
         return s
 
     all_fem = [it for it in fem_items if _is_fem_cover(it) and _matches_all_tokens(it)]
@@ -822,12 +956,65 @@ def _prune_song_cache(cache_root: Path, max_keep: int = 25) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
+def _merge_bili_items(*lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for items in lists:
+        for it in items:
+            bv = str(it.get("bvid") or "")
+            if not bv:
+                continue
+            if bv not in merged:
+                merged[bv] = dict(it)
+            else:
+                cur = merged[bv]
+                cur["music_zone"] = bool(cur.get("music_zone") or it.get("music_zone"))
+                cur["play"] = max(int(cur.get("play") or 0), int(it.get("play") or 0))
+                if isinstance(it.get("rank"), int) and (not isinstance(cur.get("rank"), int) or it["rank"] < cur["rank"]):
+                    cur["rank"] = it["rank"]
+    return list(merged.values())
+
+
+def _search_bili_dual_route(query: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """智能双路由搜歌：全站热梗/切片路由 + 音乐区原版路由；仅在男原唱或未知性别时附带原唱名定向搜高清女声翻唱。"""
+    q_clean = (query or "").strip()
+    q_tokens = [t for t in re.split(r"[\s《》「」\-—_/·|丨]+", q_clean.lower()) if t]
+    orig_all = _bili_search_raw(q_clean, limit=10, query_ctx=q_clean)
+    # 单曲名（正经歌常见形式）补充音乐区原版检索；多词指定切片/热梗以全站为主避免被无关音乐区高播劫持
+    orig_mus = _bili_search_raw(q_clean, limit=10, tids=3, query_ctx=q_clean) if len(q_tokens) <= 1 else []
+    orig_items = _merge_bili_items(orig_all, orig_mus)
+
+    # 若原版已明确命中女声原唱（如王心凌/杨丞琳/花泽香菜/邓紫棋/田馥甄/闻人听书）或非男歌手多词切片，跳过冗余女声搜请求
+    if orig_items:
+        probe = select_bili_song_candidates(q_clean, orig_items, [])
+        top_p = probe[0] if probe else None
+        top_low = f"{q_clean} {top_p.get('title', '') if top_p else ''} {top_p.get('author', '') if top_p else ''}".lower()
+        is_fem = any(w in top_low for w in _FEMALE_ARTIST_CUES)
+        is_male = (not is_fem) and any(w in top_low for w in _MALE_ARTIST_CUES)
+        if is_fem or (len(q_tokens) >= 2 and not is_male):
+            return orig_items, []
+
+    # 若命中主流男原唱（如搜“十年”命中陈奕迅、搜“晴天”命中周杰伦），带原唱名在音乐区搜女声翻唱，彻底杜绝同名错歌
+    fem_kw = f"{q_clean} 女声 翻唱"
+    if len(q_tokens) == 1 and orig_items:
+        sample_low = " ".join(f"{it.get('title', '')} {it.get('author', '')}" for it in orig_items[:4]).lower()
+        for ma in _MALE_ARTIST_CUES:
+            if len(ma) >= 2 and ma not in {"男声", "男生版", "男版", "阿lok"} and ma in sample_low:
+                fem_kw = f"{ma} {q_clean} 女声 翻唱"
+                break
+
+    fem_items = _bili_search_raw(fem_kw, limit=10, tids=3, query_ctx=q_clean)
+    if not fem_items and fem_kw != f"{q_clean} 女声 翻唱":
+        fem_items = _bili_search_raw(f"{q_clean} 女声 翻唱", limit=8, tids=3, query_ctx=q_clean)
+    if not fem_items:
+        fem_items = _bili_search_raw(f"{q_clean} 女声 翻唱", limit=8, query_ctx=q_clean)
+    return orig_items, fem_items
+
+
 def _prepare_stems_from_bili(
     query: str, *, rvc_base: str, ffmpeg_bin: str, sep_quality: str = "balanced", on_progress: Any = None
 ) -> dict[str, Any]:
-    _emit_prog(on_progress, 8, f"B 站搜歌匹配《{query}》")
-    orig_items = _bili_search_raw(query, limit=8)
-    fem_items = _bili_search_raw(f"{query} 女声 翻唱", limit=8)
+    _emit_prog(on_progress, 8, f"B 站双路由搜歌匹配《{query}》")
+    orig_items, fem_items = _search_bili_dual_route(query)
     cands = select_bili_song_candidates(query, orig_items, fem_items)
     if not cands:
         raise RuntimeError(f"B 站暂未搜到合适的《{query}》歌曲素材")

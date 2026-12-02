@@ -2681,6 +2681,31 @@ class TestCore(unittest.TestCase):
         picked_k = select_bili_song_candidates("康神 兰花草", orig_k, fem_k)
         self.assertEqual(picked_k[0]["bvid"], "BV1KANG001")
 
+        # 校验现场噪声/3D音效/倍速/AI翻唱/同名错歌过滤，以及官方纯享原版优先
+        from bot.voice.sing import _is_bad_song_entry
+
+        self.assertTrue(_is_bad_song_entry("女版晴天 3d音效完整版", "晴天"))
+        self.assertTrue(_is_bad_song_entry("《雨爱dj》1.03x 一支yuuu", "雨爱"))
+        self.assertTrue(_is_bad_song_entry("【ai艾尔莎】做一晚泥工", "做一晚泥工"))
+        self.assertTrue(_is_bad_song_entry("星遥的翻唱笔记《稻香》ai-produced cover", "稻香"))
+        self.assertFalse(_is_bad_song_entry("女版晴天 3d音效完整版", "3d音效 晴天"))
+
+        orig_lx = [
+            {"bvid": "BV1LIVE", "title": "花泽香菜《恋爱循环》2015 现场，来自宅男的怒吼", "author": "up", "duration": 274, "play": 6460000, "rank": 0, "music_zone": True},
+            {"bvid": "BV1STUDIO", "title": "[1080P超清] 恋爱循环 - 千石抚子(CV.花泽香菜) [化物语NCOP&NCED]", "author": "up2", "duration": 182, "play": 3260000, "rank": 1, "music_zone": True},
+        ]
+        self.assertEqual(select_bili_song_candidates("恋爱循环", orig_lx, [])[0]["bvid"], "BV1STUDIO")
+
+        fem_sn = [
+            {"bvid": "BV1WRONG1", "title": "兄妹 (抖音女声治愈版) - 刘大拿 (原唱：陈奕迅)", "author": "up", "duration": 178, "play": 260000, "rank": 0, "music_zone": True},
+            {"bvid": "BV1WRONG2", "title": "『盗墓笔记 · 十年人间』霸气女声演唱", "author": "up2", "duration": 252, "play": 5110000, "rank": 1, "music_zone": True},
+            {"bvid": "BV1RIGHT", "title": "温柔清甜女声翻唱陈奕迅《十年》", "author": "七水Lena", "duration": 206, "play": 681000, "rank": 2, "music_zone": True},
+        ]
+        orig_sn = [
+            {"bvid": "BV1EASON", "title": "【Hi-Res无损】陈奕迅《十年》", "author": "音乐馆", "duration": 205, "play": 1800000, "rank": 0, "music_zone": True},
+        ]
+        self.assertEqual(select_bili_song_candidates("十年", orig_sn, fem_sn)[0]["bvid"], "BV1RIGHT")
+
         # 音频输出监控进度状态机与回听缓冲
         from bot.voice.gateway import (
             begin_audio_job,

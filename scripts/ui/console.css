@@ -316,11 +316,13 @@ html, body {
 
 /* Group reply settings card */
 .group-panel {
-  padding: 10px 13px; border-radius: 13px; background: var(--glass);
+  padding: 9px 13px; border-radius: 13px; background: var(--glass);
   border: 1px solid var(--border); box-shadow: var(--inset-hi); flex-shrink: 0;
+  display: flex; flex-direction: column; gap: 8px;
 }
-.grp-grid { display: grid; grid-template-columns: 1.05fr 0.95fr 1.22fr 1.05fr; gap: 12px; align-items: end; }
-.grp-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.grp-grid-r1 { display: grid; grid-template-columns: 1.2fr 1fr 0.95fr; gap: 12px; align-items: end; }
+.grp-grid-r2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; align-items: end; }
+.grp-col { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .grp-lbl-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .grp-lbl { font-size: 10.5px; font-weight: 600; color: var(--muted); }
 .vp-hint { font-family: Consolas, monospace; font-size: 10.5px; color: var(--accent-txt); font-weight: 700; }
@@ -356,6 +358,7 @@ html, body {
 .g-seg.c3 { grid-template-columns: repeat(3, 1fr); }
 .g-seg.c4 { grid-template-columns: repeat(4, 1fr); }
 .tog-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; height: 30px; }
+.tog-row.c2 { grid-template-columns: repeat(2, 1fr); }
 .tog-btn {
   height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border-soft);
   background: rgba(12, 14, 34, 0.54); color: var(--muted); font-size: 11px; font-weight: 600;

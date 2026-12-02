@@ -691,7 +691,8 @@ def load_host_group_settings(root: Path | None = None) -> dict:
         "group_at_only": True,
         "group_reply_mode": "at_only",
         "group_chime_in": True,
-        "group_chime_prob": 0.16,
+        "group_chime_level": "medium",
+        "group_chime_prob": 0.40,
         "recall_catch_mode": "expose",
         "pat_reply_enabled": True,
         "split_reply": True,
@@ -717,6 +718,8 @@ def load_host_group_settings(root: Path | None = None) -> dict:
                 defaults.update(raw)
                 if "group_reply_mode" not in raw:
                     defaults["group_reply_mode"] = "at_only" if defaults.get("group_at_only", True) else "free"
+                if "group_chime_level" not in raw:
+                    defaults["group_chime_level"] = "medium" if defaults.get("group_chime_in", True) else "off"
         except Exception:
             pass
     vp = base / "config" / "voice_style.json"

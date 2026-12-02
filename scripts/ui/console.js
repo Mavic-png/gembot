@@ -253,7 +253,17 @@ function renderGroupSettings(gs) {
   if (!vpEditing && Date.now() >= vpHoldUntil && document.activeElement !== $("grpVprobInput")) {
     syncVprobUi(Math.round(Number(gs.voice_probability ?? 0.38) * 100));
   }
-  $("togChime").classList.toggle("on", gs.group_chime_in !== false);
+  const chLv = gs.group_chime_level || (gs.group_chime_in === false ? "off" : "medium");
+  const chHints = {
+    off: "已关",
+    low: "兴趣30% · 5m冷却",
+    medium: "兴趣40% · 热闹12% · 4m",
+    high: "兴趣55% · 热闹22% · 2.5m",
+  };
+  document.querySelectorAll("#grpChimeSeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ch === chLv);
+  });
+  $("chimeHint").textContent = chHints[chLv] || chHints.medium;
   $("togPat").classList.toggle("on", gs.pat_reply_enabled !== false);
   $("togSplit").classList.toggle("on", gs.split_reply !== false);
   const lim = Number(gs.image_gen_daily_limit ?? 3);
@@ -317,7 +327,9 @@ $("grpVprobInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); $("grpVprobInput").blur(); }
 });
 $("grpVprobInput").addEventListener("change", commitVprobInput);
-$("togChime").onclick = () => patchGroup({ group_chime_in: !$("togChime").classList.contains("on") });
+document.querySelectorAll("#grpChimeSeg .seg-btn").forEach((b) => {
+  b.onclick = () => patchGroup({ group_chime_level: b.dataset.ch });
+});
 $("togPat").onclick = () => patchGroup({ pat_reply_enabled: !$("togPat").classList.contains("on") });
 $("togSplit").onclick = () => patchGroup({ split_reply: !$("togSplit").classList.contains("on") });
 

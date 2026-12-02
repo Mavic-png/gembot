@@ -503,7 +503,8 @@ _GROUP_DEFAULTS = {
     "group_at_only": True,
     "group_reply_mode": "at_only",
     "group_chime_in": True,
-    "group_chime_prob": 0.16,
+    "group_chime_level": "medium",
+    "group_chime_prob": 0.40,
     "recall_catch_mode": "expose",
     "pat_reply_enabled": True,
     "split_reply": True,
@@ -536,6 +537,8 @@ def get_group_settings(root: Path = ROOT_DIR) -> dict:
                 out.update(raw)
                 if "group_reply_mode" not in raw:
                     out["group_reply_mode"] = "at_only" if out.get("group_at_only", True) else "free"
+                if "group_chime_level" not in raw:
+                    out["group_chime_level"] = "medium" if out.get("group_chime_in", True) else "off"
         except Exception:
             pass
     for k in ("group_overrides", "user_remarks", "user_profiles", "group_remarks", "group_notes"):
@@ -553,8 +556,17 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
     elif "group_at_only" in patch:
         cur["group_at_only"] = bool(patch["group_at_only"])
         cur["group_reply_mode"] = "at_only" if cur["group_at_only"] else "free"
-    if "group_chime_in" in patch:
+    if "group_chime_level" in patch:
+        lv = str(patch["group_chime_level"]).strip().lower()
+        if lv in ("off", "low", "medium", "high"):
+            cur["group_chime_level"] = lv
+            cur["group_chime_in"] = (lv != "off")
+            cur["group_chime_prob"] = {"off": 0.0, "low": 0.30, "medium": 0.40, "high": 0.55}[lv]
+    elif "group_chime_in" in patch:
         cur["group_chime_in"] = bool(patch["group_chime_in"])
+        cur["group_chime_level"] = "medium" if cur["group_chime_in"] else "off"
+        if cur["group_chime_in"] and float(cur.get("group_chime_prob") or 0) <= 0:
+            cur["group_chime_prob"] = 0.40
     if "group_chime_prob" in patch:
         cur["group_chime_prob"] = max(0.0, min(1.0, float(patch["group_chime_prob"])))
     if "recall_catch_mode" in patch:
@@ -675,9 +687,11 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
     mode_map = {"at_only": "仅 @ 回复", "smart": "智能读空气", "free": "自由畅聊"}
     mode_txt = mode_map.get(cur.get("group_reply_mode", "at_only"), "仅 @ 回复")
     rc_map = {"expose": "揭穿", "tease": "含蓄", "off": "关闭"}
+    ch_map = {"off": "关", "low": "克制", "medium": "适中", "high": "活跃"}
+    ch_txt = ch_map.get(cur.get("group_chime_level", "medium"), "适中")
     msg = (
         f"群聊设置已保存并实时同步：{mode_txt} | 抓撤回:{rc_map.get(cur['recall_catch_mode'])} | "
-        f"语音:{int(cur['voice_probability']*100)}% | 插嘴:{'开' if cur['group_chime_in'] else '关'} | "
+        f"语音:{int(cur['voice_probability']*100)}% | 插嘴:{ch_txt} | "
         f"拍一拍:{'开' if cur['pat_reply_enabled'] else '关'} | 分段:{'开' if cur['split_reply'] else '关'}"
     )
     return True, msg, cur

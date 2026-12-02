@@ -48,7 +48,26 @@ _QUOTE_UTILITY_CUES = (
     "太长不看", "帮我总结", "总结一下这个", "省流", "配字", "做成表情包", "加字",
 )
 _OTHER_AT_RE = re.compile(r"(?:^|[\s，。！？,!?])@([^\s@\u2005]{1,24})")
-_CHIME_KEYWORDS = ("打瓦", "无畏契约", "kskbl", "zdjd", "wkzkbl", "康康", "zmjjkk", "cxy", "基米", "氢基米", "克娘", "deepseek", "十连跪", "排位连跪")
+_CHIME_KEYWORDS = (
+    # 游戏 / 电竞开黑
+    "打瓦", "无畏契约", "cs2", "csgo", "ff7", "五排", "开黑", "上号", "上分", "掉分",
+    "排位", "连跪", "十连跪", "排位连跪", "连胜", "晋级", "翻盘", "mvp", "战绩",
+    "steam", "黑神话", "崩铁", "原神", "鸣潮", "绝区零", "英雄联盟", "lol", "金s", "神话",
+    "康康", "zmjjkk", "edg", "xlg", "战狗", "赛程", "比赛", "fps",
+    # 群常用梗 / 机器人 / AI
+    "kskbl", "zdjd", "wkzkbl", "cxy", "基米", "氢基米", "克娘", "deepseek",
+    # 日常吃喝 / 熬夜 / 二次元 / B站
+    "吃啥", "吃什么", "夜宵", "外卖", "奶茶", "咖啡", "好困", "睡不着", "熬夜", "通宵",
+    "加班", "下班", "周末", "放假", "抽卡", "歪了", "出金", "出货", "保底",
+    "显卡", "电脑", "b站", "番剧", "新番", "动漫", "电影", "大肥鱼", "七海", "手办",
+)
+_CHIME_QUESTION_CUES = ("？", "?", "有没有", "推荐", "怎么", "咋", "谁", "吗", "么", "啥")
+_CHIME_PRESETS: dict[str, dict[str, Any]] = {
+    "off": {"enabled": False, "topic_prob": 0.0, "lively_prob": 0.0, "cooldown": 300, "min_len": 999, "need_lively_ctx": True},
+    "low": {"enabled": True, "topic_prob": 0.30, "lively_prob": 0.0, "cooldown": 300, "min_len": 999, "need_lively_ctx": True},
+    "medium": {"enabled": True, "topic_prob": 0.40, "lively_prob": 0.12, "cooldown": 240, "min_len": 6, "need_lively_ctx": True},
+    "high": {"enabled": True, "topic_prob": 0.55, "lively_prob": 0.22, "cooldown": 150, "min_len": 5, "need_lively_ctx": False},
+}
 
 
 def _has_other_at(text: str) -> bool:
@@ -348,8 +367,11 @@ class WX4DesktopChannel(BaseChannel):
         self.self_name = config.wx4_self_name
         self.poll_interval = config.wx4_poll_interval
         self.group_chime_in = config.wx4_group_chime_in
+        self.group_chime_level: str = "medium" if config.wx4_group_chime_in else "off"
         self.group_chime_prob = config.wx4_group_chime_prob
         self.group_chime_cooldown = config.wx4_group_chime_cooldown
+        self._last_chime_kind: dict[str, str] = {}
+        self._bili_kb_kw_cache: tuple[float, tuple[str, ...]] = (0.0, ())
         self._stop_event = asyncio.Event()
         self._ui_lock = asyncio.Lock()
         self._backend_name = ""
@@ -603,22 +625,76 @@ class WX4DesktopChannel(BaseChannel):
         for item in existing:
             buf.append(item)
 
+    def set_chime_level(self, level: str) -> str:
+        """切换群聊主动插嘴挡位：off（关）/ low（克制）/ medium（适中）/ high（活跃）。"""
+        lv = (level or "medium").strip().lower()
+        if lv not in _CHIME_PRESETS:
+            lv = "medium"
+        p = _CHIME_PRESETS[lv]
+        self.group_chime_level = lv
+        self.group_chime_in = bool(p["enabled"])
+        self.group_chime_prob = float(p["topic_prob"])
+        self.group_chime_cooldown = int(p["cooldown"])
+        return lv
+
+    def _get_dynamic_chime_keywords(self, now: float) -> tuple[str, ...]:
+        ts, kws = self._bili_kb_kw_cache
+        if now - ts < 30.0:
+            return kws
+        out: list[str] = []
+        try:
+            from ..bili_kb import load_bili_kb
+
+            for it in load_bili_kb(self.config.root_dir):
+                for tok in [it.get("topic"), *(it.get("aliases") or [])]:
+                    s = str(tok or "").strip().lower()
+                    if len(s) >= 2 and s not in out:
+                        out.append(s)
+        except Exception:
+            pass
+        res = tuple(out[:40])
+        self._bili_kb_kw_cache = (now, res)
+        return res
+
     def _should_group_chime_in(
         self, chat_name: str, text: str, *, now_ts: float | None = None, roll: float | None = None
     ) -> bool:
-        if not self.group_chime_in or not text or self.group_chime_prob <= 0:
+        lv = self.group_chime_level if self.group_chime_level in _CHIME_PRESETS else ("medium" if self.group_chime_in else "off")
+        if not self.group_chime_in or lv == "off" or not text:
             return False
-        low = text.lower()
-        if not any(kw in low for kw in _CHIME_KEYWORDS):
+        cleaned = text.strip()
+        if not cleaned or _is_trivial_ack(cleaned):
             return False
         now = now_ts if now_ts is not None else time.time()
         last = self._group_last_chime.get(chat_name, 0.0)
         if now - last < self.group_chime_cooldown:
             return False
+        preset = _CHIME_PRESETS[lv]
+        low = cleaned.lower()
+        dyn_kws = self._get_dynamic_chime_keywords(now)
+        is_topic = any(kw in low for kw in _CHIME_KEYWORDS) or any(kw in low for kw in dyn_kws)
         r = roll if roll is not None else random.random()
-        if r >= self.group_chime_prob:
+        if is_topic:
+            topic_p = self.group_chime_prob if self.group_chime_prob > 0 else float(preset["topic_prob"])
+            if topic_p <= 0 or r >= topic_p:
+                return False
+            self._group_last_chime[chat_name] = now
+            self._last_chime_kind[chat_name] = "topic"
+            return True
+
+        lively_p = float(preset["lively_prob"])
+        if lively_p <= 0 or len(cleaned) < int(preset["min_len"]):
+            return False
+        if preset["need_lively_ctx"]:
+            has_q = any(c in cleaned for c in _CHIME_QUESTION_CUES)
+            amb = self._group_ambient.get(chat_name) or ()
+            recent_amb = sum(1 for ts, _s, _t in amb if (now - ts) <= 180.0)
+            if not has_q and recent_amb < 2:
+                return False
+        if r >= lively_p:
             return False
         self._group_last_chime[chat_name] = now
+        self._last_chime_kind[chat_name] = "lively"
         return True
 
     def _connect_backend(self) -> None:
@@ -1393,7 +1469,13 @@ class WX4DesktopChannel(BaseChannel):
                 ):
                     ok = True
                     chime_triggered = True
-                    logger.info("[wx4] 群聊窥屏命中感兴趣话题，触发低概率自然插嘴 (%s): %s", chat_name, cleaned[:40])
+                    chime_kind = self._last_chime_kind.get(chat_name, "topic")
+                    if chime_kind == "lively":
+                        allow_no_reply = True
+                    logger.info(
+                        "[wx4] 群聊触发自然插嘴 (挡位=%s, 类型=%s, chat=%s): %s",
+                        self.group_chime_level, chime_kind, chat_name, cleaned[:40],
+                    )
                 else:
                     self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
                     return
@@ -1402,7 +1484,10 @@ class WX4DesktopChannel(BaseChannel):
 
         ambient_lines = self._pop_group_ambient(chat_name) if final_group else []
         if chime_triggered:
-            ambient_lines.append("（系统提示：群里没人@你，但你潜水看到感兴趣的话题，简短顺嘴插一句吐槽即可）")
+            if self._last_chime_kind.get(chat_name) == "lively":
+                ambient_lines.append("（系统提示：群里聊得挺热闹，你潜水看到觉得能自然接一句就简短吐槽/搭话；若觉得插不上嘴或和自己无关，只回复 [NO_REPLY] 安静吃瓜）")
+            else:
+                ambient_lines.append("（系统提示：群里没人@你，但你潜水看到感兴趣的话题，简短顺嘴插一句吐槽即可）")
         recent_media = (
             self._pick_recent_group_media(chat_name, sender, cleaned)
             if (final_group and mtype not in {"image", "emotion", "voice", "video", "file"})

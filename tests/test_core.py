@@ -697,12 +697,23 @@ class TestCore(unittest.TestCase):
         self.assertFalse(vp.should_synthesize(session_id="u1", user_text="hi", reply_text="你好呀", conf=mirror_conf, user_sent_audio=False))
         self.assertTrue(vp.should_synthesize(session_id="u1", user_text="[语音]", reply_text="你好呀", conf=mirror_conf, user_sent_audio=True))
 
-        # #4 群聊窥屏自然插嘴与冷却
+        # #4 群聊主动插嘴四挡位（关 / 克制 / 适中 / 活跃）与冷却
         wx = WX4DesktopChannel(BotConfig(root_dir=cfg_adm.root_dir, wx4_group_chime_in=True, wx4_group_chime_prob=0.5, wx4_group_chime_cooldown=300))
+        wx.set_chime_level("low")
         self.assertTrue(wx._should_group_chime_in("顶级被杀者", "今晚打瓦吗兄弟们", now_ts=1000.0, roll=0.1))
         self.assertFalse(wx._should_group_chime_in("顶级被杀者", "kskbl", now_ts=1050.0, roll=0.01))
-        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "kskbl", now_ts=1400.0, roll=0.1))
-        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "今天中午吃什么", now_ts=2000.0, roll=0.0))
+        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "今晚开一把cs2", now_ts=1400.0, roll=0.2))
+        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "明天顺路去办张卡", now_ts=2000.0, roll=0.0))
+        wx.set_chime_level("medium")
+        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "今天中午吃什么", now_ts=2400.0, roll=0.35))
+        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "明天顺路去办张卡吗？", now_ts=2700.0, roll=0.05))
+        self.assertEqual(wx._last_chime_kind.get("顶级被杀者"), "lively")
+        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "哈哈", now_ts=3100.0, roll=0.0))
+        wx.set_chime_level("high")
+        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "刚到家累瘫在沙发上", now_ts=3100.0, roll=0.18))
+        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "刚到家累瘫在沙发上", now_ts=3200.0, roll=0.01))
+        wx.set_chime_level("off")
+        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "今晚打瓦吗兄弟们", now_ts=4000.0, roll=0.0))
 
         # #6 按需联网 search_web
         self.assertTrue(needs_web_search("帮我查一下今天EDG比赛赛程"))

@@ -1383,10 +1383,13 @@ class BotApp:
                             ch._group_mode_overrides[g] = "free" if val else "at_only"
                         if hasattr(ch, "_group_free_chat"):
                             ch._group_free_chat[g] = val
-        if "group_chime_in" in data and hasattr(ch, "group_chime_in"):
-            ch.group_chime_in = bool(data["group_chime_in"])
-        if "group_chime_prob" in data and hasattr(ch, "group_chime_prob"):
-            ch.group_chime_prob = max(0.0, min(1.0, float(data["group_chime_prob"])))
+        if "group_chime_level" in data and hasattr(ch, "set_chime_level"):
+            ch.set_chime_level(str(data["group_chime_level"]))
+        else:
+            if "group_chime_in" in data and hasattr(ch, "group_chime_in"):
+                ch.group_chime_in = bool(data["group_chime_in"])
+            if "group_chime_prob" in data and hasattr(ch, "group_chime_prob"):
+                ch.group_chime_prob = max(0.0, min(1.0, float(data["group_chime_prob"])))
         if "recall_catch_mode" in data and hasattr(ch, "set_recall_mode"):
             ch.set_recall_mode(str(data["recall_catch_mode"]))
         if "pat_reply_enabled" in data and hasattr(ch, "_pat_enabled"):

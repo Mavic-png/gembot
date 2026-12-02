@@ -167,7 +167,7 @@
       </section>
 
       <section class="group-panel">
-        <div class="grp-grid">
+        <div class="grp-grid-r1">
           <div class="grp-col">
             <span class="grp-lbl">群聊触发模式</span>
             <div class="g-seg c3" id="grpAtSeg">
@@ -185,6 +185,27 @@
             </div>
           </div>
           <div class="grp-col">
+            <span class="grp-lbl">互动开关</span>
+            <div class="tog-row c2">
+              <button class="tog-btn" id="togPat" title="被拍一拍时自动傲娇反击"><span class="td"></span>拍一拍</button>
+              <button class="tog-btn" id="togSplit" title="长回复拆成2句模拟真人发送"><span class="td"></span>分段</button>
+            </div>
+          </div>
+        </div>
+        <div class="grp-grid-r2">
+          <div class="grp-col">
+            <div class="grp-lbl-row">
+              <span class="grp-lbl">主动插嘴挡位</span>
+              <span class="vp-hint" id="chimeHint">兴趣40%·热闹12%·4m</span>
+            </div>
+            <div class="g-seg c4" id="grpChimeSeg">
+              <button class="seg-btn" data-ch="off" title="关闭：没人@或喊名字时完全不主动插嘴">关</button>
+              <button class="seg-btn" data-ch="low" title="克制：只聊到游戏/日常/B站梗时 30% 概率接一句，冷却 5 分钟">克制</button>
+              <button class="seg-btn mode-smart" data-ch="medium" title="适中（推荐）：兴趣话题 40% + 群聊热闹/提问 12% 读空气插嘴，冷却 4 分钟">适中</button>
+              <button class="seg-btn mode-free" data-ch="high" title="活跃损友：兴趣话题 55% + 非水话 22% 读空气插嘴，冷却 2.5 分钟">活跃</button>
+            </div>
+          </div>
+          <div class="grp-col">
             <div class="grp-lbl-row">
               <span class="grp-lbl">随机语音概率</span>
               <span class="vp-hint" id="vpHint">38%</span>
@@ -195,14 +216,6 @@
                 <input type="number" class="vp-num" id="grpVprobInput" min="0" max="100" step="1" value="38" />
                 <span class="vp-pct">%</span>
               </div>
-            </div>
-          </div>
-          <div class="grp-col">
-            <span class="grp-lbl">互动开关</span>
-            <div class="tog-row">
-              <button class="tog-btn" id="togChime" title="群里没人@时低概率自然插嘴"><span class="td"></span>插嘴</button>
-              <button class="tog-btn" id="togPat" title="被拍一拍时自动傲娇反击"><span class="td"></span>拍一拍</button>
-              <button class="tog-btn" id="togSplit" title="长回复拆成2句模拟真人发送"><span class="td"></span>分段</button>
             </div>
           </div>
         </div>

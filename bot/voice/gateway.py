@@ -674,6 +674,8 @@ def load_host_group_settings(root: Path | None = None) -> dict:
         "bili_share_daily_limit": 2,
         "bili_share_target": "",
         "bili_share_at": "",
+        "user_remarks": {},
+        "group_remarks": {},
         "updated_at": 0,
     }
     p = base / "config" / "group_settings.json"

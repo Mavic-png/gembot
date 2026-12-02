@@ -112,6 +112,8 @@ class BotApp:
         self.bili_share_daily_limit: int = 2
         self.bili_share_target: str = ""
         self.bili_share_at: str = ""
+        self.user_remarks: dict[str, str] = {}
+        self.group_remarks: dict[str, str] = {}
         self.bili_surf = BiliSurfScheduler(
             config.root_dir,
             proxy=config.https_proxy or config.http_proxy,
@@ -827,6 +829,9 @@ class BotApp:
 
         rel_subject = msg.sender_name or msg.session_id
         rel_hint = self.memory.format_relationship_hint(msg.session_id, rel_subject)
+        rem_hint = self._format_remark_hint(msg.session_id, rel_subject, is_group=msg.is_group)
+        if rem_hint:
+            rel_hint = f"{rel_hint}\n{rem_hint}" if rel_hint else rem_hint
         slang_hint = self.memory.format_slang_hint(msg.session_id, user_text)
         extra_parts = [self.memes.build_prompt_hint(msg.session_id)]
         if (msg.is_group and self.bili_surf_group) or (not msg.is_group and self.bili_surf_dm):
@@ -1115,6 +1120,9 @@ class BotApp:
             session_id, excuse, limit=8, sender_name=sender_name, is_group=is_group
         )
         rel_hint = self.memory.format_relationship_hint(session_id, rel_subject)
+        rem_hint = self._format_remark_hint(session_id, rel_subject, is_group=is_group)
+        if rem_hint:
+            rel_hint = f"{rel_hint}\n{rem_hint}" if rel_hint else rem_hint
         system_prompt = build_system_instruction(
             self.config.load_persona(),
             memories,
@@ -1273,6 +1281,20 @@ class BotApp:
         except Exception as exc:
             logger.debug("[update] 重启完成回执发送失败: %s", exc)
 
+    def _format_remark_hint(self, session_id: str, subject: str, *, is_group: bool) -> str:
+        """生成自定义用户备注与群聊备注提示（不影响真实微信路由与 @人 名称）。"""
+        parts: list[str] = []
+        sid = str(session_id or "").strip()
+        subj = str(subject or "").strip()
+        u_rem = self.user_remarks.get(f"{sid}::{subj}") or self.user_remarks.get(subj) or ""
+        if u_rem and u_rem != subj:
+            parts.append(f"- 你给对方记的专属备注/称呼是「{u_rem}」（原微信名 {subj}，聊天时可自然这么叫 ta）")
+        if is_group:
+            g_rem = self.group_remarks.get(sid) or ""
+            if g_rem and g_rem != sid:
+                parts.append(f"- 当前群聊的自定义备注是「{g_rem}」（原群名 {sid}）")
+        return "\n".join(parts)
+
     def apply_group_settings(self, data: dict) -> None:
         if not isinstance(data, dict):
             return
@@ -1341,6 +1363,18 @@ class BotApp:
             self.bili_share_target = str(data.get("bili_share_target") or "").strip()
         if "bili_share_at" in data:
             self.bili_share_at = str(data.get("bili_share_at") or "").strip()
+        if isinstance(data.get("user_remarks"), dict):
+            self.user_remarks = {
+                str(k).strip(): str(v).strip()
+                for k, v in data["user_remarks"].items()
+                if str(k).strip() and str(v).strip()
+            }
+        if isinstance(data.get("group_remarks"), dict):
+            self.group_remarks = {
+                str(k).strip(): str(v).strip()
+                for k, v in data["group_remarks"].items()
+                if str(k).strip() and str(v).strip()
+            }
         prob = float(data["voice_probability"]) if "voice_probability" in data else None
         timbre = str(data["default_timbre"]) if data.get("default_timbre") else None
         if prob is not None or timbre is not None:

@@ -1,7 +1,6 @@
 """氢基米控制台后端：无弹窗状态检测与脚本流式执行（仅用标准库）。"""
 from __future__ import annotations
 
-import ctypes
 import datetime as _dt
 import json
 import os
@@ -57,6 +56,8 @@ def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
+        import ctypes
+
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
         k32 = ctypes.windll.kernel32
@@ -80,6 +81,8 @@ def pid_alive(pid: int) -> bool:
 def has_process_name(target: str) -> bool:
     if os.name != "nt":
         return False
+    import ctypes
+
     TH32CS_SNAPPROCESS = 0x00000002
 
     class PROCESSENTRY32W(ctypes.Structure):
@@ -513,12 +516,17 @@ _GROUP_DEFAULTS = {
     "bili_share_target": "",
     "bili_share_at": "",
     "group_overrides": {},
+    "user_remarks": {},
+    "group_remarks": {},
     "updated_at": 0,
 }
 
 
 def get_group_settings(root: Path = ROOT_DIR) -> dict:
     out = dict(_GROUP_DEFAULTS)
+    out["group_overrides"] = {}
+    out["user_remarks"] = {}
+    out["group_remarks"] = {}
     p = root / "config" / "group_settings.json"
     if p.is_file():
         try:
@@ -529,6 +537,8 @@ def get_group_settings(root: Path = ROOT_DIR) -> dict:
                     out["group_reply_mode"] = "at_only" if out.get("group_at_only", True) else "free"
         except Exception:
             pass
+    for k in ("group_overrides", "user_remarks", "group_remarks"):
+        out[k] = dict(out.get(k) or {}) if isinstance(out.get(k), dict) else {}
     return out
 
 
@@ -581,6 +591,30 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
             elif isinstance(v, bool):
                 cleaned[g] = "free" if v else "at_only"
         cur["group_overrides"] = cleaned
+    if isinstance(patch.get("user_remarks"), dict):
+        ur = dict(cur.get("user_remarks") or {})
+        for k, v in patch["user_remarks"].items():
+            kk = str(k or "").strip()[:120]
+            if not kk:
+                continue
+            vv = str(v or "").strip()[:32]
+            if vv:
+                ur[kk] = vv
+            else:
+                ur.pop(kk, None)
+        cur["user_remarks"] = ur
+    if isinstance(patch.get("group_remarks"), dict):
+        gr = dict(cur.get("group_remarks") or {})
+        for k, v in patch["group_remarks"].items():
+            kk = str(k or "").strip()[:80]
+            if not kk:
+                continue
+            vv = str(v or "").strip()[:32]
+            if vv:
+                gr[kk] = vv
+            else:
+                gr.pop(kk, None)
+        cur["group_remarks"] = gr
     cur["updated_at"] = int(_dt.datetime.now().timestamp() * 1000)
 
     p = root / "config" / "group_settings.json"
@@ -599,6 +633,15 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
                     vp.write_text(json.dumps(vo, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 except Exception:
                     pass
+
+    patch_keys = set(patch.keys())
+    if patch_keys and patch_keys <= {"user_remarks", "group_remarks"}:
+        parts = []
+        if "user_remarks" in patch_keys:
+            parts.append(f"用户备注({len(cur['user_remarks'])})")
+        if "group_remarks" in patch_keys:
+            parts.append(f"群聊备注({len(cur['group_remarks'])})")
+        return True, f"已保存{' / '.join(parts)}并实时同步到机器人", cur
 
     mode_map = {"at_only": "仅 @ 回复", "smart": "智能读空气", "free": "自由畅聊"}
     mode_txt = mode_map.get(cur.get("group_reply_mode", "at_only"), "仅 @ 回复")

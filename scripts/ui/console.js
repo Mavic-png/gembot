@@ -195,7 +195,23 @@ function applyState(data) {
 let vpEditing = false;
 let vpHoldUntil = 0;
 let lastGsUpdatedAt = 0;
+let lastRemarksSig = "";
 let pollSeq = 0;
+
+function getUserRemarks() {
+  return (lastStatus && lastStatus.group_settings && lastStatus.group_settings.user_remarks) || {};
+}
+function getGroupRemarks() {
+  return (lastStatus && lastStatus.group_settings && lastStatus.group_settings.group_remarks) || {};
+}
+function getUserRemark(sid, subj) {
+  const ur = getUserRemarks();
+  return ur[`${sid}::${subj}`] || ur[subj] || "";
+}
+function getGroupRemark(sid) {
+  const gr = getGroupRemarks();
+  return gr[sid] || "";
+}
 
 function syncVprobUi(pctVal) {
   const pct = Math.max(0, Math.min(100, Math.round(Number(pctVal || 0))));
@@ -228,6 +244,12 @@ function renderGroupSettings(gs) {
   const lim = Number(gs.image_gen_daily_limit ?? 3);
   const ovCount = Object.keys(gs.group_overrides || {}).length;
   $("imgLimitBadge").textContent = (lim > 0 ? `${lim}张/天` : "已关") + (ovCount ? `·${ovCount}` : "");
+  const rSig = JSON.stringify([gs.user_remarks || {}, gs.group_remarks || {}]);
+  if (rSig !== lastRemarksSig) {
+    lastRemarksSig = rSig;
+    if ($("relModal").classList.contains("show")) renderRelModal(relCache);
+    if ($("grpModal").classList.contains("show")) renderGrpModalList();
+  }
 }
 
 async function patchGroup(patch) {
@@ -450,17 +472,23 @@ if (portraitEl) {
 }
 document.querySelectorAll(".modal-mask").forEach((mask) => {
   mask.addEventListener("mousedown", (e) => {
-    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list, .bili-list, .bili-kb-tags")) return;
+    if (e.target.closest("button, input, label, textarea, select, a, .clickable, .grp-list, .model-bars, .trend-box, .rel-list, .bili-list, .bili-kb-tags, .rel-edit-bar, .rel-tabs")) return;
     triggerWinDrag(e);
   });
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if ($("biliModal").classList.contains("show")) $("biliModal").classList.remove("show");
-  else if ($("relModal").classList.contains("show")) $("relModal").classList.remove("show");
+  else if ($("relModal").classList.contains("show")) {
+    if ($("relEditBar").style.display !== "none") closeRelRemarkEditor();
+    else $("relModal").classList.remove("show");
+  }
   else if ($("usageModal").classList.contains("show")) $("usageModal").classList.remove("show");
   else if ($("dsModal").classList.contains("show")) $("dsModal").classList.remove("show");
-  else if ($("grpModal").classList.contains("show")) $("grpModal").classList.remove("show");
+  else if ($("grpModal").classList.contains("show")) {
+    if ($("grpEditBar").style.display !== "none") closeGrpRemarkEditor();
+    else $("grpModal").classList.remove("show");
+  }
   else if ($("pwdModal").classList.contains("show")) closeModal({ mode: "cancel" });
 });
 
@@ -582,6 +610,30 @@ $("dsTestBtn").onclick = async () => {
 let draftOverrides = {};
 let draftGroups = [];
 let draftImgLim = 3;
+let grpEditTarget = "";
+
+function closeGrpRemarkEditor() {
+  grpEditTarget = "";
+  $("grpEditBar").style.display = "none";
+}
+
+function openGrpRemarkEditor(g) {
+  grpEditTarget = g;
+  $("grpEditLbl").textContent = `群：${g}`;
+  $("grpEditLbl").title = `原群名：${g}`;
+  $("grpEditInput").value = getGroupRemark(g);
+  $("grpEditBar").style.display = "flex";
+  setTimeout(() => { $("grpEditInput").focus(); $("grpEditInput").select(); }, 20);
+}
+
+async function saveGrpRemark(val) {
+  if (!grpEditTarget) return;
+  const target = grpEditTarget;
+  closeGrpRemarkEditor();
+  await patchGroup({ group_remarks: { [target]: (val || "").trim() } });
+  renderGrpModalList();
+  if ($("relModal").classList.contains("show")) renderRelModal(relCache);
+}
 
 function renderGrpModalList() {
   document.querySelectorAll("#imgLimSeg .seg-btn").forEach((b) => {
@@ -596,9 +648,30 @@ function renderGrpModalList() {
   for (const g of draftGroups) {
     const row = document.createElement("div");
     row.className = "grp-item";
+    const left = document.createElement("div");
+    left.className = "grp-item-left";
+    const gRem = getGroupRemark(g);
     const name = document.createElement("span");
     name.className = "grp-item-name";
-    name.textContent = g;
+    name.textContent = gRem || g;
+    name.style.cursor = "pointer";
+    name.title = gRem ? `自定义群备注：${gRem}（原群名：${g}），点击修改` : `点击自定义群聊备注（${g}）`;
+    name.onclick = () => openGrpRemarkEditor(g);
+    left.appendChild(name);
+    if (gRem) {
+      const orig = document.createElement("span");
+      orig.className = "grp-item-orig";
+      orig.textContent = `原:${g}`;
+      orig.title = `原微信群名：${g}`;
+      left.appendChild(orig);
+    }
+    const pen = document.createElement("button");
+    pen.className = "rel-pen";
+    pen.textContent = "✎";
+    pen.title = `自定义「${g}」群备注`;
+    pen.onclick = () => openGrpRemarkEditor(g);
+    left.appendChild(pen);
+
     const seg = document.createElement("div");
     seg.className = "grp-item-seg";
     const rawOv = draftOverrides[g];
@@ -616,7 +689,7 @@ function renderGrpModalList() {
       };
       seg.appendChild(btn);
     }
-    row.appendChild(name);
+    row.appendChild(left);
     row.appendChild(seg);
     list.appendChild(row);
   }
@@ -626,12 +699,20 @@ $("btnGrpAdv").onclick = () => {
   const gs = (lastStatus && lastStatus.group_settings) || {};
   draftImgLim = Number(gs.image_gen_daily_limit ?? 3);
   draftOverrides = Object.assign({}, gs.group_overrides || {});
-  const set = new Set([...(lastStatus && lastStatus.vm_bot_chats || []), ...Object.keys(draftOverrides)]);
+  const set = new Set([...(lastStatus && lastStatus.vm_bot_chats || []), ...Object.keys(draftOverrides), ...Object.keys(gs.group_remarks || {})]);
   draftGroups = Array.from(set);
   $("grpNewInput").value = "";
+  closeGrpRemarkEditor();
   renderGrpModalList();
   $("grpModal").classList.add("show");
 };
+
+$("grpEditSaveBtn").onclick = () => saveGrpRemark($("grpEditInput").value);
+$("grpEditClearBtn").onclick = () => saveGrpRemark("");
+$("grpEditCancelBtn").onclick = closeGrpRemarkEditor;
+$("grpEditInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); saveGrpRemark($("grpEditInput").value); }
+});
 
 document.querySelectorAll("#imgLimSeg .seg-btn").forEach((b) => {
   b.onclick = () => { draftImgLim = Number(b.dataset.lim); renderGrpModalList(); };
@@ -643,10 +724,11 @@ $("grpAddBtn").onclick = () => {
   renderGrpModalList();
 };
 $("grpSaveBtn").onclick = async () => {
+  closeGrpRemarkEditor();
   await patchGroup({ image_gen_daily_limit: draftImgLim, group_overrides: draftOverrides });
   $("grpModal").classList.remove("show");
 };
-$("grpCancelBtn").onclick = () => $("grpModal").classList.remove("show");
+$("grpCancelBtn").onclick = () => { closeGrpRemarkEditor(); $("grpModal").classList.remove("show"); };
 
 
 // === 额度与用量统计弹窗 ===
@@ -741,6 +823,45 @@ $("uTopCloseBtn").onclick = () => $("usageModal").classList.remove("show");
 // === 用户好感度与情绪档案弹窗 ===
 let relCache = { items: [], updated_at: 0, source: "" };
 let relFilterSess = "__all__";
+let relEditState = null; // { mode: "user" | "group", sid, subj }
+
+function closeRelRemarkEditor() {
+  relEditState = null;
+  $("relEditBar").style.display = "none";
+}
+
+function openRelRemarkEditor(mode, sid, subj) {
+  relEditState = { mode, sid, subj };
+  if (mode === "group") {
+    $("relEditLbl").textContent = `群备注：${sid}`;
+    $("relEditLbl").title = `原微信群名：${sid}`;
+    $("relEditInput").placeholder = "输入自定义群聊备注（留空恢复原名）";
+    $("relEditInput").value = getGroupRemark(sid);
+  } else {
+    $("relEditLbl").textContent = `改名：${subj}`;
+    $("relEditLbl").title = `原微信名：${subj}（会话：${sid}）`;
+    $("relEditInput").placeholder = "输入自定义称呼/备注（留空恢复原名）";
+    $("relEditInput").value = getUserRemark(sid, subj);
+  }
+  $("relEditBar").style.display = "flex";
+  setTimeout(() => { $("relEditInput").focus(); $("relEditInput").select(); }, 20);
+}
+
+async function saveRelRemark(val) {
+  if (!relEditState) return;
+  const st = relEditState;
+  const clean = (val || "").trim();
+  closeRelRemarkEditor();
+  if (st.mode === "group") {
+    await patchGroup({ group_remarks: { [st.sid]: clean } });
+  } else {
+    const patch = { [`${st.sid}::${st.subj}`]: clean };
+    if (!clean && (st.subj in getUserRemarks())) patch[st.subj] = "";
+    await patchGroup({ user_remarks: patch });
+  }
+  renderRelModal(relCache);
+  if ($("grpModal").classList.contains("show")) renderGrpModalList();
+}
 
 function renderRelModal(snap) {
   relCache = snap || { items: [], updated_at: 0, source: "" };
@@ -755,13 +876,28 @@ function renderRelModal(snap) {
   if (relFilterSess !== "__all__" && !sessions.includes(relFilterSess)) relFilterSess = "__all__";
   const tabs = $("relTabs");
   tabs.innerHTML = "";
+  const isGroupSess = (s) => all.some((x) => x.session_id === s && x.session_id !== x.subject);
   if (sessions.length > 1) {
-    for (const [key, lbl] of [["__all__", `全部 (${all.length})`], ...sessions.map((s) => [s, s])]) {
+    for (const key of ["__all__", ...sessions]) {
       const b = document.createElement("button");
       b.className = "rel-tab" + (relFilterSess === key ? " active" : "");
-      b.textContent = lbl;
+      if (key === "__all__") {
+        b.textContent = `全部 (${all.length})`;
+      } else {
+        const gRem = isGroupSess(key) ? getGroupRemark(key) : getUserRemark(key, key);
+        b.textContent = gRem || key;
+        if (gRem) b.title = `原名：${key}`;
+      }
       b.onclick = () => { relFilterSess = key; renderRelModal(relCache); };
       tabs.appendChild(b);
+    }
+    if (relFilterSess !== "__all__" && isGroupSess(relFilterSess)) {
+      const gb = document.createElement("button");
+      gb.className = "rel-tab";
+      gb.textContent = "✎ 群备注";
+      gb.title = `自定义「${relFilterSess}」群聊备注`;
+      gb.onclick = () => openRelRemarkEditor("group", relFilterSess, "");
+      tabs.appendChild(gb);
     }
   }
 
@@ -784,13 +920,40 @@ function renderRelModal(snap) {
     top.className = "rel-top";
     const who = document.createElement("div");
     who.className = "rel-who";
+    const uRem = getUserRemark(it.session_id, it.subject);
     const nm = document.createElement("span");
     nm.className = "rel-name";
-    nm.textContent = it.subject || it.session_id || "未知";
+    nm.textContent = uRem || it.subject || it.session_id || "未知";
+    nm.title = uRem ? `自定义备注：${uRem}（原微信名：${it.subject}），点击修改` : "点击自定义此人备注名";
+    nm.onclick = () => openRelRemarkEditor("user", it.session_id, it.subject);
+    who.appendChild(nm);
+    if (uRem) {
+      const orig = document.createElement("span");
+      orig.className = "rel-orig";
+      orig.textContent = `原:${it.subject}`;
+      orig.title = `原微信名：${it.subject}`;
+      who.appendChild(orig);
+    }
+    const pen = document.createElement("button");
+    pen.className = "rel-pen";
+    pen.textContent = "✎";
+    pen.title = `自定义「${it.subject}」备注名`;
+    pen.onclick = () => openRelRemarkEditor("user", it.session_id, it.subject);
+    who.appendChild(pen);
     const sess = document.createElement("span");
     sess.className = "rel-sess";
-    sess.textContent = isDm ? "私聊" : (it.session_id || "群聊");
-    who.append(nm, sess);
+    if (isDm) {
+      sess.textContent = "私聊";
+    } else {
+      const gRem = getGroupRemark(it.session_id);
+      sess.textContent = `${gRem || it.session_id || "群聊"} ✎`;
+      sess.classList.add("editable");
+      sess.title = gRem
+        ? `自定义群备注：${gRem}（原群名：${it.session_id}），点击修改`
+        : `点击自定义群聊「${it.session_id}」备注名`;
+      sess.onclick = () => openRelRemarkEditor("group", it.session_id, "");
+    }
+    who.appendChild(sess);
 
     const right = document.createElement("div");
     right.className = "rel-who";
@@ -862,10 +1025,17 @@ async function tweakAffinity(session_id, subject, affinity, anger) {
   } catch (_) {}
 }
 
-$("btnRelList").onclick = async () => { $("relModal").classList.add("show"); await refreshRelModal(); };
+$("relEditSaveBtn").onclick = () => saveRelRemark($("relEditInput").value);
+$("relEditClearBtn").onclick = () => saveRelRemark("");
+$("relEditCancelBtn").onclick = closeRelRemarkEditor;
+$("relEditInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); saveRelRemark($("relEditInput").value); }
+});
+
+$("btnRelList").onclick = async () => { closeRelRemarkEditor(); $("relModal").classList.add("show"); await refreshRelModal(); };
 $("relRefreshBtn").onclick = refreshRelModal;
-$("relCloseBtn").onclick = () => $("relModal").classList.remove("show");
-$("relTopCloseBtn").onclick = () => $("relModal").classList.remove("show");
+$("relCloseBtn").onclick = () => { closeRelRemarkEditor(); $("relModal").classList.remove("show"); };
+$("relTopCloseBtn").onclick = () => { closeRelRemarkEditor(); $("relModal").classList.remove("show"); };
 
 // === B站悄悄冲浪与小圈子画像弹窗 ===
 let biliSnap = {

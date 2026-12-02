@@ -193,6 +193,9 @@ function applyState(data) {
 
 
 let vpEditing = false;
+let vpHoldUntil = 0;
+let lastGsUpdatedAt = 0;
+let pollSeq = 0;
 
 function syncVprobUi(pctVal) {
   const pct = Math.max(0, Math.min(100, Math.round(Number(pctVal || 0))));
@@ -205,6 +208,9 @@ function syncVprobUi(pctVal) {
 }
 
 function renderGroupSettings(gs) {
+  const upd = Number(gs.updated_at || 0);
+  if (upd > 0 && upd < lastGsUpdatedAt) return;
+  if (upd > lastGsUpdatedAt) lastGsUpdatedAt = upd;
   const mode = gs.group_reply_mode || (gs.group_at_only !== false ? "at_only" : "free");
   document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === mode);
@@ -213,7 +219,7 @@ function renderGroupSettings(gs) {
   document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.rc === rc);
   });
-  if (!vpEditing && document.activeElement !== $("grpVprobInput")) {
+  if (!vpEditing && Date.now() >= vpHoldUntil && document.activeElement !== $("grpVprobInput")) {
     syncVprobUi(Math.round(Number(gs.voice_probability ?? 0.38) * 100));
   }
   $("togChime").classList.toggle("on", gs.group_chime_in !== false);
@@ -225,11 +231,18 @@ function renderGroupSettings(gs) {
 }
 
 async function patchGroup(patch) {
-  await fetch("/api/group_settings", {
+  const res = await fetch("/api/group_settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
   });
+  if (res.ok) {
+    const d = await res.json().catch(() => null);
+    if (d && d.group_settings) {
+      if (lastStatus) lastStatus.group_settings = d.group_settings;
+      renderGroupSettings(d.group_settings);
+    }
+  }
   poll();
 }
 
@@ -239,16 +252,24 @@ document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
 document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
   b.onclick = () => patchGroup({ recall_catch_mode: b.dataset.rc });
 });
-$("grpVprobSlider").addEventListener("pointerdown", () => { vpEditing = true; });
-window.addEventListener("pointerup", () => { vpEditing = false; });
-$("grpVprobSlider").addEventListener("input", (e) => { syncVprobUi(e.target.value); });
+$("grpVprobSlider").addEventListener("pointerdown", () => { vpEditing = true; vpHoldUntil = Date.now() + 4000; });
+window.addEventListener("pointerup", () => {
+  if (vpEditing) { vpEditing = false; vpHoldUntil = Date.now() + 2500; }
+});
+$("grpVprobSlider").addEventListener("input", (e) => {
+  vpEditing = true;
+  vpHoldUntil = Date.now() + 4000;
+  syncVprobUi(e.target.value);
+});
 $("grpVprobSlider").addEventListener("change", (e) => {
   vpEditing = false;
+  vpHoldUntil = Date.now() + 2500;
   const pct = Math.max(0, Math.min(100, Math.round(Number(e.target.value || 0))));
   syncVprobUi(pct);
   patchGroup({ voice_probability: Number((pct / 100).toFixed(2)) });
 });
 function commitVprobInput() {
+  vpHoldUntil = Date.now() + 2500;
   const raw = $("grpVprobInput").value;
   const pct = Math.max(0, Math.min(100, Math.round(Number(raw || 0))));
   $("grpVprobInput").value = String(pct);
@@ -264,9 +285,10 @@ $("togPat").onclick = () => patchGroup({ pat_reply_enabled: !$("togPat").classLi
 $("togSplit").onclick = () => patchGroup({ split_reply: !$("togSplit").classList.contains("on") });
 
 async function poll() {
+  const seq = ++pollSeq;
   try {
     const res = await fetch(`/api/state?since=${logCursor}`);
-    if (res.ok) applyState(await res.json());
+    if (res.ok && seq === pollSeq) applyState(await res.json());
   } catch (_) {}
 }
 

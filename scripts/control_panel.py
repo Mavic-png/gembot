@@ -67,21 +67,29 @@ class ConsoleState:
         self.add_log("氢基米控制台已就绪（关闭本窗口不会停止后台机器人）。", "dim")
         threading.Thread(target=self._poll_loop, daemon=True).start()
 
+    def _merge_status(self, st: dict) -> None:
+        with self._lock:
+            old_gs = (self.status or {}).get("group_settings") or {}
+            new_gs = st.get("group_settings") or {}
+            if int(old_gs.get("updated_at") or 0) > int(new_gs.get("updated_at") or 0):
+                st["group_settings"] = dict(old_gs)
+            self.status = st
+
+    def update_group_settings_cache(self, cur: dict) -> None:
+        with self._lock:
+            self.status["group_settings"] = dict(cur)
+
     def _poll_loop(self) -> None:
         while True:
             time.sleep(2.0)
             try:
-                st = get_status(ROOT_DIR)
-                with self._lock:
-                    self.status = st
+                self._merge_status(get_status(ROOT_DIR))
             except Exception:
                 pass
 
     def refresh_now(self) -> None:
         try:
-            st = get_status(ROOT_DIR)
-            with self._lock:
-                self.status = st
+            self._merge_status(get_status(ROOT_DIR))
         except Exception:
             pass
 
@@ -266,8 +274,8 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/group_settings":
                 ok, msg, cur = save_group_settings(data if isinstance(data, dict) else {}, ROOT_DIR)
+                state.update_group_settings_cache(cur)
                 state.add_log(msg, "ok" if ok else "err")
-                state.refresh_now()
                 self._send_bytes(json.dumps({"ok": ok, "message": msg, "group_settings": cur}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/audio":
                 ok, msg = set_audio_override(str(data.get("mode") or "auto"), ROOT_DIR)

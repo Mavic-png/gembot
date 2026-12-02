@@ -871,6 +871,14 @@ $("uTopCloseBtn").onclick = () => $("usageModal").classList.remove("show");
 let relCache = { items: [], updated_at: 0, source: "" };
 let relFilterSess = "__all__";
 let relEditState = null; // { mode: "user" | "group", sid, subj }
+let relHideBio = (() => { try { return localStorage.getItem("relHideBio") === "1"; } catch (_) { return false; } })();
+
+function syncRelBioToggleBtn() {
+  const b = $("relBioToggleBtn");
+  if (!b) return;
+  b.classList.toggle("is-hidden", relHideBio);
+  b.textContent = relHideBio ? "显示背景" : "隐藏背景";
+}
 
 function closeRelRemarkEditor() {
   relEditState = null;
@@ -1071,7 +1079,7 @@ function renderRelModal(snap) {
     bot.append(ev, ops);
 
     card.append(top);
-    if (prof.bio) {
+    if (prof.bio && !relHideBio) {
       const bioEl = document.createElement("div");
       bioEl.className = "rel-bio";
       bioEl.textContent = `✎ 背景档案：${prof.bio}`;
@@ -1162,7 +1170,14 @@ $("relEditBio").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveRelRemark(false); }
 });
 
-$("btnRelList").onclick = async () => { closeRelRemarkEditor(); $("relModal").classList.add("show"); await refreshRelModal(); };
+syncRelBioToggleBtn();
+$("relBioToggleBtn").onclick = () => {
+  relHideBio = !relHideBio;
+  try { localStorage.setItem("relHideBio", relHideBio ? "1" : "0"); } catch (_) {}
+  syncRelBioToggleBtn();
+  renderRelModal(relCache);
+};
+$("btnRelList").onclick = async () => { closeRelRemarkEditor(); syncRelBioToggleBtn(); $("relModal").classList.add("show"); await refreshRelModal(); };
 $("relRefreshBtn").onclick = refreshRelModal;
 $("relRebuildBtn").onclick = async () => {
   const btn = $("relRebuildBtn");

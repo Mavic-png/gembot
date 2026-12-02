@@ -899,6 +899,35 @@ function renderBiliModal(d) {
     $("biliAtInput").placeholder = `@${biliSnap.default_at || "xw"}`;
   }
 
+  const kbox = $("biliKbTags");
+  kbox.innerHTML = "";
+  const kbs = biliSnap.kb_items || [];
+  if (!kbs.length) {
+    kbox.innerHTML = '<span class="bili-share-hint">暂未记住图文梗（搜一个后看图认人、聊梗都能自动认出，微信里也能直接说「去B站搜一下xxx记住」）</span>';
+  } else {
+    for (const it of kbs) {
+      const pill = document.createElement("span");
+      pill.className = "bili-kb-pill";
+      pill.title = `${it.visual ? "视觉：" + it.visual : ""}${it.lore ? "\n梗：" + it.lore : ""}`;
+      const txt = document.createElement("span");
+      txt.textContent = it.topic || "";
+      const del = document.createElement("button");
+      del.className = "bili-kb-x";
+      del.textContent = "×";
+      del.title = `遗忘「${it.topic}」`;
+      del.onclick = async () => {
+        const res = await fetch("/api/bili/kb_delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic: it.topic }),
+        });
+        if (res.ok) { const r = await res.json(); if (r.bili) renderBiliModal(r.bili); poll(); }
+      };
+      pill.append(txt, del);
+      kbox.appendChild(pill);
+    }
+  }
+
   const cs = biliSnap.circles || [];
   $("biliCircleHead").textContent = `已提取的小圈子画像（${cs.length} 个圈子 · ${biliSnap.fav_up_count || 0} 位常看 UP）`;
   const cbox = $("biliCircles");
@@ -1011,3 +1040,29 @@ $("biliRefreshBtn").onclick = async () => {
   }
 };
 $("biliEditBtn").onclick = () => fetch("/api/bili/open_profile", { method: "POST" });
+async function submitBiliKbLearn() {
+  const inp = $("biliKbInput");
+  const kw = inp.value.trim();
+  if (!kw) return;
+  const btn = $("biliKbLearnBtn");
+  btn.disabled = true;
+  btn.textContent = "看图学习中...";
+  try {
+    const res = await fetch("/api/bili/learn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keyword: kw }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.bili) renderBiliModal(d.bili);
+      if (d.ok) inp.value = "";
+      poll();
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✦ 搜图记住";
+  }
+}
+$("biliKbLearnBtn").onclick = submitBiliKbLearn;
+$("biliKbInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitBiliKbLearn(); });

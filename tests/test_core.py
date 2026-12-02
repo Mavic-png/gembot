@@ -2039,6 +2039,84 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(wx.stop())
 
+    def test_bili_kb_visual_text_memory_and_sync(self) -> None:
+        import json
+        import unittest.mock as _mock
+        from bot.bili_kb import (
+            delete_bili_kb_entry,
+            format_bili_kb_prompt_hint,
+            load_bili_kb,
+            merge_bili_kb_items,
+            parse_kb_distill_json,
+            save_bili_kb_entry,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+            fake_cov = root / "cov.jpg"
+            fake_cov.write_bytes(b"\xff\xd8\xff\xd9")
+
+            parsed = parse_kb_distill_json(
+                json.dumps({
+                    "topic": "蓝色大肥鱼",
+                    "aliases": ["大肥鱼", "七海Nana7mi"],
+                    "visual": "蓝发呆毛、深蓝白边女仆装、围裙上有蓝色小鲸鱼图案、蓝白鱼鳍耳饰",
+                    "lore": "B站虚拟主播七海Nana7mi的经典外号与摸头刷屏梗",
+                }, ensure_ascii=False),
+                "蓝色大肥鱼",
+                [{"bvid": "BV1eFs96uE3K", "cover_path": str(fake_cov)}],
+            )
+            save_bili_kb_entry(root, parsed)
+            self.assertEqual(len(load_bili_kb(root)), 1)
+
+            # 看图模式必注入视觉特征；纯文字按别名命中
+            img_hint = format_bili_kb_prompt_hint(root, query_text="", has_image=True)
+            self.assertIn("蓝色大肥鱼", img_hint)
+            self.assertIn("小鲸鱼", img_hint)
+            txt_hint = format_bili_kb_prompt_hint(root, query_text="刚才刷到大肥鱼了", has_image=False)
+            self.assertIn("七海Nana7mi", txt_hint)
+
+            # 墓碑删除 + 双向合并不会复活已删条目
+            ok_del, left = delete_bili_kb_entry(root, "蓝色大肥鱼")
+            self.assertTrue(ok_del and len(left) == 0)
+            merge_bili_kb_items(root, [{**parsed, "updated_at": parsed["updated_at"] - 10}])
+            self.assertEqual(load_bili_kb(root), [])
+
+            # 端到端：自然语言「去B站搜一下蓝色大肥鱼记住」+ 发图自动带上视觉记忆
+            seen_prompts: list[str] = []
+
+            class KbLLM(BaseLLM):
+                provider_name = "kb"
+
+                async def generate(self, *, system_prompt, history, user_message):
+                    seen_prompts.append(system_prompt)
+                    if "图文记忆整理助手" in system_prompt:
+                        return LLMResult(
+                            text='{"topic":"蓝色大肥鱼","aliases":["大肥鱼"],"visual":"蓝发呆毛深蓝女仆装带小鲸鱼围裙","lore":"七海经典大肥鱼梗"}',
+                            provider="kb", model="m1",
+                        )
+                    return LLMResult(text="喂你摸的这不是蓝色大肥鱼嘛！", provider="kb", model="m1")
+
+            async def _run() -> None:
+                c = BotConfig(root_dir=root, db_path=root / "kb.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=KbLLM())
+                with _mock.patch(
+                    "bot.app.search_bili_videos_sync",
+                    return_value=[{"bvid": "BV1eFs96uE3K", "title": "蓝色大肥鱼是什么梗【梗指南】", "owner": "梗指南", "views": "320.2万", "url": "https://www.bilibili.com/video/BV1eFs96uE3K", "cover_path": str(fake_cov)}],
+                ):
+                    await app.on_incoming(IncomingMessage("fake", "u1", "u1", "xw", "去B站搜一下蓝色大肥鱼记住"))
+                self.assertIn("蓝色大肥鱼", ch.sent_texts[-1][1])
+                self.assertIn("小鲸鱼", ch.sent_texts[-1][1])
+
+                await app.on_incoming(IncomingMessage("fake", "u1", "u1", "xw", "[发送了一张图片]", image_paths=[fake_cov]))
+                self.assertIn("蓝发呆毛深蓝女仆装", seen_prompts[-1])
+                await app.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

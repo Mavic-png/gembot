@@ -703,8 +703,11 @@ def load_host_group_settings(root: Path | None = None) -> dict:
             exp = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
             if mode in {"on", "off"} and (exp == 0 or time.time() <= exp):
                 defaults["audio_mode"] = mode
+    from bot.bili_kb import get_bili_kb_mtime
+
     defaults["vm_sync_token"] = get_vm_sync_token()
     defaults["bili_share_now_token"] = get_bili_share_now_token()
+    defaults["bili_kb_updated_at"] = get_bili_kb_mtime(base)
     defaults["rel_pending_count"] = len(load_relationships_cache(base).get("pending_edits") or [])
     return defaults
 
@@ -844,6 +847,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             data = load_relationships_cache()
             self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
             return
+        if self.path.startswith("/host/bili_kb"):
+            from bot.bili_kb import get_bili_kb_mtime, load_bili_kb_raw
+
+            data = {"items": load_bili_kb_raw(ROOT_DIR), "updated_at": get_bili_kb_mtime(ROOT_DIR)}
+            self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
         if self.path.startswith("/host/usage"):
             from bot.usage_stats import get_usage_summary
 
@@ -913,6 +922,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
             data = reset_today_usage(ROOT_DIR)
             self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
+        if self.path.startswith("/host/bili_kb"):
+            try:
+                from bot.bili_kb import get_bili_kb_mtime, merge_bili_kb_items
+
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                items = req_obj.get("items") if isinstance(req_obj.get("items"), list) else []
+                merged = merge_bili_kb_items(ROOT_DIR, items)
+                body = json.dumps({"ok": True, "items": merged, "updated_at": get_bili_kb_mtime(ROOT_DIR)}, ensure_ascii=False).encode("utf-8")
+                self._send(200, body, "application/json")
+            except Exception as exc:
+                self._send(400, json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False).encode("utf-8"), "application/json")
             return
         if self.path.startswith("/host/control"):
             try:

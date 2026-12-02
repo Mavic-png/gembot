@@ -24,7 +24,9 @@ from control_ops import (
     get_relationships_snapshot,
     get_status,
     get_usage_snapshot,
+    learn_bili_kb_from_host,
     read_gateway_log_tail,
+    remove_bili_kb_from_host,
     reset_usage_today,
     run_ps_script,
     save_deepseek_config,
@@ -295,6 +297,14 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 ok, msg = trigger_bili_share_now(ROOT_DIR)
                 state.add_log(msg, "ok" if ok else "warn")
                 self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/bili/learn":
+                ok, msg, snap = learn_bili_kb_from_host(str(data.get("keyword") or ""), ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "warn")
+                self._send_bytes(json.dumps({"ok": ok, "message": msg, "bili": snap}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/bili/kb_delete":
+                ok, msg, snap = remove_bili_kb_from_host(str(data.get("topic") or ""), ROOT_DIR)
+                state.add_log(msg, "info" if ok else "warn")
+                self._send_bytes(json.dumps({"ok": ok, "message": msg, "bili": snap}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/bili/open_profile":
                 bp = ROOT_DIR / "config" / "bili_profile.json"
                 if bp.is_file():

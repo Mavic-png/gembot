@@ -10,6 +10,17 @@ import sys
 import time
 from pathlib import Path
 
+from .bili_kb import (
+    build_kb_distill_prompt,
+    delete_bili_kb_entry,
+    format_bili_kb_prompt_hint,
+    load_bili_kb,
+    load_bili_kb_raw,
+    merge_bili_kb_items,
+    parse_kb_distill_json,
+    save_bili_kb_entry,
+    search_bili_videos_sync,
+)
 from .bili_surf import (
     BiliSurfScheduler,
     format_surf_prompt_hint,
@@ -56,6 +67,15 @@ _TEACH_SLANG_RE = re.compile(
 )
 _CAPTION_RE = re.compile(r"(?:帮我)?(?:给(?:这张图|图片|它))?(?:配字|做成表情包|加字)[：:\s]+(.+)")
 _BILI_CUES = ("刷下b站", "刷一下b站", "去刷b站", "去刷下b站", "b站有啥好看", "b站今天有啥", "b站有什么好看", "刷b站看看", "推个b站")
+_BILI_LEARN_RE = re.compile(
+    r"(?:(?:去|在)?[bB]站(?:搜|查)(?:一下|下)?[：:\s]*|记住(?:这个)?[bB]站(?:梗|角色)?[：:\s]*)"
+    r"[「“\"']?([^\s，,。！？!?\n「」“”\"']{2,24})[」”\"']?"
+    r"|(?:查|搜|学)(?:一下|下)?[「“\"']?([^\s，,。！？!?\n「」“”\"']{2,20})[」”\"']?(?:是什么梗|的梗|长什么样|长啥样)"
+)
+_BILI_LEARN_TAIL_RE = re.compile(r"(?:是什么梗|是谁|长什么样|长啥样|的梗|记住|记一下|学一下|吧|呀|哦)+$")
+_IMG_LEARN_RE = re.compile(
+    r"记住(?:这个|这张|图里|她|他|它){1,2}(?:就是|是|叫)[「“\"']?([^\s，,。！？!?\n「」“”\"']{2,18})[」”\"']?"
+)
 
 
 class BotApp:
@@ -118,6 +138,7 @@ class BotApp:
         self._last_group_updated_at: int = -1
         self._seen_sync_token: int | None = None
         self._seen_bili_share_token: int | None = None
+        self._last_bili_kb_ts: float = 0.0
         self._bili_share_lock = asyncio.Lock()
         self._rel_sync_lock = __import__("threading").Lock()
         self.memory_extractor = AutoMemoryExtractor(
@@ -427,7 +448,68 @@ class BotApp:
         logger.info("[bili] 已向 %s (at=%s) 发送视频卡片与安利：《%s》", target, at_who or "无", chosen.get("title", ""))
         return True
 
+    async def _handle_bili_learn(
+        self, msg: IncomingMessage, keyword: str, *, extra_images: list[Path] | None = None
+    ) -> None:
+        kw = _BILI_LEARN_TAIL_RE.sub("", (keyword or "").strip()).strip(" ，,。！？!?「」“”\"'")
+        if len(kw) < 2:
+            await self.channel.send_text(msg.session_id, "告诉我你想让我去 B 站记住什么梗或角色呀！例：`/bili 记住 蓝色大肥鱼`")
+            return
+        proxy = self.config.https_proxy or self.config.http_proxy
+        videos = await asyncio.to_thread(
+            search_bili_videos_sync, kw, self.config.root_dir, limit=5, fetch_covers=True, proxy=proxy
+        )
+        imgs: list[Path] = [p for p in (extra_images or []) if isinstance(p, Path) and p.is_file()][:1]
+        for v in videos[:2]:
+            cp = Path(str(v.get("cover_path") or "")) if v.get("cover_path") else None
+            if cp is not None and cp.is_file() and len(imgs) < 2:
+                imgs.append(cp)
+        if not videos and not imgs:
+            await self.channel.send_text(msg.session_id, f"在 B 站没搜到「{kw}」的相关视频呢，换个更具体的词试试？")
+            return
+        sys_p, prompt = build_kb_distill_prompt(kw, videos, has_user_img=bool(extra_images))
+        raw = ""
+        try:
+            res = await self.llm.generate(
+                system_prompt=sys_p,
+                history=[],
+                user_message=ChatMessage(role="user", content=prompt, session_id=msg.session_id, image_paths=imgs),
+            )
+            raw = res.text
+        except Exception as exc:
+            logger.warning("[bili_kb] 图文记忆提炼失败 (%s): %s", kw, exc)
+        entry = parse_kb_distill_json(raw, kw, videos)
+        save_bili_kb_entry(self.config.root_dir, entry)
+        if msg.channel not in {"cli", "fake"} and self.config.openai_api_base:
+            asyncio.create_task(asyncio.to_thread(self._sync_bili_kb_sync))
+        vis = entry.get("visual") or "已记下画面特征"
+        lore = entry.get("lore") or ""
+        top_url = f"\n{videos[0]['url']}" if videos else ""
+        reply = f"好嘞记住「{entry['topic']}」啦！\n视觉记忆点：{vis}" + (f"\n梗笔记：{lore}" if lore else "") + top_url
+        await self.channel.send_text(msg.session_id, reply)
+        self.memory.add_message(msg.session_id, "assistant", f"[记住了B站图文梗：{entry['topic']}] {vis} {lore}")
+
     async def _handle_bili_browse(self, msg: IncomingMessage, query: str = "") -> None:
+        q_raw = (query or "").strip()
+        if q_raw in {"记忆", "笔记", "list", "kb"}:
+            items = load_bili_kb(self.config.root_dir)
+            if not items:
+                await self.channel.send_text(msg.session_id, "我还没记过 B 站图文梗呢~ 发 `/bili 记住 蓝色大肥鱼` 我马上搜图学起来！")
+                return
+            lines = [f"{i}. 【{x['topic']}】{x.get('visual') or x.get('lore', '')}" for i, x in enumerate(items[:10], 1)]
+            await self.channel.send_text(msg.session_id, "我记住的 B 站图文笔记：\n" + "\n".join(lines))
+            return
+        for pref in ("记住 ", "搜 ", "学 ", "查 "):
+            if q_raw.startswith(pref):
+                await self._handle_bili_learn(msg, q_raw[len(pref):].strip(), extra_images=msg.image_paths)
+                return
+        for pref in ("忘掉 ", "忘记 ", "删 ", "del "):
+            if q_raw.startswith(pref):
+                ok, _ = delete_bili_kb_entry(self.config.root_dir, q_raw[len(pref):].strip())
+                if ok and msg.channel not in {"cli", "fake"} and self.config.openai_api_base:
+                    asyncio.create_task(asyncio.to_thread(self._sync_bili_kb_sync))
+                await self.channel.send_text(msg.session_id, "好啦，已经从 B 站笔记里抹掉了~" if ok else "笔记里没找到这个词哦。")
+                return
         proxy = self.config.https_proxy or self.config.http_proxy
         picks, hots = await asyncio.to_thread(
             pick_bili_recommendations, self.config.root_dir, query, force_refresh=True, proxy=proxy
@@ -669,6 +751,23 @@ class BotApp:
             await self._handle_summary(msg, count=60)
             return
 
+        # 自然语言：教她搜 B 站图文梗 / 看图记住某角色
+        if not is_sys_event and not allow_no_reply:
+            m_bl = _BILI_LEARN_RE.search(msg.text.strip())
+            if m_bl:
+                kw = (m_bl.group(1) or m_bl.group(2) or "").strip()
+                if kw:
+                    await self._handle_bili_learn(msg, kw, extra_images=msg.image_paths)
+                    return
+            m_il = _IMG_LEARN_RE.search(msg.text.strip())
+            if m_il:
+                img_ref = list(msg.image_paths)
+                if not img_ref and msg.session_id in self._last_chat_image and self._last_chat_image[msg.session_id].is_file():
+                    img_ref = [self._last_chat_image[msg.session_id]]
+                if img_ref:
+                    await self._handle_bili_learn(msg, m_il.group(1).strip(), extra_images=img_ref)
+                    return
+
         # 自然语言喊她去刷 B 站
         if not is_sys_event and not allow_no_reply and any(c in cmd_low for c in _BILI_CUES):
             await self._handle_bili_browse(msg, "")
@@ -721,6 +820,13 @@ class BotApp:
             bili_hint = format_surf_prompt_hint(self.config.root_dir)
             if bili_hint:
                 extra_parts.append(bili_hint)
+        kb_hint = format_bili_kb_prompt_hint(
+            self.config.root_dir,
+            query_text=f"{user_text}\n{msg.ambient_context or ''}",
+            has_image=bool(msg.image_paths),
+        )
+        if kb_hint:
+            extra_parts.append(kb_hint)
         if msg.is_group and not is_sys_event and msg.sender_name and random.random() < 0.25:
             hof = self.memory.pick_random_quote(msg.session_id, author=msg.sender_name)
             if hof:
@@ -1302,10 +1408,39 @@ class BotApp:
         except Exception:
             pass
 
+    def _sync_bili_kb_sync(self) -> None:
+        """与宿主机网关双向合并 B 站图文记忆库（宿主机控制台学的梗与微信里学的梗 5 秒互通）。"""
+        import json
+        import urllib.request
+        from .sync_client import derive_gateway_origin
+
+        origin = derive_gateway_origin(self.config.openai_api_base)
+        if not origin:
+            return
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            payload = {"items": load_bili_kb_raw(self.config.root_dir)}
+            req = urllib.request.Request(
+                f"{origin}/host/bili_kb",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=2.5) as resp:
+                if resp.status == 200:
+                    d = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    items = d.get("items") or []
+                    if isinstance(items, list):
+                        merge_bili_kb_items(self.config.root_dir, items)
+                    self._last_bili_kb_ts = float(d.get("updated_at") or time.time())
+        except Exception:
+            pass
+
     async def _group_settings_sync_loop(self) -> None:
         import json
 
         rel_pushed_once = False
+        kb_synced_once = False
         while True:
             try:
                 data = await asyncio.to_thread(self._fetch_group_settings_sync)
@@ -1313,6 +1448,10 @@ class BotApp:
                     if (not rel_pushed_once) or int(data.get("rel_pending_count") or 0) > 0:
                         await asyncio.to_thread(self._sync_relationships_sync)
                         rel_pushed_once = True
+                    host_kb_ts = float(data.get("bili_kb_updated_at") or 0.0)
+                    if (not kb_synced_once) or host_kb_ts > self._last_bili_kb_ts:
+                        await asyncio.to_thread(self._sync_bili_kb_sync)
+                        kb_synced_once = True
                     sync_tok = int(data.get("vm_sync_token") or 0)
                     if self._seen_sync_token is None:
                         self._seen_sync_token = sync_tok
@@ -1334,7 +1473,7 @@ class BotApp:
                             return
                     clean_for_sig = {
                         k: v for k, v in data.items()
-                        if k not in {"vm_sync_token", "rel_pending_count", "bili_share_now_token"}
+                        if k not in {"vm_sync_token", "rel_pending_count", "bili_share_now_token", "bili_kb_updated_at"}
                     }
                     sig = json.dumps(clean_for_sig, sort_keys=True, ensure_ascii=False)
                     if sig != self._last_group_sync_sig:

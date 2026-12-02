@@ -917,11 +917,83 @@ def trigger_bili_share_now(root: Path = ROOT_DIR) -> tuple[bool, str]:
     return False, "当前运行中的旧版网关尚未加载主动推视频接口，请先点一次「仅重启网关」。"
 
 
+def learn_bili_kb_from_host(keyword: str, root: Path = ROOT_DIR) -> tuple[bool, str, dict]:
+    """在宿主机直接搜索 B 站封面与热评，经本机多模态网关提炼图文记忆并自动同步给虚拟机。"""
+    import base64
+    import sys as _sys
+    import urllib.request
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    from bot.bili_kb import (
+        build_kb_distill_prompt,
+        parse_kb_distill_json,
+        save_bili_kb_entry,
+        search_bili_videos_sync,
+    )
+
+    kw = (keyword or "").strip()
+    if len(kw) < 2:
+        return False, "请输入至少 2 个字的 B 站梗或角色名称。", get_bili_surf_snapshot(root)
+    videos = search_bili_videos_sync(kw, root, limit=5, fetch_covers=True)
+    if not videos:
+        return False, f"B 站暂未搜到「{kw}」的相关视频。", get_bili_surf_snapshot(root)
+    sys_p, prompt = build_kb_distill_prompt(kw, videos, has_user_img=False)
+    raw = ""
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if port_open(gw_port):
+        content_parts: list[dict] = [{"type": "text", "text": prompt}]
+        for v in videos[:2]:
+            cp = Path(str(v.get("cover_path") or "")) if v.get("cover_path") else None
+            if cp is not None and cp.is_file():
+                b64 = base64.b64encode(cp.read_bytes()).decode("ascii")
+                content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        payload = {
+            "model": "agy",
+            "messages": [
+                {"role": "system", "content": sys_p},
+                {"role": "user", "content": content_parts},
+            ],
+            "stream": False,
+        }
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{gw_port}/v1/chat/completions",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                raw = str((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
+        except Exception:
+            pass
+    entry = parse_kb_distill_json(raw, kw, videos)
+    save_bili_kb_entry(root, entry)
+    vis = entry.get("visual") or entry.get("lore") or ""
+    return True, f"已记住 B 站图文梗「{entry['topic']}」：{vis[:48]}（5 秒内自动同步给虚拟机）", get_bili_surf_snapshot(root)
+
+
+def remove_bili_kb_from_host(topic: str, root: Path = ROOT_DIR) -> tuple[bool, str, dict]:
+    import sys as _sys
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    from bot.bili_kb import delete_bili_kb_entry
+
+    ok, _ = delete_bili_kb_entry(root, topic)
+    msg = f"已遗忘 B 站图文梗「{topic}」" if ok else f"未找到「{topic}」"
+    return ok, msg, get_bili_surf_snapshot(root)
+
+
 def get_bili_surf_snapshot(root: Path = ROOT_DIR, *, refresh: bool = False) -> dict:
     import sys as _sys
 
     if str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
+    from bot.bili_kb import load_bili_kb
     from bot.bili_surf import fetch_bili_surf_sync, load_bili_profile, load_bili_surf_cache
 
     prof = load_bili_profile(root)
@@ -952,5 +1024,6 @@ def get_bili_surf_snapshot(root: Path = ROOT_DIR, *, refresh: bool = False) -> d
         "matched": list(cache.get("matched") or [])[:8],
         "general": list(cache.get("general") or [])[:4],
         "hot_words": list(cache.get("hot_words") or [])[:8],
+        "kb_items": load_bili_kb(root)[:12],
         "updated_at": float(cache.get("updated_at") or 0.0),
     }

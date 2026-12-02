@@ -18,18 +18,18 @@
 * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
 button:focus, button:focus-visible { outline: none; }
 html, body {
-  width: 100%; height: 100%; overflow: hidden; background: #080a18;
+  width: 100%; height: 100%; overflow: hidden; background: transparent;
   font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; color: var(--text);
 }
 
 .shell {
-  position: relative; width: 100%; height: 100%; border-radius: 0; overflow: hidden;
+  position: relative; width: 100%; height: 100%; border-radius: 20px; overflow: hidden;
   background:
     radial-gradient(circle at 12% 20%, rgba(124, 108, 255, 0.30), transparent 46%),
     radial-gradient(circle at 18% 72%, rgba(244, 114, 182, 0.14), transparent 44%),
     radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.18), transparent 42%),
     linear-gradient(145deg, #080a18 0%, #10132d 55%, #161335 100%);
-  border: none;
+  border: 1px solid rgba(196, 181, 253, 0.24);
   display: grid; grid-template-columns: 224px 1fr;
 }
 
@@ -554,7 +554,7 @@ html, body {
 .log-dim { color: #8c96b8; }
 
 .modal-mask {
-  position: fixed; inset: 0; z-index: 20; border-radius: 0;
+  position: fixed; inset: 0; z-index: 20; border-radius: 20px;
   background: rgba(5, 7, 18, 0.68); backdrop-filter: blur(10px);
   display: none; place-items: center; cursor: grab;
 }

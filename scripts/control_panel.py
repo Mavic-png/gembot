@@ -387,14 +387,15 @@ def main() -> None:
             if not app_icon.isNull():
                 self.setWindowIcon(app_icon)
             self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-            self.setStyleSheet("background: #080a18;")
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
             self.resize(960, 690)
 
             lay = QVBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)
             self.view = QWebEngineView(self)
-            self.view.setStyleSheet("background: #080a18;")
-            self.view.page().setBackgroundColor(QColor("#080a18"))
+            self.view.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.view.setStyleSheet("background: transparent;")
+            self.view.page().setBackgroundColor(Qt.transparent)
             self.view.setContextMenuPolicy(Qt.NoContextMenu)
             self.view.load(QUrl(url))
             lay.addWidget(self.view)
@@ -407,6 +408,9 @@ def main() -> None:
             if os.name == "nt" and not self._win_style_patched:
                 self._win_style_patched = True
                 try:
+                    class _MARGINS(ctypes.Structure):
+                        _fields_ = [("l", ctypes.c_int), ("r", ctypes.c_int), ("t", ctypes.c_int), ("b", ctypes.c_int)]
+
                     hwnd = int(self.winId())
                     u32 = ctypes.windll.user32
                     dwm = ctypes.windll.dwmapi
@@ -416,10 +420,12 @@ def main() -> None:
                     WS_SYSMENU = 0x00080000
                     style = u32.GetWindowLongW(hwnd, GWL_STYLE)
                     u32.SetWindowLongW(hwnd, GWL_STYLE, style | WS_CAPTION | WS_MINIMIZEBOX | WS_SYSMENU)
-                    # Win11 原生圆角 (DWMWCP_ROUND=2) + 隐藏外部描边 (DWMWA_COLOR_NONE=0xFFFFFFFE) + 启用 DWM 过渡动画
-                    pref = ctypes.c_int(2)
-                    dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
-                    no_border = ctypes.c_uint(0xFFFFFFFE)
+                    # 全客户区 DWM 透明玻璃层 + 关闭系统 8px 裁切与外描边，把 20px 大圆角交给 CSS，同时完整保留 Win11 原生最小化/弹出动画
+                    m = _MARGINS(-1, -1, -1, -1)
+                    dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(m))
+                    no_round = ctypes.c_int(1)  # DWMWCP_DONOTROUND
+                    dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(no_round), ctypes.sizeof(no_round))
+                    no_border = ctypes.c_uint(0xFFFFFFFE)  # DWMWA_COLOR_NONE
                     dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(no_border), ctypes.sizeof(no_border))
                     trans_off = ctypes.c_int(0)
                     dwm.DwmSetWindowAttribute(hwnd, 3, ctypes.byref(trans_off), ctypes.sizeof(trans_off))

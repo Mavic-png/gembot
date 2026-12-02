@@ -416,11 +416,11 @@ def main() -> None:
                     WS_SYSMENU = 0x00080000
                     style = u32.GetWindowLongW(hwnd, GWL_STYLE)
                     u32.SetWindowLongW(hwnd, GWL_STYLE, style | WS_CAPTION | WS_MINIMIZEBOX | WS_SYSMENU)
-                    # Win11 原生圆角 (DWMWCP_ROUND=2) + 星空紫边框 + 启用 DWM 过渡动画
+                    # Win11 原生圆角 (DWMWCP_ROUND=2) + 隐藏外部描边 (DWMWA_COLOR_NONE=0xFFFFFFFE) + 启用 DWM 过渡动画
                     pref = ctypes.c_int(2)
                     dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
-                    bcol = ctypes.c_int(0x00b47888)
-                    dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(bcol), ctypes.sizeof(bcol))
+                    no_border = ctypes.c_uint(0xFFFFFFFE)
+                    dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(no_border), ctypes.sizeof(no_border))
                     trans_off = ctypes.c_int(0)
                     dwm.DwmSetWindowAttribute(hwnd, 3, ctypes.byref(trans_off), ctypes.sizeof(trans_off))
                     u32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)

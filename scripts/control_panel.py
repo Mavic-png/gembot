@@ -460,6 +460,16 @@ def main() -> None:
                     trans_off = ctypes.c_int(0)
                     dwm.DwmSetWindowAttribute(hwnd, 3, ctypes.byref(trans_off), ctypes.sizeof(trans_off))
                     u32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
+                    if ico_path.is_file():
+                        u32.LoadImageW.argtypes = [
+                            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint
+                        ]
+                        u32.LoadImageW.restype = ctypes.c_void_p
+                        u32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
+                        for sz, kind in ((256, 1), (32, 0)):
+                            hico = u32.LoadImageW(None, str(ico_path), 1, sz, sz, 0x0010)
+                            if hico:
+                                u32.SendMessageW(hwnd, 0x0080, kind, hico)
                 except Exception:
                     pass
 

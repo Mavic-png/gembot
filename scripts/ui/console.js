@@ -170,6 +170,18 @@ function applyState(data) {
 }
 
 
+let vpEditing = false;
+
+function syncVprobUi(pctVal) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(pctVal || 0))));
+  const sl = $("grpVprobSlider");
+  const inp = $("grpVprobInput");
+  sl.value = String(pct);
+  sl.style.setProperty("--vp", `${pct}%`);
+  if (document.activeElement !== inp) inp.value = String(pct);
+  $("vpHint").textContent = pct === 0 ? "已关" : (pct === 100 ? "必发" : `${pct}%`);
+}
+
 function renderGroupSettings(gs) {
   const mode = gs.group_reply_mode || (gs.group_at_only !== false ? "at_only" : "free");
   document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
@@ -179,15 +191,9 @@ function renderGroupSettings(gs) {
   document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.rc === rc);
   });
-  const vp = Number(gs.voice_probability ?? 0.38);
-  let best = "0.38", bestDiff = 9;
-  for (const cand of ["0", "0.2", "0.38", "0.65"]) {
-    const d = Math.abs(vp - Number(cand));
-    if (d < bestDiff) { bestDiff = d; best = cand; }
+  if (!vpEditing && document.activeElement !== $("grpVprobInput")) {
+    syncVprobUi(Math.round(Number(gs.voice_probability ?? 0.38) * 100));
   }
-  document.querySelectorAll("#grpVprobSeg .seg-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.vp === best);
-  });
   $("togChime").classList.toggle("on", gs.group_chime_in !== false);
   $("togPat").classList.toggle("on", gs.pat_reply_enabled !== false);
   $("togSplit").classList.toggle("on", gs.split_reply !== false);
@@ -211,9 +217,26 @@ document.querySelectorAll("#grpAtSeg .seg-btn").forEach((b) => {
 document.querySelectorAll("#grpRecallSeg .seg-btn").forEach((b) => {
   b.onclick = () => patchGroup({ recall_catch_mode: b.dataset.rc });
 });
-document.querySelectorAll("#grpVprobSeg .seg-btn").forEach((b) => {
-  b.onclick = () => patchGroup({ voice_probability: Number(b.dataset.vp) });
+$("grpVprobSlider").addEventListener("pointerdown", () => { vpEditing = true; });
+window.addEventListener("pointerup", () => { vpEditing = false; });
+$("grpVprobSlider").addEventListener("input", (e) => { syncVprobUi(e.target.value); });
+$("grpVprobSlider").addEventListener("change", (e) => {
+  vpEditing = false;
+  const pct = Math.max(0, Math.min(100, Math.round(Number(e.target.value || 0))));
+  syncVprobUi(pct);
+  patchGroup({ voice_probability: Number((pct / 100).toFixed(2)) });
 });
+function commitVprobInput() {
+  const raw = $("grpVprobInput").value;
+  const pct = Math.max(0, Math.min(100, Math.round(Number(raw || 0))));
+  $("grpVprobInput").value = String(pct);
+  syncVprobUi(pct);
+  patchGroup({ voice_probability: Number((pct / 100).toFixed(2)) });
+}
+$("grpVprobInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); $("grpVprobInput").blur(); }
+});
+$("grpVprobInput").addEventListener("change", commitVprobInput);
 $("togChime").onclick = () => patchGroup({ group_chime_in: !$("togChime").classList.contains("on") });
 $("togPat").onclick = () => patchGroup({ pat_reply_enabled: !$("togPat").classList.contains("on") });
 $("togSplit").onclick = () => patchGroup({ split_reply: !$("togSplit").classList.contains("on") });

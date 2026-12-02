@@ -199,12 +199,16 @@
             </div>
           </div>
           <div class="grp-col">
-            <span class="grp-lbl">随机语音概率</span>
-            <div class="g-seg c4" id="grpVprobSeg">
-              <button class="seg-btn" data-vp="0">关</button>
-              <button class="seg-btn" data-vp="0.2">20%</button>
-              <button class="seg-btn" data-vp="0.38">38%</button>
-              <button class="seg-btn" data-vp="0.65">65%</button>
+            <div class="grp-lbl-row">
+              <span class="grp-lbl">随机语音概率</span>
+              <span class="vp-hint" id="vpHint">38%</span>
+            </div>
+            <div class="vp-box" title="拖动滑块或直接输入 0~100 自定义随机语音概率（0=关闭随机，100=每条都发语音）">
+              <input type="range" class="vp-slider" id="grpVprobSlider" min="0" max="100" step="1" value="38" />
+              <div class="vp-num-wrap">
+                <input type="number" class="vp-num" id="grpVprobInput" min="0" max="100" step="1" value="38" />
+                <span class="vp-pct">%</span>
+              </div>
             </div>
           </div>
           <div class="grp-col">

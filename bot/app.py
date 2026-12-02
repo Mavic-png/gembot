@@ -1284,7 +1284,7 @@ class BotApp:
             logger.debug("[update] 重启完成回执发送失败: %s", exc)
 
     def _format_remark_hint(self, session_id: str, subject: str, *, is_group: bool) -> str:
-        """生成允许称呼的自定义备注、人物设定与群氛围提示（默认不暴露仅面板用的备注名）。"""
+        """生成允许称呼的自定义备注、人物设定与群氛围提示（默认不暴露仅面板用的备注名，并明确填写者视角）。"""
         parts: list[str] = []
         sid = str(session_id or "").strip()
         subj = str(subject or "").strip()
@@ -1293,17 +1293,23 @@ class BotApp:
         prof = self.user_profiles.get(key) or self.user_profiles.get(subj) or {}
         call_ok = bool(prof.get("call_in_chat")) if isinstance(prof, dict) else False
         bio = str(prof.get("bio") or "").strip() if isinstance(prof, dict) else ""
+        admins = [str(a).strip() for a in (self.config.admin_users or []) if str(a).strip()]
+        owner_ref = f"「{'/'.join(admins)}」" if admins else "后台管理员"
         if u_rem and call_ok and u_rem != subj:
             parts.append(f"- 聊天时你可以自然用「{u_rem}」来称呼当前说话的对方（原微信名 {subj}）")
         if bio:
             parts.append(
-                f"- 关于当前说话人（{subj}）的人物设定与画像：{bio}"
-                "（请内化理解对方是什么样的人及相处分寸，自然体现在语气和接话里，绝不要生硬复述或念出设定原文）"
+                f"- 关于当前说话人（{subj}）的背景档案（由{owner_ref}在后台按自己口吻填写，供你氢基米认识对方；"
+                f"若档案里写到“我/我的”，指的是{owner_ref}本人而不是你氢基米自己，例如“我的高中同学”即“{owner_ref}的高中同学”；"
+                f"请自然内化对方的身份、兴趣爱好与相处分寸，绝不要把{owner_ref}的亲友同学认成你自己的，也不要生硬念出档案原文）：{bio}"
             )
         if is_group:
             g_note = self.group_notes.get(sid) or ""
             if g_note:
-                parts.append(f"- 当前群聊的定位与氛围设定：{g_note}（自然贴合群氛围聊天即可，不要念出设定本身）")
+                parts.append(
+                    f"- 当前群聊的定位与氛围设定（由{owner_ref}按自己口吻填写，其中“我/我的”指{owner_ref}本人）：{g_note}"
+                    "（自然贴合群氛围聊天即可，不要念出设定本身）"
+                )
         return "\n".join(parts)
 
     def apply_group_settings(self, data: dict) -> None:

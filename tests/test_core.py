@@ -2181,30 +2181,31 @@ class TestCore(unittest.TestCase):
                     return LLMResult(text="来啦~", provider="rem", model="m1")
 
             async def _run() -> None:
-                c = BotConfig(root_dir=root, db_path=root / "r.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                c = BotConfig(root_dir=root, db_path=root / "r.db", admin_users=["xw"], debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
                 ch = FakeChannel()
                 app = BotApp(c, channel=ch, llm=RemarkLLM())
                 app.apply_group_settings({
                     "user_remarks": {"顶级被杀者::xw": "私密备注名", "xw::xw": "阿伟"},
                     "user_profiles": {
-                        "顶级被杀者::xw": {"call_in_chat": False, "bio": "嘴硬心软爱打瓦的室友"},
+                        "顶级被杀者::xw": {"call_in_chat": False, "bio": "我的高中同学，嘴硬心软爱打瓦"},
                         "xw::xw": {"call_in_chat": True, "bio": "我最熟的朋友"},
                     },
                     "group_remarks": {"顶级被杀者": "仅面板群名"},
-                    "group_notes": {"顶级被杀者": "大学熟人开黑群，可以放开互损"},
+                    "group_notes": {"顶级被杀者": "我和同学的开黑群，可以放开互损"},
                     "updated_at": 100,
                 })
                 await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "xw", "xw", "晚上打瓦吗", is_group=True))
                 self.assertNotIn("私密备注名", seen_prompts[-1])
                 self.assertNotIn("仅面板群名", seen_prompts[-1])
-                self.assertIn("嘴硬心软爱打瓦的室友", seen_prompts[-1])
-                self.assertIn("大学熟人开黑群", seen_prompts[-1])
+                self.assertIn("我的高中同学，嘴硬心软爱打瓦", seen_prompts[-1])
+                self.assertIn("指的是「xw」本人而不是你氢基米自己", seen_prompts[-1])
+                self.assertIn("我和同学的开黑群", seen_prompts[-1])
                 self.assertEqual(ch.sent_texts[-1][0], "顶级被杀者")
 
                 await app.on_incoming(IncomingMessage("fake", "xw", "xw", "xw", "早安", is_group=False))
                 self.assertIn("阿伟", seen_prompts[-1])
                 self.assertIn("我最熟的朋友", seen_prompts[-1])
-                self.assertNotIn("大学熟人开黑群", seen_prompts[-1])
+                self.assertNotIn("我和同学的开黑群", seen_prompts[-1])
                 self.assertEqual(ch.sent_texts[-1][0], "xw")
                 await app.stop()
 

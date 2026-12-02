@@ -883,7 +883,7 @@ function openRelRemarkEditor(mode, sid, subj) {
     $("relEditInput").placeholder = "自定义显示备注名（留空用原名）";
     $("relEditInput").value = getUserRemark(sid, subj);
     $("relEditCall").checked = !!prof.call_in_chat;
-    $("relEditBio").placeholder = "人物设定/画像（可选）：如「我的大学室友，嘴硬心软爱打瓦，平时可以放心互损」，让氢基米理解 ta 是什么样的人";
+    $("relEditBio").placeholder = "人物档案（按你的口吻写即可，写「我的同学」会自动按你的视角给氢基米理解，不会认成她自己的同学）";
     $("relEditBio").value = prof.bio || "";
   }
   $("relEditBar").style.display = "flex";

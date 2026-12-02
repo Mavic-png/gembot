@@ -195,6 +195,8 @@ _BAD_SONG_CUES = (
     "翻跳", "编舞", "填词", "恶搞", "整活", "空耳", "dj版", "dj", "变速", "慢放",
     "3d音效", "8d音效", "环绕音效", "立体环绕", "全景声", "车载", "升调", "降调",
     "升key", "降key", "音高测量", "洒水车", "修音对比", "百万调音",
+    "爵士鼓", "架子鼓", "打鼓", "吉他指弹", "指弹", "fingerstyle", "小提琴", "大提琴",
+    "二胡", "古筝", "笛子", "萨克斯", "唢呐", "口琴", "手风琴", "贝斯翻弹",
     "日语版", "日文版", "日文翻唱", "英文版", "英语版", "方言版", "粤语改编",
     "童声版", "童声", "儿歌", "奥特曼", "混剪", "口水",
 )
@@ -219,6 +221,8 @@ _FEMALE_ARTIST_CUES = (
     "邓紫棋", "王菲", "张韶涵", "孙燕姿", "梁静茹", "蔡依林", "田馥甄", "花泽香菜", "买辣椒也用券",
     "陈粒", "单依纯", "张碧晨", "郁可唯", "袁娅维", "王心凌", "杨丞琳", "陈芳语", "闻人听书", "闻人听書",
     "卓依婷", "徐佳莹", "莫文蔚", "那英", "容祖儿", "梁咏琪", "范玮琪", "郭静", "金莎", "弦子",
+    "张靓颖", "许靖韵", "卫兰", "泳儿", "杨千嬅", "炎明熹", "林忆莲", "陈慧娴", "谢安琪", "薛凯琪",
+    "周笔畅", "谭维维", "黄霄云", "黄绮珊", "刘惜君", "李幸倪", "希林娜依高", "彭羚", "戴佩妮",
     "本兮", "房东的猫", "程响", "任然", "阿悠悠", "等什么君", "银临", "双笙", "祖娅纳惜", "三无",
     "茶理理", "hanser", "祈inory", "黄龄", "萨顶顶", "周深", "张惠妹", "刘若英", "陈绮贞", "于文文",
     "庄心妍", "叶炫清", "司南", "封茗囧菌", "aimer", "yoasobi", "yorushika", "ado",
@@ -328,22 +332,29 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
         has_fem_word = any(w in low for w in ("女声", "女生", "女版", "甜系", "甜妹", "少女", "御姐", "萝莉", "女翻"))
         has_cov_word = any(w in low for w in ("翻唱", "cover"))
         has_male_only = any(w in low for w in ("男声", "男生版", "男版"))
+        has_male_artist = any(m in low for m in _MALE_ARTIST_CUES)
+        has_fem_artist = any(f in low for f in _FEMALE_ARTIST_CUES)
         if has_male_only:
             return False
         if has_fem_word:
             return True
-        if has_cov_word and not any(m in low for m in _MALE_ARTIST_CUES):
+        if has_fem_artist and not has_male_artist:
+            return True
+        if has_cov_word and not has_male_artist:
             return True
         return False
 
     q_tokens = [t for t in re.split(r"[\s《》「」\-—_/·|丨]+", q_low) if t]
+    lead_is_male_artist = len(q_tokens) >= 2 and all(
+        any(m in tk for m in _MALE_ARTIST_CUES) for tk in q_tokens[:-1]
+    )
 
     def _matches_all_tokens(it: dict[str, Any]) -> bool:
         title_low = str(it.get("title") or "").lower()
         low = f"{title_low} {str(it.get('author') or '').lower()}"
         if q_tokens and q_tokens[-1] not in title_low:
             return False
-        if len(q_tokens) < 2:
+        if len(q_tokens) < 2 or lead_is_male_artist:
             return True
         return all(tk in low for tk in q_tokens)
 
@@ -377,7 +388,7 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
             s += hits * 3.0
             if hits == len(q_tokens):
                 s += 4.5
-            elif len(q_tokens) >= 2 and hits < len(q_tokens):
+            elif len(q_tokens) >= 2 and hits < len(q_tokens) and not (prefer_fem and lead_is_male_artist):
                 s -= 4.0
         # 书名号精确核验：命中《歌名》大幅加分；书名号写的是另一首毫不相干的歌时重罚防错配
         books = [b.strip().lower() for b in _BOOK_TITLE_RE.findall(title_low) if b.strip()]
@@ -993,8 +1004,9 @@ def _search_bili_dual_route(query: str) -> tuple[list[dict[str, Any]], list[dict
         if is_fem or (len(q_tokens) >= 2 and not is_male):
             return orig_items, []
 
-    # 若命中主流男原唱（如搜“十年”命中陈奕迅、搜“晴天”命中周杰伦），带原唱名在音乐区搜女声翻唱，彻底杜绝同名错歌
+    # 若命中主流男原唱（如搜“十年”命中陈奕迅、搜“陈奕迅 白玫瑰”），定向在音乐区搜女声翻唱，同时补搜纯歌名女声版防漏张靓颖/许靖韵等专业翻唱
     fem_kw = f"{q_clean} 女声 翻唱"
+    lead_is_male = len(q_tokens) >= 2 and all(any(m in tk for m in _MALE_ARTIST_CUES) for tk in q_tokens[:-1])
     if len(q_tokens) == 1 and orig_items:
         sample_low = " ".join(f"{it.get('title', '')} {it.get('author', '')}" for it in orig_items[:4]).lower()
         for ma in _MALE_ARTIST_CUES:
@@ -1003,6 +1015,9 @@ def _search_bili_dual_route(query: str) -> tuple[list[dict[str, Any]], list[dict
                 break
 
     fem_items = _bili_search_raw(fem_kw, limit=10, tids=3, query_ctx=q_clean)
+    if lead_is_male:
+        fem_song_only = _bili_search_raw(f"{q_tokens[-1]} 女声 翻唱", limit=8, tids=3, query_ctx=q_clean)
+        fem_items = _merge_bili_items(fem_items, fem_song_only)
     if not fem_items and fem_kw != f"{q_clean} 女声 翻唱":
         fem_items = _bili_search_raw(f"{q_clean} 女声 翻唱", limit=8, tids=3, query_ctx=q_clean)
     if not fem_items:

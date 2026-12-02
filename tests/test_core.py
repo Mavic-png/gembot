@@ -2706,6 +2706,15 @@ class TestCore(unittest.TestCase):
         ]
         self.assertEqual(select_bili_song_candidates("十年", orig_sn, fem_sn)[0]["bvid"], "BV1RIGHT")
 
+        # 男原唱 + 歌名（如 "陈奕迅 白玫瑰"）应匹配张靓颖等专业女声翻唱，不再因标题不含“陈奕迅”而误退回男声原唱
+        orig_bm = [
+            {"bvid": "BV1EASONBM", "title": "陈奕迅《白玫瑰》【Hi-res】", "author": "JLRS", "duration": 243, "play": 2870000, "rank": 0, "music_zone": True},
+        ]
+        fem_bm = [
+            {"bvid": "BV1JANEBM", "title": "【张靓颖】《白玫瑰》得不到的永远矜贵", "author": "张靓颖", "duration": 274, "play": 1500000, "rank": 0, "music_zone": True},
+        ]
+        self.assertEqual(select_bili_song_candidates("陈奕迅 白玫瑰", orig_bm, fem_bm)[0]["bvid"], "BV1JANEBM")
+
         # 音频输出监控进度状态机与回听缓冲
         from bot.voice.gateway import (
             begin_audio_job,

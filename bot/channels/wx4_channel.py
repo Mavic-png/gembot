@@ -1970,11 +1970,22 @@ class WX4DesktopChannel(BaseChannel):
             and (mode == "bubble" or has_vb_cable_device())
         )
         if use_bubble:
+            wav_sec = 0.0
+            try:
+                import wave
+
+                with wave.open(str(audio_path), "rb") as wf:
+                    sr_w = wf.getframerate()
+                    if sr_w > 0:
+                        wav_sec = wf.getnframes() / float(sr_w)
+            except Exception:
+                pass
+            bubble_timeout = max(45.0, wav_sec + 22.0)
             try:
                 async with self._ui_lock:
                     ok = await self._run_ui(
                         lambda: self._send_voice_bubble_sync(session_id, audio_path, hotkey),
-                        timeout=45.0,
+                        timeout=bubble_timeout,
                         label="send_voice_bubble",
                     )
                 if ok:

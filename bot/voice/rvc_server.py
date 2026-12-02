@@ -4,10 +4,11 @@
     GET  /health                       -> {"ok": true, "model": "tianmei.pth", "fp32": true, ...}
     GET  /models                       -> {"current": "tianmei", "models": [...], "indexed_models": [...]}
     POST /convert?pitch=0&model=name   -> 请求体 wav 字节，按 model 热切换音色后返回 wav 字节
+    POST /separate?dereverb=1          -> UVR5 HP5 主唱干声分离 + RMVPE 测音高建议移调
 """
 from __future__ import annotations
 
-import argparse, io, json, os, sys, threading
+import argparse, base64, io, json, os, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -185,6 +186,98 @@ def convert(wav_bytes: bytes, pitch: int, model_name: str = "", deesser: float |
     return buf.getvalue()
 
 
+def _uvr5_weight_path(name: str) -> str:
+    p = os.path.join(RVC_DIR, "assets", "uvr5_weights", name)
+    return p if os.path.isfile(p) else ""
+
+
+def separate_vocals(wav_bytes: bytes, *, dereverb: bool = True) -> dict:
+    """使用 UVR5 HP5_only_main_vocal 分离主唱干声与伴奏，可选去混响，并用 RMVPE 测中位音高。"""
+    import numpy as np, torch
+    from infer.modules.uvr5.vr import AudioPre, AudioPreDeEcho
+
+    hp5_path = _uvr5_weight_path("HP5_only_main_vocal.pth") or _uvr5_weight_path("HP2_all_vocals.pth")
+    if not hp5_path:
+        raise FileNotFoundError("未找到 UVR5 人声分离权重 (HP5_only_main_vocal.pth)")
+    deecho_path = _uvr5_weight_path("VR-DeEchoNormal.pth") if dereverb else ""
+
+    with tempfile.TemporaryDirectory(prefix="rvc_uvr_") as td:
+        in_wav = os.path.join(td, "clip.wav")
+        voc_dir = os.path.join(td, "voc")
+        ins_dir = os.path.join(td, "ins")
+        dry_dir = os.path.join(td, "dry")
+        with open(in_wav, "wb") as f:
+            f.write(wav_bytes)
+
+        with LOCK:
+            pre, deecho = None, None
+            try:
+                dev = VC.config.device
+                pre = AudioPre(agg=10, model_path=hp5_path, device=dev, is_half=False)
+                pre._path_audio_(in_wav, ins_root=ins_dir, vocal_root=voc_dir, format="wav", is_hp3=False)
+                del pre
+                pre = None
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+                voc_files = [os.path.join(voc_dir, fn) for fn in os.listdir(voc_dir) if fn.lower().endswith(".wav")]
+                ins_files = [os.path.join(ins_dir, fn) for fn in os.listdir(ins_dir) if fn.lower().endswith(".wav")]
+                if not voc_files or not ins_files:
+                    raise RuntimeError("UVR5 分离未生成完整干声/伴奏文件")
+                final_voc = voc_files[0]
+                final_ins = ins_files[0]
+
+                if deecho_path:
+                    try:
+                        deecho = AudioPreDeEcho(agg=10, model_path=deecho_path, device=dev, is_half=False)
+                        deecho._path_audio_(final_voc, vocal_root=None, ins_root=dry_dir, format="wav")
+                        dry_files = [os.path.join(dry_dir, fn) for fn in os.listdir(dry_dir) if fn.lower().endswith(".wav")]
+                        if dry_files:
+                            final_voc = dry_files[0]
+                    except Exception as exc:
+                        print(f"[rvc-server] 去混响跳过，保留原干声: {exc}", flush=True)
+                    finally:
+                        del deecho
+                        deecho = None
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+
+                with open(final_voc, "rb") as f:
+                    voc_bytes = f.read()
+                with open(final_ins, "rb") as f:
+                    ins_bytes = f.read()
+
+                med_f0, v_ratio = 0.0, 0.0
+                if SHARED_RMVPE is not None:
+                    a16 = decode_wav_to_16k(voc_bytes)
+                    f0 = np.asarray(SHARED_RMVPE.infer_from_audio(a16, thred=0.03), dtype=np.float32)
+                    voiced = f0[(f0 >= 55.0) & (f0 <= 950.0)]
+                    v_ratio = float(voiced.size / max(1, f0.size))
+                    if voiced.size >= 8:
+                        med_f0 = float(np.median(voiced))
+            finally:
+                if pre is not None:
+                    del pre
+                if deecho is not None:
+                    del deecho
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+    sugg_pitch = 12 if (55.0 < med_f0 < 205.0) else 0
+    print(
+        f"[rvc-server] UVR5 分离完成: med_f0={med_f0:.1f}Hz voiced={v_ratio*100:.0f}% sugg_pitch={sugg_pitch:+d}",
+        flush=True,
+    )
+    return {
+        "ok": True,
+        "vocal_b64": base64.b64encode(voc_bytes).decode("ascii"),
+        "inst_b64": base64.b64encode(ins_bytes).decode("ascii"),
+        "median_f0": round(med_f0, 1),
+        "voiced_ratio": round(v_ratio, 3),
+        "suggested_pitch": sugg_pitch,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         return None
@@ -210,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                 "index_backend": CURRENT_INDEX_BUNDLE.backend if CURRENT_INDEX_BUNDLE else "none",
                 "index_file": os.path.basename(CURRENT_INDEX_BUNDLE.path) if CURRENT_INDEX_BUNDLE else "",
                 "deesser": DEFAULT_DEESSER,
+                "uvr5_ready": bool(_uvr5_weight_path("HP5_only_main_vocal.pth") or _uvr5_weight_path("HP2_all_vocals.pth")),
                 "models": sorted(MODEL_INDEX.keys()),
                 "indexed_models": sorted(INDEX_FILES.keys()),
             }
@@ -218,6 +312,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path.startswith("/separate"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(length)
+                qs = parse_qs(urlparse(self.path).query)
+                derev = (qs.get("dereverb") or ["1"])[0].strip().lower() not in {"0", "false", "no"}
+                res = separate_vocals(data, dereverb=derev)
+                self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
+            except Exception as exc:
+                self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
         if not self.path.startswith("/convert"):
             self.send_error(404)
             return

@@ -57,6 +57,7 @@ from .models import ChatMessage, IncomingMessage
 from .proactive import ProactiveScheduler
 from .reminders import ReminderScheduler, format_natural_time, parse_reminder_request
 from .voice import VoicePipeline
+from .voice.sing import parse_sing_request
 
 logger = logging.getLogger(__name__)
 _HOF_CUES = ("入典", "记入史册", "留个底", "载入史册", "收录语录", "钉在耻辱柱")
@@ -144,6 +145,7 @@ class BotApp:
         self._seen_rel_rebuild_token: int | None = None
         self._last_bili_kb_ts: float = 0.0
         self._bili_share_lock = asyncio.Lock()
+        self._sing_lock = asyncio.Lock()
         self._rel_rebuild_lock = asyncio.Lock()
         self._rel_sync_lock = __import__("threading").Lock()
         self.memory_extractor = AutoMemoryExtractor(
@@ -245,6 +247,105 @@ class BotApp:
             return str(d.get("message") or "已执行")
         except Exception as exc:
             return f"远程控制宿主机失败 ({origin})：{exc}"
+
+    def _call_host_sing_sync(self, query: str, pitch: int | None = None, timbre: str = "") -> tuple[bool, bytes, dict, str]:
+        import json
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        from .sync_client import derive_gateway_origin
+
+        origin = derive_gateway_origin(self.config.openai_api_base) or "http://127.0.0.1:8142"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        payload: dict = {"query": query}
+        if pitch is not None:
+            payload["pitch"] = int(pitch)
+        if timbre:
+            payload["timbre"] = timbre
+        req = urllib.request.Request(
+            f"{origin}/sing",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with opener.open(req, timeout=95.0) as resp:
+                wav = resp.read()
+                meta = {
+                    "title": urllib.parse.unquote(resp.headers.get("X-Sing-Title", "") or query),
+                    "query": urllib.parse.unquote(resp.headers.get("X-Sing-Query", "") or query),
+                    "source": urllib.parse.unquote(resp.headers.get("X-Sing-Source", "")),
+                    "duration": resp.headers.get("X-Sing-Duration", ""),
+                    "timbre": urllib.parse.unquote(resp.headers.get("X-Sing-Timbre", "")),
+                }
+                return True, wav, meta, ""
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                err_d = json.loads(body)
+                if err_d.get("code") == "rvc_offline":
+                    return False, b"", {}, "rvc_offline"
+                return False, b"", {}, str(err_d.get("message") or body[:160])
+            except Exception:
+                return False, b"", {}, body[:160] or str(exc)
+        except Exception as exc:
+            return False, b"", {}, str(exc)
+
+    async def _handle_sing_request(self, msg: IncomingMessage, req: dict, *, is_admin: bool) -> None:
+        query = str(req.get("query") or "").strip()
+        pitch = req.get("pitch")
+        if self._sing_lock.locked():
+            await self.channel.send_text(msg.session_id, "别催嘛，我刚在清嗓子唱上一首呢，等我喘口气再来~")
+            return
+        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+        used = self.memory.get_daily_quota_used(msg.session_id, "sing", today_str)
+        if not is_admin and used >= 5:
+            await self.channel.send_text(msg.session_id, "今天连唱 5 首嗓子都要冒烟啦，明天再来点歌吧~")
+            return
+        async with self._sing_lock:
+            warmup = (
+                random.choice((
+                    f"行吧，给你唱段《{query}》的高潮，等我清清嗓子找下感觉~",
+                    f"想听《{query}》是吧，等我几秒开个嗓马上来~",
+                ))
+                if query
+                else random.choice((
+                    "行吧勉强给你亮亮嗓子，等我挑首歌马上唱~",
+                    "突然要听我唱歌啊，等我清清嗓子几秒就好~",
+                ))
+            )
+            await self.channel.send_text(msg.session_id, warmup)
+            vconf = self.config.load_voice_config()
+            cur_timbre = self.voice.get_session_timbre(msg.session_id, vconf) if hasattr(self.voice, "get_session_timbre") else ""
+            ok, wav_bytes, meta, err = await asyncio.to_thread(self._call_host_sing_sync, query, pitch, cur_timbre)
+            if not ok or len(wav_bytes) < 4096:
+                logger.warning("[sing] 翻唱失败 (query=%s): %s", query, err)
+                if err == "rvc_offline":
+                    await self.channel.send_text(msg.session_id, "这会儿语音服务在休眠呢，宿主机打开语音开关我再唱给你听~")
+                else:
+                    await self.channel.send_text(msg.session_id, f"嘶，刚才没找到合适的《{query or '这首'}》高潮素材，换首歌点试试？")
+                return
+            out_dir = self.config.resolve_path("data/voice_cache")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_wav = out_dir / f"sing_{int(time.time() * 1000)}.wav"
+            out_wav.write_bytes(wav_bytes)
+            old_sings = sorted(out_dir.glob("sing_*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in old_sings[15:]:
+                old.unlink(missing_ok=True)
+            sent = await self.channel.send_voice(msg.session_id, out_wav)
+            if not sent:
+                await self.channel.send_text(msg.session_id, "刚唱完发语音条卡了一下，再点一次试试？")
+                return
+            self.memory.increment_daily_quota(msg.session_id, "sing", today_str)
+            song_title = meta.get("title") or query or "随机翻唱"
+            dur_s = meta.get("duration") or ""
+            self.memory.add_message(msg.session_id, "user", msg.text)
+            self.memory.add_message(
+                msg.session_id,
+                "assistant",
+                f"{warmup} [已发送《{song_title}》高潮翻唱语音条({dur_s}s)]",
+            )
+            logger.info("[sing] 已发送翻唱语音条 session=%s song=%s dur=%ss src=%s", msg.session_id, song_title, dur_s, meta.get("source"))
 
     async def _handle_summary(self, msg: IncomingMessage, count: int = 60) -> None:
         logs = self.memory.get_group_log(msg.session_id, limit=count)
@@ -780,6 +881,13 @@ class BotApp:
                 if img_ref:
                     await self._handle_bili_learn(msg, m_il.group(1).strip(), extra_images=img_ref)
                     return
+
+        # 自然语言 / 指令点歌翻唱（如 "唱首歌" / "唱首晴天" / "/sing 恋爱循环"）
+        if not is_sys_event and not allow_no_reply:
+            sing_req = parse_sing_request(msg.text)
+            if sing_req is not None:
+                await self._handle_sing_request(msg, sing_req, is_admin=is_admin)
+                return
 
         # 自然语言喊她去刷 B 站
         if not is_sys_event and not allow_no_reply and any(c in cmd_low for c in _BILI_CUES):

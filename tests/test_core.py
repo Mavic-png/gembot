@@ -2375,6 +2375,85 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_singing_intent_female_priority_phrase_trim_and_app(self) -> None:
+        import unittest.mock as _mock
+        import numpy as np
+        from bot.voice.sing import (
+            mix_singing_wav,
+            parse_sing_request,
+            read_wav_pcm,
+            select_bili_song_candidates,
+            trim_to_complete_phrases,
+            write_wav_pcm,
+        )
+
+        # 1. 自然语言与斜杠点歌识别 + 闲聊防误触发
+        self.assertEqual(parse_sing_request("唱首歌"), {"query": "", "pitch": None, "random": True})
+        self.assertEqual(parse_sing_request("唱首晴天"), {"query": "晴天", "pitch": None, "random": False})
+        self.assertEqual(parse_sing_request("给我唱一首《恋爱循环》吧"), {"query": "恋爱循环", "pitch": None, "random": False})
+        self.assertEqual(parse_sing_request("/sing 晴天 +2"), {"query": "晴天", "pitch": 2, "random": False})
+        self.assertIsNone(parse_sing_request("她唱歌真好听"))
+        self.assertIsNone(parse_sing_request("昨晚去KTV唱歌了"))
+        self.assertIsNone(parse_sing_request("别唱了吵死了"))
+
+        # 2. 男原唱优先选女声翻唱，女原唱保留原唱
+        male_orig = [{"bvid": "BV1MALE00001", "title": "《晴天》- 周杰伦 无损纯享", "author": "音乐馆", "duration": 270, "play": 3500000}]
+        fem_covs = [
+            {"bvid": "BV1MALE00001", "title": "《晴天》- 周杰伦 无损纯享", "author": "音乐馆", "duration": 270, "play": 3500000},
+            {"bvid": "BV1FEMC00002", "title": "甜系女声翻唱-《晴天》完整版", "author": "甜妹翻唱", "duration": 260, "play": 52000},
+        ]
+        picked_m = select_bili_song_candidates("晴天", male_orig, fem_covs)
+        self.assertEqual(picked_m[0]["bvid"], "BV1FEMC00002")
+        self.assertEqual(picked_m[0]["pick_kind"], "female_cover")
+
+        fem_orig = [{"bvid": "BV1FEMO00003", "title": "《恋爱循环》花泽香菜 官方纯享", "author": "官方", "duration": 250, "play": 2000000}]
+        picked_f = select_bili_song_candidates("恋爱循环", fem_orig, fem_covs)
+        self.assertEqual(picked_f[0]["bvid"], "BV1FEMO00003")
+        self.assertEqual(picked_f[0]["pick_kind"], "original")
+
+        # 3. 完整乐句截断：合成 42s 干声（在 6.5s 开口，29.0s~30.5s 明显句末气口停顿），确认绝不截在句中
+        sr = 16000
+        t = np.linspace(0.0, 42.0, sr * 42, endpoint=False, dtype=np.float32)
+        voc = np.zeros_like(t)
+        # 句1: 6.5s~18.0s, 句2: 18.6s~29.0s, 句3: 30.5s~40.0s
+        for s0, s1 in ((6.5, 18.0), (18.6, 29.0), (30.5, 40.0)):
+            mask = (t >= s0) & (t <= s1)
+            voc[mask] = 0.25 * np.sin(2.0 * np.pi * 330.0 * t[mask])
+        ins = 0.08 * np.sin(2.0 * np.pi * 165.0 * t)
+        vt, it_w, dur_s = trim_to_complete_phrases(write_wav_pcm(voc, sr), write_wav_pcm(ins, sr))
+        self.assertGreaterEqual(dur_s, 18.0)
+        self.assertLessEqual(dur_s, 36.0)
+        # 结尾最后 150ms 干声应处于句末气口静默，不是正在发声的句中切断
+        v_arr, _ = read_wav_pcm(vt)
+        tail_rms = float(np.sqrt(np.mean(v_arr[-int(sr * 0.15) :] ** 2)))
+        self.assertLess(tail_rms, 0.03)
+        mixed = mix_singing_wav(vt, it_w, orig_vocal_wav=vt)
+        self.assertGreater(len(mixed), 8000)
+
+        # 4. BotApp 端到端：点歌先发垫场台词 -> 调宿主机 /sing -> 发语音条 -> 写入记忆
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+
+            async def _run() -> None:
+                c = BotConfig(root_dir=root, db_path=root / "s.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=FakeLLM())
+                with _mock.patch.object(
+                    app,
+                    "_call_host_sing_sync",
+                    return_value=(True, mixed, {"title": "甜系女声翻唱-《晴天》", "duration": str(dur_s), "source": "bili:BV1FEMC00002:female_cover"}, ""),
+                ):
+                    await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "xw", "xw", "唱首晴天", is_group=True))
+                self.assertTrue(any("晴天" in txt for _s, txt in ch.sent_texts))
+                self.assertEqual(len(ch.sent_files), 1)
+                self.assertEqual(ch.sent_files[0][0], "顶级被杀者")
+                self.assertTrue(ch.sent_files[0][1].suffix == ".wav")
+                await app.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,6 +49,7 @@ _VM_SYNC_TOKEN: int = 0
 _BILI_SHARE_NOW_TOKEN: int = 0
 _REL_REBUILD_TOKEN: int = 0
 _REL_LOCK = threading.Lock()
+_SING_LOCK = threading.Lock()
 
 
 def _rel_cache_path(root: Path | None = None) -> Path:
@@ -836,14 +837,34 @@ def synthesize_audio(req_obj: dict) -> tuple[bytes, str]:
     return wav, "audio/wav"
 
 
+def _resolve_sing_timbre(req_timbre: str = "") -> tuple[str, str]:
+    """根据 voice_style.json 返回 (音色名, RVC 模型 stem)。"""
+    vp = ROOT_DIR / "config" / "voice_style.json"
+    timbre = (req_timbre or "").strip()
+    rvc_model = ""
+    if vp.is_file():
+        try:
+            vraw = json.loads(vp.read_text(encoding="utf-8"))
+            if not timbre:
+                timbre = str(vraw.get("default_timbre") or "").strip()
+            profs = vraw.get("timbre_profiles") or {}
+            if timbre in profs and isinstance(profs[timbre], dict):
+                rvc_model = str(profs[timbre].get("rvc_model") or "").strip()
+        except Exception:
+            pass
+    return timbre or "默认", rvc_model
+
+
 class GatewayHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         return None
 
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
+    def _send(self, code: int, body: bytes, ctype: str, extra_headers: dict[str, str] | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, hv)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1126,6 +1147,60 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 print(f"[host-gateway] /chat ERR: {exc}", flush=True)
                 err_body = json.dumps({"error": {"message": str(exc)}}, ensure_ascii=False).encode("utf-8")
                 self._send(500, err_body, "application/json")
+            return
+        if self.path.startswith("/sing"):
+            import urllib.parse as _up
+
+            if not _probe_port(8141):
+                err = json.dumps(
+                    {"ok": False, "code": "rvc_offline", "message": "RVC 语音服务 (:8141) 当前休眠或未运行"},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send(503, err, "application/json")
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                query = str(req_obj.get("query") or "").strip()
+                raw_pitch = req_obj.get("pitch")
+                pitch = None if raw_pitch is None else max(-12, min(12, int(raw_pitch)))
+                timbre, rvc_model = _resolve_sing_timbre(str(req_obj.get("timbre") or ""))
+                t0 = time.time()
+                from bot.voice.sing import sing_song_sync
+
+                with _SING_LOCK:
+                    wav_bytes, meta = sing_song_sync(
+                        ROOT_DIR,
+                        query=query,
+                        rvc_model=rvc_model,
+                        pitch=pitch,
+                        rvc_base="http://127.0.0.1:8141",
+                        ffmpeg_bin=_find_ffmpeg() or "",
+                    )
+                try:
+                    from bot.usage_stats import record_voice_usage
+
+                    record_voice_usage(ROOT_DIR)
+                except Exception:
+                    pass
+                print(
+                    f"[host-gateway] /sing OK title={meta.get('title')} dur={meta.get('duration')}s "
+                    f"src={meta.get('source')} timbre={timbre} pitch={meta.get('pitch'):+d} ({time.time()-t0:.1f}s)",
+                    flush=True,
+                )
+                hdrs = {
+                    "X-Sing-Title": _up.quote(str(meta.get("title") or query), safe=""),
+                    "X-Sing-Query": _up.quote(str(meta.get("query") or query), safe=""),
+                    "X-Sing-Source": _up.quote(str(meta.get("source") or ""), safe=""),
+                    "X-Sing-Duration": str(meta.get("duration") or ""),
+                    "X-Sing-Pitch": str(meta.get("pitch") or 0),
+                    "X-Sing-Timbre": _up.quote(timbre, safe=""),
+                }
+                self._send(200, wav_bytes, "audio/wav", extra_headers=hdrs)
+            except Exception as exc:
+                print(f"[host-gateway] /sing ERR: {exc}", flush=True)
+                err = json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False).encode("utf-8")
+                self._send(500, err, "application/json")
             return
         if not self.path.startswith("/synthesize"):
             self.send_error(404)

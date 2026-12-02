@@ -1,0 +1,760 @@
+"""氢基米真人级翻唱引擎：本地歌库 / B站搜歌（男声原唱优先女声翻唱）→ 找高潮 → UVR5 分离 → 完整乐句截断 → RVC 换声 → 混伴奏。"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import math
+import os
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+import wave
+from pathlib import Path
+from typing import Any
+
+_BILI_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://www.bilibili.com/",
+    "Origin": "https://www.bilibili.com",
+    "Cookie": "buvid3=infoc",
+}
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_SING_CMD_RE = re.compile(r"^/(?:sing|唱歌|点歌)(?:\s+(.*))?$", re.IGNORECASE)
+_SING_RANDOM_RE = re.compile(
+    r"^(?:(?:给我|帮我|给大伙|给大家|麻烦|快|来|再)?(?:唱|来)(?:一?首|个|段)?(?:歌|曲子|歌吧|歌听听|歌听)?|高歌一曲|开嗓唱一?首?)[吧呀啊呢哦~！!？?]*$"
+)
+_SING_NAMED_RE = re.compile(
+    r"^(?:(?:你能|可以|能不能|帮我|给我|给大伙|给大家|麻烦|快|来|再)?(?:唱|来|点)(?:一?首|个|段|一下)?)?"
+    r"(?:唱(?:一?首|个|段)?)"
+    r"[《「“\"' ]*([^\n《》「」“”\"'。！？!?]{1,36})[》」”\"' ]*$"
+)
+_SING_TAIL_STRIP_RE = re.compile(r"(?:给(?:我|大家|大伙)听(?:听)?|听听|吧|呀|啊|呢|哦|好不好|行不行|可以吗|吗)+$")
+_SING_PITCH_RE = re.compile(r"\s+([+-]\d{1,2})\s*$")
+_SING_PAST_NEG_RE = re.compile(r"(?:唱过|唱了|唱歌真|唱歌好|去ktv|ktv|难听|跑调|不会唱|别唱|不要唱|停唱)")
+
+_STARTER_SONGS = (
+    "恋爱循环", "起风了", "晴天", "勾指起誓", "小幸运",
+    "打上花火", "稻香", "泡沫", "红莲华", "夜空中最亮的星",
+)
+
+
+def parse_sing_request(text: str) -> dict[str, Any] | None:
+    """识别点歌/唱歌请求，返回 {'query': str, 'pitch': int|None, 'random': bool}，普通闲聊返回 None。"""
+    s = (text or "").strip()
+    if not s or len(s) > 48:
+        return None
+    m_cmd = _SING_CMD_RE.match(s)
+    if m_cmd:
+        body = (m_cmd.group(1) or "").strip()
+        pitch: int | None = None
+        mp = _SING_PITCH_RE.search(body)
+        if mp:
+            pitch = max(-12, min(12, int(mp.group(1))))
+            body = body[: mp.start()].strip()
+        body = body.strip("《》「」“”\"' ")
+        return {"query": body, "pitch": pitch, "random": not bool(body)}
+    if _SING_PAST_NEG_RE.search(s):
+        return None
+    if _SING_RANDOM_RE.match(s):
+        return {"query": "", "pitch": None, "random": True}
+    m_nat = re.match(
+        r"^(?:(?:你)?(?:能|可以|能不能|帮我|给我|给大伙|给大家|麻烦|快|来|再)?){0,2}"
+        r"唱(?:一?首|个|段|一下)?\s*[《「“\"']?([^\n《》「」“”\"'。！？!?，,]{1,32})[》」”\"']?[吧呀啊呢哦~！!？?]*$",
+        s,
+    )
+    if not m_nat:
+        return None
+    raw = _SING_TAIL_STRIP_RE.sub("", (m_nat.group(1) or "").strip()).strip("《》「」“”\"' ")
+    if not raw or raw in {"歌", "首歌", "一首歌", "个歌", "曲", "曲子", "啥", "什么"}:
+        return {"query": "", "pitch": None, "random": True}
+    pitch_n: int | None = None
+    mp2 = _SING_PITCH_RE.search(raw)
+    if mp2:
+        pitch_n = max(-12, min(12, int(mp2.group(1))))
+        raw = raw[: mp2.start()].strip()
+    return {"query": raw, "pitch": pitch_n, "random": False}
+
+
+def read_wav_pcm(wav_bytes: bytes) -> tuple[Any, int]:
+    """纯标准库 + numpy 解码 16-bit PCM WAV -> float32 (N, C) 与采样率。"""
+    import numpy as np
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        sr = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    if sw == 2:
+        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sw == 4:
+        arr = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+    else:
+        arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    if ch > 1:
+        arr = arr.reshape(-1, ch)
+    else:
+        arr = arr.reshape(-1, 1)
+    return arr, int(sr)
+
+
+def write_wav_pcm(arr: Any, sr: int) -> bytes:
+    """将 float32 (N,) 或 (N, C) 写为 16-bit PCM WAV 字节。"""
+    import numpy as np
+
+    a = np.asarray(arr, dtype=np.float32)
+    if a.ndim == 1:
+        ch = 1
+    else:
+        ch = a.shape[1]
+    pcm = np.clip(a, -1.0, 1.0)
+    pcm16 = (pcm * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(ch)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sr))
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+def find_ffmpeg() -> str:
+    env_ff = os.environ.get("FFMPEG_PATH", "").strip()
+    if env_ff and Path(env_ff).is_file():
+        return env_ff
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for cand in (
+        Path.home() / "ffmpeg" / "bin" / "ffmpeg.exe",
+        Path(r"F:\rvc\RVC20240604Nvidia\RVC20240604Nvidia\ffmpeg.exe"),
+    ):
+        if cand.is_file():
+            return str(cand)
+    return "ffmpeg"
+
+
+def decode_file_to_wav44k(src_path: Path, ffmpeg_bin: str = "") -> bytes:
+    """用 ffmpeg 将任意音频/m4s 解码为 44.1kHz 立体声 16-bit PCM WAV。"""
+    ff = ffmpeg_bin or find_ffmpeg()
+    with tempfile.TemporaryDirectory(prefix="sing_dec_") as td:
+        out_wav = Path(td) / "out.wav"
+        proc = subprocess.run(
+            [ff, "-y", "-i", str(src_path), "-vn", "-ac", "2", "-ar", "44100", "-acodec", "pcm_s16le", str(out_wav)],
+            capture_output=True,
+            timeout=35,
+            check=False,
+        )
+        if proc.returncode != 0 or not out_wav.is_file():
+            raise RuntimeError(f"ffmpeg 解码失败: {(proc.stderr or b'').decode('utf-8', errors='ignore')[-200:]}")
+        return out_wav.read_bytes()
+
+
+_BAD_SONG_CUES = (
+    "鬼畜", "reaction", "教学", "教程", "钢琴", "纯音乐", "伴奏", "消音", "盘点", "合集",
+    "解说", "吉他谱", "简谱", "ai翻唱", "ai翻", "孙笑川", "丁真", "雷军", "科比", "宅舞",
+    "翻跳", "编舞", "填词", "恶搞", "整活", "空耳", "dj版", "变速", "0.8x", "1.2x",
+)
+_FEMALE_COVER_CUES = ("女声", "女生", "女版", "甜系", "甜妹", "少女", "御姐", "萝莉", "治愈女声", "翻唱", "cover")
+_FEMALE_ARTIST_CUES = (
+    "邓紫棋", "王菲", "张韶涵", "孙燕姿", "梁静茹", "蔡依林", "田馥甄", "花泽香菜", "买辣椒也用券",
+    "陈粒", "单依纯", "张碧晨", "郁可唯", "袁娅维", "aimer", "yoasobi", "yorushika", "ado",
+    "lisa", "milet", "iu", "taylor", "初音", "洛天依", "星街", "七海", "乃琳", "嘉然", "向晚",
+    "女声", "女生", "女版", "少女", "甜妹", "甜系",
+)
+_MALE_ARTIST_CUES = (
+    "周杰伦", "林俊杰", "陈奕迅", "薛之谦", "陶喆", "王力宏", "方大同", "毛不易", "许嵩",
+    "汪苏泷", "李荣浩", "张杰", "邓典", "林宥嘉", "李健", "朴树", "五月天", "告五人",
+    "米津玄师", "藤井风", "vaundy", "髭男", "男声", "男生版", "男版", "周兴哲", "胡彦斌", "张学友",
+)
+
+
+def _parse_bili_dur(dur_str: str) -> int:
+    parts = [p for p in str(dur_str or "").split(":") if p.isdigit()]
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + int(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+    return 0
+
+
+def _bili_search_raw(keyword: str, limit: int = 8) -> list[dict[str, Any]]:
+    q = urllib.parse.urlencode({"search_type": "video", "keyword": keyword, "page": 1, "page_size": limit})
+    req = urllib.request.Request(f"https://api.bilibili.com/x/web-interface/search/type?{q}", headers=_BILI_HEADERS)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=8.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for it in ((data.get("data") or {}).get("result") or []):
+        if not isinstance(it, dict):
+            continue
+        bvid = str(it.get("bvid") or "").strip()
+        title = _HTML_TAG_RE.sub("", str(it.get("title") or "")).strip()
+        author = str(it.get("author") or "").strip()
+        dur = _parse_bili_dur(str(it.get("duration") or ""))
+        play = int(it.get("play") or 0)
+        low = f"{title} {author}".lower()
+        if not bvid or dur < 55 or dur > 420:
+            continue
+        if any(bad in low for bad in _BAD_SONG_CUES):
+            continue
+        out.append({"bvid": bvid, "title": title, "author": author, "duration": dur, "play": play})
+    return out
+
+
+def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fem_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """根据原唱性别与播放量排布候选列表：原唱偏男声时优先女声翻唱，同时保留声学兜底备选。"""
+    q_low = (query or "").lower()
+
+    def _is_fem_cover(it: dict[str, Any]) -> bool:
+        low = f"{it.get('title', '')} {it.get('author', '')}".lower()
+        has_fem_word = any(w in low for w in ("女声", "女生", "女版", "甜系", "甜妹", "少女", "御姐", "萝莉", "女翻"))
+        has_cov_word = any(w in low for w in ("翻唱", "cover"))
+        has_male_only = any(w in low for w in ("男声", "男生版", "男版"))
+        if has_male_only:
+            return False
+        if has_fem_word:
+            return True
+        if has_cov_word and not any(m in low for m in _MALE_ARTIST_CUES):
+            return True
+        return False
+
+    def _score(it: dict[str, Any], prefer_fem: bool) -> float:
+        low = f"{it.get('title', '')} {it.get('author', '')}".lower()
+        s = math.log10(max(10, int(it.get("play") or 10))) * 2.0
+        if q_low and q_low in low:
+            s += 4.0
+        if any(w in low for w in ("纯享", "无损", "hi-res", "高音质", "完整版", "官方")):
+            s += 1.5
+        if prefer_fem and _is_fem_cover(it):
+            s += 8.0
+        if any(w in low for w in ("女声", "女生", "女版", "甜系", "少女")):
+            s += 3.5 if prefer_fem else 0.5
+        return s
+
+    all_fem = [it for it in fem_items if _is_fem_cover(it)]
+    all_fem.sort(key=lambda x: _score(x, True), reverse=True)
+    orig_sorted = sorted(orig_items, key=lambda x: _score(x, False), reverse=True)
+
+    top_orig = orig_sorted[0] if orig_sorted else None
+    top_low = f"{q_low} {top_orig.get('title', '') if top_orig else ''} {top_orig.get('author', '') if top_orig else ''}".lower()
+    orig_is_fem = any(w in top_low for w in _FEMALE_ARTIST_CUES)
+    orig_is_male = (not orig_is_fem) and any(w in top_low for w in _MALE_ARTIST_CUES)
+
+    picked: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(it: dict[str, Any] | None, tag: str) -> None:
+        if it and it["bvid"] not in seen:
+            seen.add(it["bvid"])
+            picked.append({**it, "pick_kind": tag})
+
+    if orig_is_male and all_fem:
+        _add(all_fem[0], "female_cover")
+        _add(all_fem[1] if len(all_fem) > 1 else None, "female_cover")
+        _add(top_orig, "original")
+    elif orig_is_fem:
+        _add(top_orig, "original")
+        _add(all_fem[0] if all_fem else None, "female_cover")
+    else:
+        _add(top_orig, "original")
+        _add(all_fem[0] if all_fem else None, "female_cover")
+        if not top_orig and fem_items:
+            _add(fem_items[0], "fallback")
+    return picked[:3]
+
+
+def find_local_song(root: Path, query: str) -> Path | None:
+    """在 assets/songs/ 优先查找本地歌库文件（精确或子串匹配；空 query 随机选一首）。"""
+    sdir = root / "assets" / "songs"
+    if not sdir.is_dir():
+        return None
+    exts = {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
+    files = sorted(
+        p for p in sdir.iterdir()
+        if p.is_file() and p.suffix.lower() in exts and not p.stem.lower().endswith(("_vocal", "_inst"))
+    )
+    if not files:
+        return None
+    q = (query or "").strip().lower()
+    if not q:
+        return random.choice(files)
+    for p in files:
+        if p.stem.lower() == q:
+            return p
+    for p in files:
+        if q in p.stem.lower():
+            return p
+    return None
+
+
+def download_bili_audio_wav44k(bvid: str, ffmpeg_bin: str = "") -> bytes:
+    """拉取 B 站 DASH 纯音频流并用 ffmpeg 解码为 44.1kHz 立体声 WAV。"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    vreq = urllib.request.Request(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}", headers=_BILI_HEADERS)
+    with opener.open(vreq, timeout=10.0) as resp:
+        vdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+    cid = (vdata.get("data") or {}).get("cid")
+    if not cid:
+        raise RuntimeError(f"无法获取 B 站视频 cid ({bvid})")
+    preq = urllib.request.Request(
+        f"https://api.bilibili.com/x/player/playurl?bvid={bvid}&cid={cid}&fnval=16&try_look=1",
+        headers=_BILI_HEADERS,
+    )
+    with opener.open(preq, timeout=10.0) as resp:
+        pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+    dash = (pdata.get("data") or {}).get("dash") or {}
+    auds = dash.get("audio") or []
+    if not auds:
+        raise RuntimeError(f"该 B 站视频未提供公开音频流 ({bvid})")
+    auds.sort(key=lambda a: int(a.get("bandwidth") or 0), reverse=True)
+    urls: list[str] = []
+    for a in auds[:2]:
+        u = a.get("baseUrl") or a.get("base_url")
+        if u:
+            urls.append(str(u))
+        for bu in (a.get("backupUrl") or a.get("backup_url") or []):
+            if bu:
+                urls.append(str(bu))
+
+    raw_bytes = b""
+    last_err = ""
+    for u in urls[:4]:
+        try:
+            req = urllib.request.Request(u, headers=_BILI_HEADERS)
+            with opener.open(req, timeout=22.0) as resp:
+                raw_bytes = resp.read()
+            if len(raw_bytes) > 16384:
+                break
+        except Exception as exc:
+            last_err = str(exc)
+    if len(raw_bytes) <= 16384:
+        raise RuntimeError(f"下载 B 站音频失败 ({bvid}): {last_err}")
+
+    with tempfile.TemporaryDirectory(prefix="sing_dl_") as td:
+        m4s = Path(td) / f"{bvid}.m4s"
+        m4s.write_bytes(raw_bytes)
+        return decode_file_to_wav44k(m4s, ffmpeg_bin=ffmpeg_bin)
+
+
+def slice_chorus_candidate(wav_bytes: bytes, cand_sec: float = 46.0) -> bytes:
+    """按人声主频段能量找到全曲副歌高潮中心，切出 46s 候选段供 UVR5 分离（短曲直接整首返回）。"""
+    import numpy as np
+
+    arr, sr = read_wav_pcm(wav_bytes)
+    n = arr.shape[0]
+    dur = n / float(sr)
+    if dur <= cand_sec + 4.0:
+        return wav_bytes
+    mono = arr.mean(axis=1)
+    try:
+        from scipy.signal import butter, sosfilt
+
+        bp = butter(2, [260.0, 3400.0], btype="bandpass", fs=sr, output="sos")
+        vm = sosfilt(bp, mono).astype(np.float32)
+    except Exception:
+        vm = mono
+    hop = sr
+    sec_n = int(dur)
+    rms = np.array([float(np.sqrt(np.mean(vm[i * hop : (i + 1) * hop] ** 2))) for i in range(sec_n)], dtype=np.float32)
+    # 避开前奏（前 15% 或 14s）与尾奏（后 10s），寻找能量最饱满的 26s 副歌窗口
+    lo_s = min(max(12, int(dur * 0.14)), max(0, sec_n - 32))
+    hi_s = max(lo_s + 1, sec_n - 10)
+    win = min(26, max(12, hi_s - lo_s))
+    best_s, best_val = lo_s, -1.0
+    for s in range(lo_s, max(lo_s + 1, hi_s - win + 1)):
+        val = float(np.mean(rms[s : s + win]))
+        # 略微偏好全曲中段（第一/第二副歌）
+        mid_bias = 1.0 - 0.12 * abs((s + win * 0.5) / dur - 0.45)
+        if val * mid_bias > best_val:
+            best_val = val * mid_bias
+            best_s = s
+    start_s = max(0.0, best_s - 8.0)
+    end_s = min(dur, start_s + cand_sec)
+    if end_s - start_s < cand_sec:
+        start_s = max(0.0, end_s - cand_sec)
+    i0, i1 = int(start_s * sr), int(end_s * sr)
+    return write_wav_pcm(arr[i0:i1], sr)
+
+
+def _resample_1d(arr: Any, src_sr: int, dst_sr: int) -> Any:
+    import numpy as np
+
+    x = np.asarray(arr, dtype=np.float32).reshape(-1)
+    if src_sr == dst_sr or x.size == 0:
+        return x
+    try:
+        from scipy.signal import resample_poly
+
+        g = math.gcd(int(dst_sr), int(src_sr))
+        return resample_poly(x, int(dst_sr) // g, int(src_sr) // g).astype(np.float32, copy=False)
+    except Exception:
+        new_n = max(1, int(round(x.size * float(dst_sr) / float(src_sr))))
+        xp = np.linspace(0.0, 1.0, x.size, dtype=np.float32)
+        fp = np.linspace(0.0, 1.0, new_n, dtype=np.float32)
+        return np.interp(fp, xp, x).astype(np.float32)
+
+
+def trim_to_complete_phrases(
+    vocal_wav: bytes,
+    inst_wav: bytes,
+    *,
+    min_sec: float = 18.0,
+    ideal_sec: float = 27.0,
+    max_sec: float = 38.0,
+) -> tuple[bytes, bytes, float]:
+    """在分离后的干声上检测乐句气口/停顿，按完整高潮乐句起止裁剪（绝不在句子中间突然断开）。"""
+    import numpy as np
+
+    voc, sr = read_wav_pcm(vocal_wav)
+    ins, sr_i = read_wav_pcm(inst_wav)
+    if sr_i != sr and ins.shape[0] > 0:
+        ins = np.stack([_resample_1d(ins[:, c], sr_i, sr) for c in range(ins.shape[1])], axis=1).astype(np.float32)
+    n = min(voc.shape[0], ins.shape[0])
+    voc, ins = voc[:n], ins[:n]
+    dur = n / float(sr)
+    if dur <= min_sec + 1.0:
+        return write_wav_pcm(voc, sr), write_wav_pcm(ins, sr), round(dur, 2)
+
+    mono_v = voc.mean(axis=1)
+    hop = max(1, int(sr * 0.02))  # 20ms 帧
+    n_fr = n // hop
+    if n_fr < 50:
+        return write_wav_pcm(voc, sr), write_wav_pcm(ins, sr), round(dur, 2)
+    frames = mono_v[: n_fr * hop].reshape(n_fr, hop)
+    env = np.sqrt(np.mean(frames * frames, axis=1)).astype(np.float32)
+    # 5 帧滑动平滑（100ms）消除单帧抖动
+    kernel = np.ones(5, dtype=np.float32) / 5.0
+    env_s = np.convolve(env, kernel, mode="same")
+
+    active = env_s[env_s > 0.012]
+    med_v = float(np.median(active)) if active.size >= 10 else float(np.max(env_s) * 0.35 + 1e-4)
+    sil_thr = max(0.010, min(0.055, med_v * 0.16))
+    is_sil = env_s < sil_thr
+
+    # 收集所有静默停顿区间 (start_sec, end_sec, dur_sec)
+    pauses: list[tuple[float, float, float]] = []
+    i = 0
+    while i < n_fr:
+        if is_sil[i]:
+            j = i
+            while j < n_fr and is_sil[j]:
+                j += 1
+            s_t, e_t = i * 0.02, j * 0.02
+            pauses.append((s_t, e_t, e_t - s_t))
+            i = j
+        else:
+            i += 1
+
+    # 1) 起点：优先在 2s~14s 内找一个停顿结束（下一句刚开口），留 0.28s 呼吸前导；找不到就找最早开口点
+    start_s = 0.0
+    start_cands = [
+        p for p in pauses
+        if 1.5 <= p[1] <= min(14.0, max(3.0, dur - min_sec)) and p[2] >= 0.16
+    ]
+    if start_cands:
+        # 选离候选高潮前缘 (~7s) 最近且停顿明显的乐句开头
+        best_p = max(start_cands, key=lambda p: min(p[2], 1.2) * 2.0 - abs(p[1] - 7.5) * 0.15)
+        start_s = max(0.0, best_p[1] - 0.28)
+    else:
+        voiced_idx = np.where(~is_sil)[0]
+        if voiced_idx.size > 0:
+            start_s = max(0.0, float(voiced_idx[0]) * 0.02 - 0.25)
+
+    # 2) 终点：在 [start + min_sec, min(dur, start + max_sec)] 内寻找完整乐句结束后的气口/尾音停顿
+    lo_end = min(dur, start_s + min_sec)
+    hi_end = min(dur, start_s + max_sec)
+    end_cands = [p for p in pauses if lo_end <= p[0] <= hi_end and p[2] >= 0.20]
+    if end_cands:
+        best_e = max(
+            end_cands,
+            key=lambda p: min(p[2], 1.8) * 3.0 - abs((p[0] - start_s) - ideal_sec) * 0.12,
+        )
+        # 在上一句唱完后留 0.35s 尾音自然衰减，但绝不越过下一句开口
+        end_s = min(dur, best_e[0] + min(0.35, best_e[2] * 0.65))
+    else:
+        # 极连贯无明显长停顿时，取理想区间内干声能量最低的换气谷底
+        f0 = min(n_fr - 1, int(lo_end / 0.02))
+        f1 = min(n_fr, max(f0 + 1, int(hi_end / 0.02)))
+        valley_fr = f0 + int(np.argmin(env_s[f0:f1]))
+        end_s = min(dur, valley_fr * 0.02 + 0.15)
+
+    if end_s - start_s < 8.0:
+        start_s, end_s = 0.0, min(dur, ideal_sec)
+    i0, i1 = int(start_s * sr), int(end_s * sr)
+    return write_wav_pcm(voc[i0:i1], sr), write_wav_pcm(ins[i0:i1], sr), round((i1 - i0) / float(sr), 2)
+
+
+def _light_vocal_reverb(mono: Any, sr: int, wet: float = 0.12) -> Any:
+    """轻量人声自然房间混响（多抽头早期反射 + 柔和尾音，让 RVC 干声自然融进伴奏）。"""
+    import numpy as np
+
+    x = np.asarray(mono, dtype=np.float32).reshape(-1)
+    if wet <= 0.001 or x.size < 256:
+        return x
+    taps = ((0.029, 0.34), (0.047, 0.25), (0.073, 0.18), (0.111, 0.12), (0.163, 0.07))
+    rev = np.zeros_like(x)
+    for delay_s, gain in taps:
+        d = int(delay_s * sr)
+        if 0 < d < x.size:
+            rev[d:] += x[:-d] * gain
+    # 轻微低通衰减混响高频，防止齿音发毛
+    try:
+        from scipy.signal import butter, sosfilt
+
+        lp = butter(2, min(5200.0, sr * 0.42), btype="lowpass", fs=sr, output="sos")
+        rev = sosfilt(lp, rev).astype(np.float32)
+    except Exception:
+        pass
+    return (x * (1.0 - wet * 0.3) + rev * wet).astype(np.float32)
+
+
+def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes | None = None) -> bytes:
+    """将 RVC 换声后的主唱干声与原伴奏响度对齐、加轻混响、伴奏轻闪避并淡入淡出输出 WAV。"""
+    import numpy as np
+
+    voc, sr_v = read_wav_pcm(rvc_vocal_wav)
+    ins, sr_i = read_wav_pcm(inst_wav)
+    sr = sr_i if sr_i > 0 else 44100
+    v_mono = voc.mean(axis=1).astype(np.float32)
+    if sr_v != sr and v_mono.size > 0:
+        v_mono = _resample_1d(v_mono, sr_v, sr)
+    i_mono = ins.mean(axis=1).astype(np.float32)
+
+    n = min(v_mono.size, i_mono.size)
+    if n <= 0:
+        return rvc_vocal_wav
+    v_mono = v_mono[:n]
+    i_mono = i_mono[:n]
+
+    # 对齐主唱响度到原人声响度（或稳健目标值），并稍微压低伴奏凸显清晰歌词（适配微信绿条 SILK 压缩）
+    v_rms = float(np.sqrt(np.mean(v_mono[np.abs(v_mono) > 0.015] ** 2))) if np.any(np.abs(v_mono) > 0.015) else 0.1
+    i_rms = float(np.sqrt(np.mean(i_mono ** 2))) + 1e-6
+    target_v_rms = 0.20
+    if orig_vocal_wav:
+        ov, _ = read_wav_pcm(orig_vocal_wav)
+        om = ov.mean(axis=1)
+        if np.any(np.abs(om) > 0.015):
+            target_v_rms = float(np.clip(np.sqrt(np.mean(om[np.abs(om) > 0.015] ** 2)), 0.14, 0.28))
+
+    v_scaled = v_mono * min(2.4, target_v_rms / max(v_rms, 1e-4))
+    v_wet = _light_vocal_reverb(v_scaled, sr, wet=0.12)
+    # 伴奏响度控制在主唱的 ~58%（约 -4.5dB，既保留饱满旋律，又让微信语音条里人声极其清晰）
+    i_gain = min(1.0, (target_v_rms * 0.58) / i_rms)
+    mix = v_wet + i_mono * i_gain
+
+    # 开头 0.35s 淡入 + 结尾 0.90s 平滑淡出
+    fi = min(int(0.35 * sr), n // 6)
+    fo = min(int(0.90 * sr), n // 4)
+    if fi > 1:
+        mix[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
+    if fo > 1:
+        mix[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
+
+    # 柔和峰值限幅防爆音（输出单声道 44.1kHz WAV，VB-CABLE 录微信绿条最稳不掉相）
+    peak = float(np.max(np.abs(mix))) if mix.size else 0.0
+    if peak > 0.0:
+        mix = mix / peak * 0.91
+    return write_wav_pcm(mix, sr)
+
+
+def _call_rvc_separate(wav_bytes: bytes, *, rvc_base: str = "http://127.0.0.1:8141", dereverb: bool = True) -> dict[str, Any]:
+    url = f"{rvc_base.rstrip('/')}/separate?dereverb={'1' if dereverb else '0'}"
+    req = urllib.request.Request(url, data=wav_bytes, headers={"Content-Type": "audio/wav"}, method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=75.0) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not data.get("ok"):
+        raise RuntimeError(str(data.get("error") or "UVR5 分离失败"))
+    return {
+        "vocal_wav": base64.b64decode(data["vocal_b64"]),
+        "inst_wav": base64.b64decode(data["inst_b64"]),
+        "median_f0": float(data.get("median_f0") or 0.0),
+        "voiced_ratio": float(data.get("voiced_ratio") or 0.0),
+        "suggested_pitch": int(data.get("suggested_pitch") or 0),
+    }
+
+
+def _call_rvc_convert(
+    vocal_wav: bytes,
+    *,
+    pitch: int = 0,
+    model: str = "",
+    deesser: float = 0.25,
+    rvc_base: str = "http://127.0.0.1:8141",
+) -> bytes:
+    qs = urllib.parse.urlencode({"pitch": str(int(pitch)), "model": model, "deesser": f"{deesser:.2f}"})
+    url = f"{rvc_base.rstrip('/')}/convert?{qs}"
+    req = urllib.request.Request(url, data=vocal_wav, headers={"Content-Type": "audio/wav"}, method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=75.0) as resp:
+        return resp.read()
+
+
+def _song_cache_key(query: str) -> str:
+    norm = re.sub(r"[\s《》「」“”\"'·\-_]+", "", (query or "").strip().lower())
+    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+
+
+def _prune_song_cache(cache_root: Path, max_keep: int = 25) -> None:
+    if not cache_root.is_dir():
+        return
+    dirs = sorted((d for d in cache_root.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
+    for old in dirs[max_keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def _prepare_stems_from_bili(query: str, *, rvc_base: str, ffmpeg_bin: str) -> dict[str, Any]:
+    orig_items = _bili_search_raw(query, limit=8)
+    fem_items = _bili_search_raw(f"{query} 女声翻唱", limit=8)
+    cands = select_bili_song_candidates(query, orig_items, fem_items)
+    if not cands:
+        raise RuntimeError(f"B 站暂未搜到合适的《{query}》歌曲素材")
+
+    chosen: dict[str, Any] | None = None
+    sep_res: dict[str, Any] | None = None
+    last_err = ""
+    for idx, cand in enumerate(cands):
+        try:
+            full_wav = download_bili_audio_wav44k(cand["bvid"], ffmpeg_bin=ffmpeg_bin)
+            cand_wav = slice_chorus_candidate(full_wav, cand_sec=46.0)
+            cur_sep = _call_rvc_separate(cand_wav, rvc_base=rvc_base, dereverb=True)
+            chosen, sep_res = cand, cur_sep
+            # 声学兜底：如果首个原唱实测是男声 (<205Hz)，而备选里存在女声翻唱，自动切女声翻唱素材！
+            med_f0 = float(cur_sep.get("median_f0") or 0.0)
+            if cand.get("pick_kind") != "female_cover" and 55.0 < med_f0 < 205.0:
+                fem_alt = next((c for c in cands[idx + 1 :] if c.get("pick_kind") == "female_cover"), None)
+                if fem_alt is not None:
+                    try:
+                        fw2 = download_bili_audio_wav44k(fem_alt["bvid"], ffmpeg_bin=ffmpeg_bin)
+                        cw2 = slice_chorus_candidate(fw2, cand_sec=46.0)
+                        sep2 = _call_rvc_separate(cw2, rvc_base=rvc_base, dereverb=True)
+                        if float(sep2.get("median_f0") or 0.0) >= 205.0 or float(sep2.get("median_f0") or 0.0) > med_f0 + 35.0:
+                            chosen, sep_res = fem_alt, sep2
+                    except Exception:
+                        pass
+            break
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+
+    if chosen is None or sep_res is None:
+        raise RuntimeError(f"拉取或分离《{query}》失败: {last_err}")
+
+    voc_trim, ins_trim, dur_s = trim_to_complete_phrases(sep_res["vocal_wav"], sep_res["inst_wav"])
+    return {
+        "vocal_wav": voc_trim,
+        "inst_wav": ins_trim,
+        "duration": dur_s,
+        "title": chosen["title"][:48],
+        "source": f"bili:{chosen['bvid']}:{chosen.get('pick_kind', 'original')}",
+        "median_f0": sep_res["median_f0"],
+        "suggested_pitch": sep_res["suggested_pitch"],
+    }
+
+
+def sing_song_sync(
+    root: Path,
+    *,
+    query: str = "",
+    rvc_model: str = "",
+    pitch: int | None = None,
+    rvc_base: str = "http://127.0.0.1:8141",
+    ffmpeg_bin: str = "",
+) -> tuple[bytes, dict[str, Any]]:
+    """端到端翻唱入口：缓存/本地库/B站女声优先 → 完整乐句高潮 → RVC 换声 → 混伴奏 WAV。"""
+    q = (query or "").strip()
+    cache_root = root / "data" / "song_cache"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    local_p: Path | None = None
+    if not q:
+        local_p = find_local_song(root, "")
+        if local_p is not None:
+            q = local_p.stem
+        else:
+            cached = [d for d in cache_root.iterdir() if d.is_dir() and (d / "meta.json").is_file()]
+            if cached and random.random() < 0.45:
+                try:
+                    q = str(json.loads((random.choice(cached) / "meta.json").read_text(encoding="utf-8")).get("query") or "")
+                except Exception:
+                    q = ""
+            if not q:
+                q = random.choice(_STARTER_SONGS)
+    else:
+        local_p = find_local_song(root, q)
+
+    cdir = cache_root / _song_cache_key(q)
+    stems: dict[str, Any] | None = None
+    if (cdir / "vocal.wav").is_file() and (cdir / "inst.wav").is_file() and (cdir / "meta.json").is_file():
+        try:
+            meta_c = json.loads((cdir / "meta.json").read_text(encoding="utf-8"))
+            stems = {
+                "vocal_wav": (cdir / "vocal.wav").read_bytes(),
+                "inst_wav": (cdir / "inst.wav").read_bytes(),
+                "duration": float(meta_c.get("duration") or 24.0),
+                "title": str(meta_c.get("title") or q),
+                "source": str(meta_c.get("source") or "cache"),
+                "median_f0": float(meta_c.get("median_f0") or 0.0),
+                "suggested_pitch": int(meta_c.get("suggested_pitch") or 0),
+                "cached": True,
+            }
+            os.utime(cdir, None)
+        except Exception:
+            stems = None
+
+    if stems is None and local_p is not None:
+        voc_p = local_p.with_name(f"{local_p.stem}_vocal.wav")
+        ins_p = local_p.with_name(f"{local_p.stem}_inst.wav")
+        if voc_p.is_file() and ins_p.is_file():
+            voc_t, ins_t, dur_s = trim_to_complete_phrases(voc_p.read_bytes(), ins_p.read_bytes())
+            stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": "local_stems", "median_f0": 0.0, "suggested_pitch": 0}
+        else:
+            full_w = decode_file_to_wav44k(local_p, ffmpeg_bin=ffmpeg_bin)
+            cand_w = slice_chorus_candidate(full_w, cand_sec=46.0)
+            sep = _call_rvc_separate(cand_w, rvc_base=rvc_base, dereverb=True)
+            voc_t, ins_t, dur_s = trim_to_complete_phrases(sep["vocal_wav"], sep["inst_wav"])
+            stems = {"vocal_wav": voc_t, "inst_wav": ins_t, "duration": dur_s, "title": local_p.stem, "source": f"local:{local_p.name}", "median_f0": sep["median_f0"], "suggested_pitch": sep["suggested_pitch"]}
+
+    if stems is None:
+        stems = _prepare_stems_from_bili(q, rvc_base=rvc_base, ffmpeg_bin=ffmpeg_bin)
+
+    if not stems.get("cached"):
+        cdir.mkdir(parents=True, exist_ok=True)
+        (cdir / "vocal.wav").write_bytes(stems["vocal_wav"])
+        (cdir / "inst.wav").write_bytes(stems["inst_wav"])
+        (cdir / "meta.json").write_text(
+            json.dumps({
+                "query": q, "title": stems["title"], "source": stems["source"],
+                "duration": stems["duration"], "median_f0": stems["median_f0"],
+                "suggested_pitch": stems["suggested_pitch"], "ts": time.time(),
+            }, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        _prune_song_cache(cache_root, max_keep=25)
+
+    use_pitch = int(pitch) if pitch is not None else int(stems.get("suggested_pitch") or 0)
+    rvc_voc = _call_rvc_convert(stems["vocal_wav"], pitch=use_pitch, model=rvc_model, deesser=0.25, rvc_base=rvc_base)
+    mixed = mix_singing_wav(rvc_voc, stems["inst_wav"], orig_vocal_wav=stems["vocal_wav"])
+    out_meta = {
+        "query": q,
+        "title": stems["title"],
+        "source": stems["source"],
+        "duration": stems["duration"],
+        "pitch": use_pitch,
+        "median_f0": stems["median_f0"],
+        "rvc_model": rvc_model,
+        "cached": bool(stems.get("cached")),
+    }
+    return mixed, out_meta

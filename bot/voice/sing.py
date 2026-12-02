@@ -558,7 +558,7 @@ def _light_vocal_reverb(mono: Any, sr: int, wet: float = 0.12) -> Any:
 
 
 def _shape_sing_eq(v_mono: Any, i_mono: Any, sr: int) -> tuple[Any, Any]:
-    """微信绿条人声清晰度整形：人声去 95Hz 低频嗡声 + 2.4~5kHz 咬字提亮，伴奏同频段轻让位防发糊。"""
+    """自然棚级翻唱 EQ：人声去 85Hz 低频嗡声 + 轻度 3~5.5kHz 空气感，伴奏中高频微让位防浑浊且不发尖。"""
     import numpy as np
 
     v = np.asarray(v_mono, dtype=np.float32)
@@ -568,19 +568,19 @@ def _shape_sing_eq(v_mono: Any, i_mono: Any, sr: int) -> tuple[Any, Any]:
     try:
         from scipy.signal import butter, sosfiltfilt
 
-        hp = butter(2, 95.0, btype="highpass", fs=sr, output="sos")
+        hp = butter(2, 85.0, btype="highpass", fs=sr, output="sos")
         v = sosfiltfilt(hp, v).astype(np.float32)
-        bp_v = butter(2, [2400.0, min(5200.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
-        v = (v + 0.30 * sosfiltfilt(bp_v, v)).astype(np.float32)
-        bp_i = butter(2, [1800.0, min(4200.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
-        i = (i - 0.24 * sosfiltfilt(bp_i, i)).astype(np.float32)
+        bp_v = butter(2, [3000.0, min(5500.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
+        v = (v + 0.10 * sosfiltfilt(bp_v, v)).astype(np.float32)
+        bp_i = butter(2, [1500.0, min(3800.0, sr * 0.42)], btype="bandpass", fs=sr, output="sos")
+        i = (i - 0.10 * sosfiltfilt(bp_i, i)).astype(np.float32)
     except Exception:
         pass
     return v, i
 
 
 def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes | None = None) -> bytes:
-    """将 RVC 换声后的主唱干声与原伴奏做清晰度 EQ、响度对齐、极轻氛围、伴奏让位并淡入淡出输出 WAV。"""
+    """将 RVC 换声后的主唱干声与原伴奏做自然 EQ、柔和动态粘合、自然房混响与饱满响度平衡后淡入淡出输出 WAV。"""
     import numpy as np
 
     voc, sr_v = read_wav_pcm(rvc_vocal_wav)
@@ -598,7 +598,7 @@ def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes
     i_mono = i_mono[:n]
     v_mono, i_mono = _shape_sing_eq(v_mono, i_mono, sr)
 
-    # 对齐主唱响度到原人声响度（或稳健目标值），伴奏适度让位凸显清晰歌词（适配微信绿条 SILK 压缩）
+    # 对齐主唱响度到原人声响度，经轻度软膝限幅平滑高音尖刺，加自然房混响融入饱满伴奏
     v_rms = float(np.sqrt(np.mean(v_mono[np.abs(v_mono) > 0.015] ** 2))) if np.any(np.abs(v_mono) > 0.015) else 0.1
     i_rms = float(np.sqrt(np.mean(i_mono ** 2))) + 1e-6
     target_v_rms = 0.21
@@ -606,12 +606,13 @@ def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes
         ov, _ = read_wav_pcm(orig_vocal_wav)
         om = ov.mean(axis=1)
         if np.any(np.abs(om) > 0.015):
-            target_v_rms = float(np.clip(np.sqrt(np.mean(om[np.abs(om) > 0.015] ** 2)), 0.15, 0.28))
+            target_v_rms = float(np.clip(np.sqrt(np.mean(om[np.abs(om) > 0.015] ** 2)), 0.16, 0.26))
 
     v_scaled = v_mono * min(2.4, target_v_rms / max(v_rms, 1e-4))
-    v_wet = _light_vocal_reverb(v_scaled, sr, wet=0.04)
-    # 伴奏响度控制在主唱的 ~52%（既保留饱满旋律，又保证微信单声道绿条人声清澈不糊）
-    i_gain = min(1.0, (target_v_rms * 0.52) / i_rms)
+    v_glued = (np.tanh(v_scaled * 1.15) / 1.15).astype(np.float32)
+    v_wet = _light_vocal_reverb(v_glued, sr, wet=0.11)
+    # 伴奏响度控制在主唱的 ~68%（饱满融洽、不再出现干嗓飘在伴奏外面的割裂感）
+    i_gain = min(1.0, (target_v_rms * 0.68) / i_rms)
     mix = v_wet + i_mono * i_gain
 
     # 开头 0.35s 淡入 + 结尾 0.90s 平滑淡出
@@ -709,11 +710,9 @@ def _call_roformer_separate(
                         if len(parts) == 3 and parts[2].isdigit():
                             p_val = max(0, min(100, int(parts[2])))
                             if parts[1] == "vocal":
-                                _emit_prog(on_progress, 28 + int(p_val * 0.18), f"{q_lbl} 人声分离 ({p_val}%)")
-                            elif parts[1] == "karaoke":
-                                _emit_prog(on_progress, 47 + int(p_val * 0.15), f"主唱去和声 ({p_val}%)")
+                                _emit_prog(on_progress, 30 + int(p_val * 0.26), f"{q_lbl} 人声分离 ({p_val}%)")
                             elif parts[1] == "dereverb":
-                                _emit_prog(on_progress, 63 + int(p_val * 0.11), f"Anvuew 无损去混响 ({p_val}%)")
+                                _emit_prog(on_progress, 58 + int(p_val * 0.16), f"Anvuew 无损去混响 ({p_val}%)")
                     if time.time() > t_dead:
                         proc.kill()
                         return None
@@ -798,7 +797,7 @@ def _call_rvc_convert(
 def _song_cache_key(query: str, sep_quality: str = "balanced") -> str:
     q = "ultra" if str(sep_quality or "").strip().lower() == "ultra" else "balanced"
     norm = re.sub(r"[\s《》「」“”\"'·\-_]+", "", (query or "").strip().lower())
-    return f"v3_{q}_{hashlib.sha1(norm.encode('utf-8')).hexdigest()[:12]}"
+    return f"v4_{q}_{hashlib.sha1(norm.encode('utf-8')).hexdigest()[:12]}"
 
 
 def _prune_song_cache(cache_root: Path, max_keep: int = 25) -> None:
@@ -891,7 +890,7 @@ def sing_song_sync(
         if local_p is not None:
             q = local_p.stem
         else:
-            cached = [d for d in cache_root.iterdir() if d.is_dir() and d.name.startswith("v3_") and (d / "meta.json").is_file()]
+            cached = [d for d in cache_root.iterdir() if d.is_dir() and d.name.startswith("v4_") and (d / "meta.json").is_file()]
             if cached and random.random() < 0.45:
                 try:
                     q = str(json.loads((random.choice(cached) / "meta.json").read_text(encoding="utf-8")).get("query") or "")
@@ -963,7 +962,7 @@ def sing_song_sync(
         stems["vocal_wav"],
         pitch=use_pitch,
         model=rvc_model,
-        deesser=0.08,
+        deesser=0.22,
         rms_mix=0.25,
         protect=0.33,
         rvc_base=rvc_base,

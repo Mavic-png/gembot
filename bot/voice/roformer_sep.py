@@ -27,10 +27,6 @@ _KIM_MELBAND_CKPTS = (
     r"F:\rvc\pymss_models\models\vocal\vocal_extraction\Kim_MelBandRoformer.ckpt",
     r"F:\rvc\pymss_models\models\vocal\vocal_extraction\bs_roformer_vocals_gabox.ckpt",
 )
-_KARAOKE_CKPTS = (
-    r"F:\rvc\pymss_models\models\karaoke\mel_band_roformer_karaoke_gabox_v2.ckpt",
-    r"F:\rvc\pymss_models\models\karaoke\mel_band_roformer_karaoke_becruily.ckpt",
-)
 _DEREVERB_CKPTS = (
     r"F:\rvc\pymss_models\models\reverb_echo_control\dereverb\dereverb_bs_roformer_anvuew_sdr_22.5050.ckpt",
 )
@@ -79,19 +75,17 @@ def resolve_roformer_models(quality: str = "balanced") -> dict[str, Any]:
     bs_yaml = _first_file(_BS_EP317_YAMLS)
     kim_ckpt = _first_file(_KIM_MELBAND_CKPTS)
     kim_yaml = str(Path(kim_ckpt).with_suffix(".yaml")) if kim_ckpt and Path(kim_ckpt).with_suffix(".yaml").is_file() else ""
-    kar_ckpt = _first_file(_KARAOKE_CKPTS)
-    kar_yaml = str(Path(kar_ckpt).with_suffix(".yaml")) if kar_ckpt and Path(kar_ckpt).with_suffix(".yaml").is_file() else ""
     derev_ckpt = _first_file(_DEREVERB_CKPTS)
     derev_yaml = str(Path(derev_ckpt).with_suffix(".yaml")) if derev_ckpt and Path(derev_ckpt).with_suffix(".yaml").is_file() else ""
 
     if q == "ultra" and kim_ckpt and kim_yaml:
-        v_ckpt, v_yaml, v_ov, k_ov, d_ov = kim_ckpt, kim_yaml, 3, 3, 2
+        v_ckpt, v_yaml, v_ov, d_ov = kim_ckpt, kim_yaml, 3, 2
     elif bs_ckpt:
-        v_ckpt, v_yaml, v_ov, k_ov, d_ov = bs_ckpt, bs_yaml, 2, 2, 2
+        v_ckpt, v_yaml, v_ov, d_ov = bs_ckpt, bs_yaml, 2, 2
     elif kim_ckpt and kim_yaml:
-        v_ckpt, v_yaml, v_ov, k_ov, d_ov = kim_ckpt, kim_yaml, 2, 2, 2
+        v_ckpt, v_yaml, v_ov, d_ov = kim_ckpt, kim_yaml, 2, 2
     else:
-        v_ckpt, v_yaml, v_ov, k_ov, d_ov = "", "", 2, 2, 2
+        v_ckpt, v_yaml, v_ov, d_ov = "", "", 2, 2
 
     return {
         "quality": q,
@@ -99,16 +93,12 @@ def resolve_roformer_models(quality: str = "balanced") -> dict[str, Any]:
         "vocal_ckpt": v_ckpt,
         "vocal_yaml": v_yaml,
         "vocal_overlap": v_ov,
-        "karaoke_ckpt": kar_ckpt if kar_yaml else "",
-        "karaoke_yaml": kar_yaml,
-        "karaoke_overlap": k_ov,
         "dereverb_ckpt": derev_ckpt if derev_yaml else "",
         "dereverb_yaml": derev_yaml,
         "dereverb_overlap": d_ov,
         "ready": bool(find_roformer_runtime() and v_ckpt),
         "ultra_ready": bool(find_roformer_runtime() and kim_ckpt and kim_yaml),
         "balanced_ready": bool(find_roformer_runtime() and bs_ckpt),
-        "karaoke_ready": bool(find_roformer_runtime() and kar_ckpt and kar_yaml),
     }
 
 
@@ -205,12 +195,11 @@ def _run_roformer_chunked(
 
 
 def _main() -> None:
-    ap = argparse.ArgumentParser(description="Roformer vocal/karaoke/dereverb separation worker")
+    ap = argparse.ArgumentParser(description="Roformer vocal separation & dereverb worker")
     ap.add_argument("--in", dest="in_wav", required=True)
     ap.add_argument("--out-vocal", required=True)
     ap.add_argument("--out-inst", required=True)
     ap.add_argument("--quality", default="balanced", choices=("balanced", "ultra"))
-    ap.add_argument("--no-karaoke", action="store_true")
     ap.add_argument("--no-dereverb", action="store_true")
     args = ap.parse_args()
 
@@ -236,22 +225,6 @@ def _main() -> None:
     )
     inst = mix - voc
 
-    kar_used = ""
-    back_ratio = 0.0
-    if (not args.no_karaoke) and info["karaoke_ckpt"]:
-        lead = _run_roformer_chunked(
-            voc, info["karaoke_ckpt"], info["karaoke_yaml"], overlap=int(info["karaoke_overlap"]), device=dev, stage_tag="karaoke"
-        )
-        backing = voc - lead
-        lead_rms = float(np.sqrt(np.mean(lead * lead)))
-        back_rms = float(np.sqrt(np.mean(backing * backing)))
-        back_ratio = back_rms / max(lead_rms, 1e-6)
-        # 仅当存在明显和声/伴唱能量 (>2.5%) 时把和声回融进伴奏，纯独唱曲目保持伴奏绝对干净
-        if back_ratio > 0.025:
-            inst = inst + backing
-        voc = lead
-        kar_used = Path(info["karaoke_ckpt"]).name
-
     derev_used = ""
     if (not args.no_dereverb) and info["dereverb_ckpt"]:
         voc = _run_roformer_chunked(
@@ -268,8 +241,6 @@ def _main() -> None:
                 "quality": info["quality"],
                 "device": dev,
                 "vocal_model": Path(info["vocal_ckpt"]).name,
-                "karaoke_model": kar_used,
-                "backing_ratio": round(back_ratio, 3),
                 "dereverb_model": derev_used,
                 "elapsed_sec": round(time.time() - t0, 2),
             },

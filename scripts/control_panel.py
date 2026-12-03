@@ -23,17 +23,20 @@ from control_ops import (
     fetch_last_audio,
     get_audio_status,
     get_bili_surf_snapshot,
+    get_proactive_settings,
     get_relationships_snapshot,
     get_status,
     get_usage_snapshot,
     learn_bili_kb_from_host,
     read_gateway_log_tail,
     remove_bili_kb_from_host,
+    render_life_card_preview,
     reset_usage_today,
     run_ps_script,
     save_deepseek_config,
     save_dotenv_key,
     save_group_settings,
+    save_proactive_settings,
     set_audio_override,
     set_default_timbre,
     set_primary_model,
@@ -203,6 +206,9 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
             elif u.path == "/api/bili":
                 snap = get_bili_surf_snapshot(ROOT_DIR, refresh=False)
                 self._send_bytes(json.dumps(snap, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/proactive":
+                snap = get_proactive_settings(ROOT_DIR)
+                self._send_bytes(json.dumps(snap, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/audio_status":
                 snap = get_audio_status(ROOT_DIR)
                 self._send_bytes(json.dumps(snap, ensure_ascii=False).encode("utf-8"), "application/json")
@@ -328,6 +334,20 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                 if bp.is_file():
                     os.startfile(str(bp))
                 self._send_bytes(b'{"ok":true}', "application/json")
+            elif u.path == "/api/proactive":
+                ok, msg, cur = save_proactive_settings(data if isinstance(data, dict) else {}, ROOT_DIR)
+                if ok and bool(data.get("sync_vm")):
+                    ok_s, msg_s = trigger_vm_sync(ROOT_DIR)
+                    msg = f"{msg} {msg_s}" if ok_s else msg
+                state.add_log(msg, "ok" if ok else "err")
+                self._send_bytes(json.dumps({"ok": ok, "message": msg, "proactive": cur}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/life_card/preview":
+                ok, png_bytes, msg = render_life_card_preview(str(data.get("kind") or "val"), ROOT_DIR)
+                state.add_log(msg, "ok" if ok else "warn")
+                if ok and png_bytes:
+                    self._send_bytes(png_bytes, "image/png", 200)
+                else:
+                    self._send_bytes(json.dumps({"ok": False, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json", 400)
             elif u.path == "/api/open_logs":
                 ldir = ROOT_DIR / "logs"
                 ldir.mkdir(parents=True, exist_ok=True)

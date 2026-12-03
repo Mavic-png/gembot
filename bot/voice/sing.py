@@ -293,7 +293,9 @@ def _bili_search_raw(
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
             if isinstance(data, dict) and data.get("code") == 0:
                 break
-        except Exception:
+            logger.warning("[sing] B站搜歌返回异常 code=%s (keyword=%s attempt=%d)", data.get("code") if isinstance(data, dict) else "?", keyword, attempt + 1)
+        except Exception as exc:
+            logger.warning("[sing] B站搜歌异常 (keyword=%s attempt=%d): %s", keyword, attempt + 1, exc)
             if attempt == 0:
                 time.sleep(0.35)
                 continue

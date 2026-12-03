@@ -50,6 +50,11 @@
           <span class="nav-t">B 站冲浪 &amp; 推视频</span>
           <span class="nav-pill on" id="biliNavBadge">自动开</span>
         </button>
+        <button class="nav-btn" id="btnProactive" title="调节余温回马枪、先甩图戳人、短语音碎碎念概率并一键预览生活切片卡">
+          <span class="nav-ic">✧</span>
+          <span class="nav-t">分享欲引擎 &amp; 生活卡</span>
+          <span class="nav-pill on" id="proNavBadge">三层开</span>
+        </button>
         <button class="nav-btn" id="btnRelList" title="查看并微调每个群友/私聊对象的好感度与怒气值">
           <span class="nav-ic">♥</span>
           <span class="nav-t">好感度与情绪档案</span>
@@ -456,6 +461,60 @@
         <button class="m-btn primary" id="biliRefreshBtn">立即刷一遍 B 站</button>
         <button class="m-btn" id="biliEditBtn" style="flex:0.75">编辑画像</button>
         <button class="m-btn" id="biliCloseBtn" style="flex:0.5">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="proactiveModal">
+    <div class="modal" style="width:540px">
+      <div class="modal-head">
+        <h3>分享欲引擎 &amp; 生活切片卡</h3>
+        <button class="modal-x" id="proTopCloseBtn" title="关闭（Esc）">×</button>
+      </div>
+      <p>调节氢基米三层主动分享冲动概率与多源开关，并可一键预览 4 种纯 Pillow 渲染的生活视觉切片卡。</p>
+      <div class="pro-togs">
+        <button class="tog-btn on" id="togProEnabled">主动引擎：开</button>
+        <button class="tog-btn on" id="togProGroups">群聊冒泡：开</button>
+        <button class="tog-btn on" id="togProHot">多源吃瓜：开</button>
+        <button class="tog-btn on" id="togProMem">记忆安利：开</button>
+      </div>
+      <div class="pro-sliders">
+        <div class="pro-sl-row">
+          <span class="pro-sl-lbl">余温回马枪</span>
+          <input type="range" class="vp-slider" id="slAfterthought" min="0" max="60" step="1" value="18" />
+          <span class="pro-sl-val" id="valAfterthought">18%</span>
+        </div>
+        <div class="pro-sl-row">
+          <span class="pro-sl-lbl">先甩图戳人</span>
+          <input type="range" class="vp-slider" id="slPokeFirst" min="0" max="50" step="1" value="22" />
+          <span class="pro-sl-val" id="valPokeFirst">22%</span>
+        </div>
+        <div class="pro-sl-row">
+          <span class="pro-sl-lbl">短语音碎碎念</span>
+          <input type="range" class="vp-slider" id="slVoiceShare" min="0" max="60" step="1" value="25" />
+          <span class="pro-sl-val" id="valVoiceShare">25%</span>
+        </div>
+        <div class="pro-sl-row">
+          <span class="pro-sl-lbl">偶发练歌片段</span>
+          <input type="range" class="vp-slider" id="slSingShare" min="0" max="35" step="1" value="8" />
+          <span class="pro-sl-val" id="valSingShare">8%</span>
+        </div>
+      </div>
+      <span class="field-lbl">生活视觉切片卡一键预览（零 API 消耗）</span>
+      <div class="card-prev-bar" id="cardPrevBar">
+        <button class="m-btn" data-card="val">瓦罗兰特战绩</button>
+        <button class="m-btn" data-card="music">深夜黑胶听歌</button>
+        <button class="m-btn" data-card="code">暗色终端代码</button>
+        <button class="m-btn" data-card="gossip">吃瓜热评截图</button>
+      </div>
+      <div class="card-prev-stage" id="cardPrevStage">
+        <span class="card-prev-empty" id="cardPrevHint">点击上方任意按钮即可实时渲染预览卡片</span>
+        <img id="cardPrevImg" alt="生活卡片预览" style="display:none" />
+      </div>
+      <div class="modal-actions">
+        <button class="m-btn primary" id="proSaveSyncBtn">保存并同步虚拟机</button>
+        <button class="m-btn" id="proSaveBtn" style="flex:0.65">仅保存</button>
+        <button class="m-btn" id="proCloseBtn" style="flex:0.45">关闭</button>
       </div>
     </div>
   </div>

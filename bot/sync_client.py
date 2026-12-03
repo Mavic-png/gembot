@@ -25,6 +25,9 @@ def _is_broken_live_bat(path: Path) -> bool:
         return False
 
 
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
 def derive_gateway_origin(api_base: str) -> str:
     env_origin = (os.environ.get("HOST_GATEWAY_ORIGIN") or "").strip().rstrip("/")
     if env_origin:
@@ -33,14 +36,14 @@ def derive_gateway_origin(api_base: str) -> str:
     host = (parsed.hostname or "").strip().lower()
     if parsed.scheme not in {"http", "https"} or not host or host in {"127.0.0.1", "localhost", "::1"}:
         return ""
+    if parsed.port == 8142:
+        return f"{parsed.scheme}://{parsed.netloc}"
     try:
         addr = ipaddress.ip_address(host)
-        if addr.is_private and not addr.is_loopback:
+        if not addr.is_loopback and (addr.is_private or addr in _CGNAT_NET):
             return f"{parsed.scheme}://{parsed.netloc}"
         return ""
     except ValueError:
-        if parsed.port == 8142:
-            return f"{parsed.scheme}://{parsed.netloc}"
         return ""
 
 

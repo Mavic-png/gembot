@@ -1302,3 +1302,100 @@ def get_bili_surf_snapshot(root: Path = ROOT_DIR, *, refresh: bool = False) -> d
         "kb_items": load_bili_kb(root)[:12],
         "updated_at": float(cache.get("updated_at") or 0.0),
     }
+
+
+def get_proactive_settings(root: Path = ROOT_DIR) -> dict:
+    """读取 config/proactive.json 分享欲引擎参数，补齐三层冲动默认值。"""
+    p = root / "config" / "proactive.json"
+    cfg: dict = {
+        "enabled": True,
+        "allow_groups": True,
+        "hot_gossip_enabled": True,
+        "memory_surf_enabled": True,
+        "afterthought_probability": 0.18,
+        "poke_first_probability": 0.22,
+        "voice_share_probability": 0.25,
+        "sing_share_probability": 0.08,
+        "idle_min_minutes": 90,
+        "idle_max_minutes": 210,
+        "group_idle_min_minutes": 140,
+        "group_idle_max_minutes": 280,
+    }
+    if p.is_file():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict):
+                cfg.update(raw)
+        except Exception:
+            pass
+    return cfg
+
+
+def save_proactive_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, dict]:
+    """更新并原子保存 config/proactive.json 中的分享欲开关与各冲动概率。"""
+    cur = get_proactive_settings(root)
+    for k in ("enabled", "allow_groups", "hot_gossip_enabled", "memory_surf_enabled"):
+        if k in patch:
+            cur[k] = bool(patch[k])
+    for k in (
+        "afterthought_probability",
+        "poke_first_probability",
+        "voice_share_probability",
+        "sing_share_probability",
+    ):
+        if k in patch:
+            try:
+                cur[k] = round(max(0.0, min(1.0, float(patch[k]))), 2)
+            except Exception:
+                pass
+    p = root / "config" / "proactive.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(p)
+    return True, "已保存分享欲引擎配置（推送同步后虚拟机即时生效）。", cur
+
+
+def render_life_card_preview(kind: str, root: Path = ROOT_DIR) -> tuple[bool, bytes, str]:
+    """现场渲染指定类型的生活视觉切片卡供控制台预览。"""
+    import sys as _sys
+
+    if str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    from bot.daily_life import get_current_life_beat
+    from bot.life_cards import (
+        render_code_terminal_card,
+        render_gossip_card,
+        render_music_share_card,
+        render_val_match_card,
+    )
+
+    k = (kind or "val").strip().lower()
+    out_dir = root / "data" / "life_cards"
+    beat = get_current_life_beat(root)
+    card_path: Path | None = None
+    if k == "val":
+        card_path = render_val_match_card(
+            {"mood": "smug", "text": "刚才那把瓦打得我血压飙升，结果最后居然翻盘了"}, out_dir
+        )
+    elif k == "music":
+        card_path = render_music_share_card("春日影", "MyGO!!!!!", "氢基米 · 深夜耳机单曲循环", out_dir)
+    elif k == "code":
+        card_path = render_code_terminal_card(
+            "kimi — python",
+            ["$ python bot/app.py", "✔ fixed in 1 line (missing comma)", "All 50 tests passed in 11.4s"],
+            True,
+            out_dir,
+        )
+    elif k == "gossip":
+        card_path = render_gossip_card(
+            "B站 · 吃瓜热议",
+            beat.get("text") or "这波离谱操作直接给评论区看沉默了",
+            ["热评1：不是哥们，这都能被翻盘？", "热评2：像极了昨晚空枪的某人"],
+            out_dir,
+        )
+    else:
+        return False, b"", f"未知卡片类型：{k}"
+    if card_path is None or not card_path.is_file():
+        return False, b"", "生成生活切片卡失败（请检查 Pillow 是否可用）"
+    return True, card_path.read_bytes(), f"已生成 {k} 生活切片卡预览"

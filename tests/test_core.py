@@ -3418,6 +3418,7 @@ class TestCore(unittest.TestCase):
         self.assertEqual(derive_gateway_origin("https://api.deepseek.com/v1"), "")
         self.assertEqual(derive_gateway_origin("http://127.0.0.1:8142/v1"), "")
         self.assertEqual(derive_gateway_origin("http://192.168.48.1:8142/v1"), "http://192.168.48.1:8142")
+        self.assertEqual(derive_gateway_origin("http://100.88.1.2:8142/v1"), "http://100.88.1.2:8142")
         self.assertEqual(derive_gateway_origin("http://host.lan:8142/v1"), "http://host.lan:8142")
 
         with tempfile.TemporaryDirectory() as td:

@@ -377,6 +377,7 @@ class BotApp:
             ok, wav_bytes, meta, err = await asyncio.to_thread(self._call_host_sing_sync, query, pitch, cur_timbre)
             if not ok or len(wav_bytes) < 4096:
                 logger.warning("[sing] 翻唱失败 (query=%s): %s", query, err)
+                err_low = (err or "").lower()
                 if err == "rvc_offline":
                     offline_msg = (
                         "这会儿语音服务在休眠呢，宿主机打开音频开关我再唱给你听"
@@ -384,6 +385,8 @@ class BotApp:
                         else "这会儿嗓子有点哑唱不动了，晚点再唱给你听吧"
                     )
                     await self.channel.send_text(msg.session_id, offline_msg)
+                elif any(k in err_low for k in ("urlopen", "connection", "timed out", "timeout", "refused", "http error 5", "internal", "importerror", "attributeerror")):
+                    await self.channel.send_text(msg.session_id, "嘶，宿主机翻唱服务刚才卡壳或连不上了，稍等几秒再点一次试试？")
                 else:
                     await self.channel.send_text(msg.session_id, f"嘶，刚才没找到合适的《{query or '这首'}》高潮伴奏，换首歌点试试？")
                 return False

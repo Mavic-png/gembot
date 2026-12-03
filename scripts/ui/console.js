@@ -720,6 +720,7 @@ document.querySelectorAll(".modal-mask").forEach((mask) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
+  if ($("proactiveModal").classList.contains("show")) $("proactiveModal").classList.remove("show");
   if ($("biliModal").classList.contains("show")) $("biliModal").classList.remove("show");
   else if ($("relModal").classList.contains("show")) {
     if ($("relEditBar").style.display !== "none") closeRelRemarkEditor();
@@ -1632,3 +1633,135 @@ async function submitBiliKbLearn() {
 }
 $("biliKbLearnBtn").onclick = submitBiliKbLearn;
 $("biliKbInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitBiliKbLearn(); });
+
+
+// === 分享欲引擎 & 生活切片卡预览 ===
+let proState = {
+  enabled: true, allow_groups: true, hot_gossip_enabled: true, memory_surf_enabled: true,
+  afterthought_probability: 0.18, poke_first_probability: 0.22,
+  voice_share_probability: 0.25, sing_share_probability: 0.08,
+};
+let lifeCardBlobUrl = null;
+
+function renderProModal() {
+  const setT = (id, label, on) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.toggle("on", !!on);
+    el.textContent = `${label}：${on ? "开" : "关"}`;
+  };
+  setT("togProEnabled", "主动引擎", proState.enabled);
+  setT("togProGroups", "群聊冒泡", proState.allow_groups);
+  setT("togProHot", "多源吃瓜", proState.hot_gossip_enabled);
+  setT("togProMem", "记忆安利", proState.memory_surf_enabled);
+  const setSl = (slId, valId, ratio) => {
+    const pct = Math.round(Math.max(0, Math.min(1, Number(ratio) || 0)) * 100);
+    if ($(slId)) $(slId).value = String(pct);
+    if ($(valId)) $(valId).textContent = `${pct}%`;
+  };
+  setSl("slAfterthought", "valAfterthought", proState.afterthought_probability);
+  setSl("slPokeFirst", "valPokeFirst", proState.poke_first_probability);
+  setSl("slVoiceShare", "valVoiceShare", proState.voice_share_probability);
+  setSl("slSingShare", "valSingShare", proState.sing_share_probability);
+  if ($("proNavBadge")) {
+    $("proNavBadge").classList.toggle("on", !!proState.enabled);
+    $("proNavBadge").textContent = proState.enabled ? "三层开" : "已关闭";
+  }
+}
+
+async function openProactiveModal() {
+  $("proactiveModal").classList.add("show");
+  try {
+    const res = await fetch("/api/proactive");
+    if (res.ok) {
+      proState = Object.assign({}, proState, await res.json());
+      renderProModal();
+    }
+  } catch (_) {}
+}
+
+$("btnProactive").onclick = openProactiveModal;
+$("proCloseBtn").onclick = () => $("proactiveModal").classList.remove("show");
+$("proTopCloseBtn").onclick = () => $("proactiveModal").classList.remove("show");
+
+[
+  ["togProEnabled", "enabled"],
+  ["togProGroups", "allow_groups"],
+  ["togProHot", "hot_gossip_enabled"],
+  ["togProMem", "memory_surf_enabled"],
+].forEach(([id, key]) => {
+  $(id).onclick = () => { proState[key] = !proState[key]; renderProModal(); };
+});
+
+[
+  ["slAfterthought", "valAfterthought", "afterthought_probability"],
+  ["slPokeFirst", "valPokeFirst", "poke_first_probability"],
+  ["slVoiceShare", "valVoiceShare", "voice_share_probability"],
+  ["slSingShare", "valSingShare", "sing_share_probability"],
+].forEach(([slId, valId, key]) => {
+  $(slId).oninput = () => {
+    const pct = Number($(slId).value) || 0;
+    $(valId).textContent = `${pct}%`;
+    proState[key] = Math.round(pct) / 100;
+  };
+});
+
+async function saveProactive(syncVm) {
+  const btn = syncVm ? $("proSaveSyncBtn") : $("proSaveBtn");
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = syncVm ? "保存并同步中..." : "保存中...";
+  try {
+    const res = await fetch("/api/proactive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({}, proState, { sync_vm: !!syncVm })),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.proactive) proState = Object.assign({}, proState, d.proactive);
+      renderProModal();
+      poll();
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+$("proSaveSyncBtn").onclick = () => saveProactive(true);
+$("proSaveBtn").onclick = () => saveProactive(false);
+
+$("cardPrevBar").querySelectorAll("button[data-card]").forEach((btn) => {
+  btn.onclick = async () => {
+    const kind = btn.getAttribute("data-card") || "val";
+    const hint = $("cardPrevHint");
+    const img = $("cardPrevImg");
+    hint.style.display = "";
+    hint.textContent = "正在实时渲染卡片...";
+    img.style.display = "none";
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/life_card/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind }),
+      });
+      if (!res.ok) {
+        hint.textContent = "渲染失败（请检查 Pillow）";
+        return;
+      }
+      const blob = await res.blob();
+      if (lifeCardBlobUrl) {
+        try { URL.revokeObjectURL(lifeCardBlobUrl); } catch (_) {}
+      }
+      lifeCardBlobUrl = URL.createObjectURL(blob);
+      img.src = lifeCardBlobUrl;
+      img.style.display = "block";
+      hint.style.display = "none";
+    } catch (_) {
+      hint.textContent = "请求预览失败";
+    } finally {
+      btn.disabled = false;
+    }
+  };
+});

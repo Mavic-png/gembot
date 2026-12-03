@@ -3376,6 +3376,22 @@ class TestCore(unittest.TestCase):
                     force_proactive=True,
                 )
             )
+            self.assertTrue(
+                vp.should_synthesize(
+                    session_id="u1",
+                    user_text="要听语音",
+                    reply_text="我是凑企鹅，咕咕嘎嘎",
+                    conf={"enabled": True, "probability": 0.0, "max_chars": 120, "quiet_hours": [0, 24]},
+                )
+            )
+            self.assertFalse(
+                vp.should_synthesize(
+                    session_id="u1",
+                    user_text="不要发语音",
+                    reply_text="行吧那就打字聊",
+                    conf={"enabled": True, "probability": 0.0, "max_chars": 120, "quiet_hours": []},
+                )
+            )
 
 
 if __name__ == "__main__":

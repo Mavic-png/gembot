@@ -45,6 +45,15 @@ _TIMBRE_THIRD_PARTY_CUES = (
     "像个", "不就是", "这不是", "这不",
 )
 _TIMBRE_NEG_WORDS = ("别", "不要", "不用", "别用", "取消", "关掉", "不是", "不想", "讨厌", "换掉")
+_BUILTIN_FORCE_VOICE_CUES = (
+    "发语音", "发个语音", "发条语音", "发段语音", "来段语音", "来条语音", "来个语音",
+    "要听语音", "想听语音", "听语音", "语音说", "语音讲", "语音念", "语音读", "用语音",
+    "语音回复", "语音回我", "说给我听", "念给我听", "读给我听", "读出来", "念出来",
+    "想听你声音", "听听你声音", "听你声音", "想听你说话", "说一遍给我听",
+)
+_FORCE_VOICE_NEG_CUES = (
+    "别发语音", "不要发语音", "不用发语音", "别用语音", "不要语音", "不用语音", "不想听语音", "别念", "别读",
+)
 
 
 def _replace_clock(match: re.Match[str]) -> str:
@@ -234,8 +243,13 @@ class VoicePipeline:
         max_chars = int(conf.get("max_chars", 120))
         if len(reply_text) > max_chars:
             return False
-        force_kws = conf.get("force_keywords") or []
-        if force or any(kw in (user_text or "") for kw in force_kws):
+        utxt = (user_text or "").strip()
+        force_kws = tuple(conf.get("force_keywords") or ()) + _BUILTIN_FORCE_VOICE_CUES
+        if force or (
+            utxt
+            and not any(neg in utxt for neg in _FORCE_VOICE_NEG_CUES)
+            and any(kw in utxt for kw in force_kws if kw)
+        ):
             return True
         if any(kw in (user_text or "") for kw in _TEXT_ONLY_HINTS):
             logger.debug("[voice] 攻略/排轴/技术类问答优先发可读文字，跳过随机语音")

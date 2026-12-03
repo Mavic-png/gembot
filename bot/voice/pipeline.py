@@ -379,7 +379,7 @@ class VoicePipeline:
                 "voice": str(conf.get("voice") or "dafeiyu"),
                 "response_format": str(conf.get("response_format") or "wav"),
                 "instructions": instruction,
-                "cfg_scale": float(conf.get("breeze_cfg_scale", 1.8)),
+                "cfg_scale": float(conf.get("breeze_cfg_scale", 1.1)),
                 "seed": random.randint(1, 2_000_000),
             }
 

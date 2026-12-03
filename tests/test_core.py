@@ -3172,9 +3172,9 @@ class TestCore(unittest.TestCase):
         import numpy as np
         from bot.voice.gateway import _ensure_tts_terminal_punct, _pick_breeze_cfg_scale, _polish_voice_bubble_wav
 
-        # 1. 情绪引导强度：默认不落回 1.0 无引导，强情绪更高、柔和情绪更克制
-        self.assertGreaterEqual(_pick_breeze_cfg_scale("像熟人聊天一样轻快笑意"), 1.7)
-        self.assertGreater(_pick_breeze_cfg_scale("自然亲切地贴近轻声聊天，温柔"), 1.4)
+        # 1. 情绪引导强度：柔和语气保持 1.0 防句尾幻觉杂音，强情绪微抬到 1.2
+        self.assertEqual(_pick_breeze_cfg_scale("像熟人聊天一样轻快笑意"), 1.2)
+        self.assertEqual(_pick_breeze_cfg_scale("自然亲切地贴近轻声聊天，温柔"), 1.0)
         self.assertLess(_pick_breeze_cfg_scale("自然亲切温柔轻声"), _pick_breeze_cfg_scale("气鼓鼓炸毛傲娇"))
         self.assertEqual(_pick_breeze_cfg_scale("任意", explicit=2.2), 2.2)
 

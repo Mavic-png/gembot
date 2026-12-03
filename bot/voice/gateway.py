@@ -1006,12 +1006,12 @@ def _pick_breeze_cfg_scale(instruction: str, explicit: object = None) -> float:
             pass
     ins = (instruction or "").strip()
     if not ins:
-        return 1.4
+        return 1.0
+    if any(k in ins for k in ("温柔", "疲惫", "犯困", "慵懒", "轻声", "倦意", "冷淡")):
+        return 1.0
     if any(k in ins for k in ("炸毛", "撒娇", "开心", "活泼", "笑意", "俏皮", "得意", "眉飞色舞")):
-        return 1.7
-    if any(k in ins for k in ("温柔", "疲惫", "犯困", "慵懒", "轻声", "倦意")):
-        return 1.5
-    return 1.65
+        return 1.2
+    return 1.1
 
 
 def _ensure_tts_terminal_punct(text: str) -> str:

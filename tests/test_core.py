@@ -3167,10 +3167,13 @@ class TestCore(unittest.TestCase):
                 self.assertFalse(control_ops.is_vm_running(str(vmx)))
 
     def test_gateway_voice_naturalness_helpers(self) -> None:
-        from bot.voice.gateway import _ensure_tts_terminal_punct, _pick_breeze_cfg_scale
+        import io
+        import wave
+        import numpy as np
+        from bot.voice.gateway import _ensure_tts_terminal_punct, _pick_breeze_cfg_scale, _polish_voice_bubble_wav
 
         # 1. 情绪引导强度：默认不落回 1.0 无引导，强情绪更高、柔和情绪更克制
-        self.assertGreater(_pick_breeze_cfg_scale("像熟人聊天一样轻快笑意"), 1.7)
+        self.assertGreaterEqual(_pick_breeze_cfg_scale("像熟人聊天一样轻快笑意"), 1.7)
         self.assertGreater(_pick_breeze_cfg_scale("自然亲切地贴近轻声聊天，温柔"), 1.4)
         self.assertLess(_pick_breeze_cfg_scale("自然亲切温柔轻声"), _pick_breeze_cfg_scale("气鼓鼓炸毛傲娇"))
         self.assertEqual(_pick_breeze_cfg_scale("任意", explicit=2.2), 2.2)
@@ -3181,6 +3184,37 @@ class TestCore(unittest.TestCase):
         self.assertEqual(_ensure_tts_terminal_punct("刚泡了杯冰美式续命"), "刚泡了杯冰美式续命。")
         self.assertEqual(_ensure_tts_terminal_punct("好耶！"), "好耶！")
         self.assertEqual(_ensure_tts_terminal_punct("行吧"), "行吧")
+
+        # 3. 句尾幽灵吸气裁剪：裁掉主语音后 300ms 静音外的微弱气声，绝不误伤正常收尾字
+        sr = 16000
+
+        def _make_wav(arr: np.ndarray) -> bytes:
+            b = io.BytesIO()
+            with wave.open(b, "wb") as wo:
+                wo.setnchannels(1)
+                wo.setsampwidth(2)
+                wo.setframerate(sr)
+                wo.writeframes(np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16).tobytes())
+            return b.getvalue()
+
+        def _wav_sec(raw_w: bytes) -> float:
+            with wave.open(io.BytesIO(raw_w), "rb") as wf:
+                return wf.getnframes() / float(wf.getframerate())
+
+        t_sp = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+        speech = 0.45 * np.sin(2.0 * np.pi * 260.0 * t_sp)
+        sil_300 = np.zeros(int(sr * 0.30), dtype=np.float32)
+        sil_200 = np.zeros(int(sr * 0.20), dtype=np.float32)
+        t_br = np.linspace(0.0, 0.24, int(sr * 0.24), endpoint=False, dtype=np.float32)
+        ghost_breath = 0.035 * np.sin(2.0 * np.pi * 400.0 * t_br)
+        real_word = 0.25 * np.sin(2.0 * np.pi * 280.0 * t_br)
+
+        polished_ghost = _polish_voice_bubble_wav(_make_wav(np.concatenate([speech, sil_300, ghost_breath, sil_200])))
+        self.assertLessEqual(_wav_sec(polished_ghost), 2.22)
+        self.assertGreaterEqual(_wav_sec(polished_ghost), 1.98)
+
+        polished_real = _polish_voice_bubble_wav(_make_wav(np.concatenate([speech, sil_200, real_word, sil_200])))
+        self.assertGreaterEqual(_wav_sec(polished_real), 2.40)
 
 
 if __name__ == "__main__":

@@ -900,8 +900,57 @@ def _probe_port(port: int) -> bool:
         return False
 
 
+def _trim_tail_ghost_breath(pcm: "object", sr: int) -> "object":
+    """裁掉自回归 TTS 句尾「主语音结束 -> 静音停顿 -> 突然吸一下气」的弱气声残留，同时绝不误伤正常收尾字。"""
+    import numpy as np
+
+    n = pcm.shape[0]
+    if n < int(sr * 0.6):
+        return pcm
+    mono = pcm if pcm.ndim == 1 else pcm.mean(axis=1)
+    win = max(1, int(sr * 0.02))  # 20ms 帧
+    n_frames = n // win
+    if n_frames < 20:
+        return pcm
+    frames = mono[: n_frames * win].reshape(n_frames, win)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    peak = np.max(np.abs(frames), axis=1)
+
+    # 1. 先定位尾部最后一个非极静音帧
+    active = np.where((rms > 0.004) | (peak > 0.015))[0]
+    if active.size == 0:
+        return pcm
+    end_idx = int(active[-1])
+
+    # 2. 从尾部往前扫描：若最后一段独立微弱孤岛（时长<=0.5s、rms<0.038、peak<0.13）前有 >=100ms 静音，则判定为幽灵吸气并裁掉
+    for _ in range(2):
+        island_start = end_idx
+        while island_start > 0 and (rms[island_start - 1] > 0.0035 or peak[island_start - 1] > 0.014):
+            island_start -= 1
+        island_len = end_idx - island_start + 1
+        island_max_rms = float(np.max(rms[island_start : end_idx + 1]))
+        island_max_pk = float(np.max(peak[island_start : end_idx + 1]))
+        # 向前找静音间隔与前一段主语音结束位置
+        gap_start = island_start
+        while gap_start > 0 and rms[gap_start - 1] <= 0.004 and peak[gap_start - 1] <= 0.015:
+            gap_start -= 1
+        gap_len = island_start - gap_start
+        # 仅当孤岛在最后 1.4s 内、前面确有主语音、静音间隔>=100ms(5帧) 且孤岛微弱短促时才裁掉
+        near_tail = (n_frames - island_start) <= int(1.4 / 0.02)
+        if near_tail and gap_start > 5 and gap_len >= 5 and island_len <= 25 and island_max_rms < 0.038 and island_max_pk < 0.13:
+            end_idx = gap_start - 1
+            continue
+        break
+
+    # 保留约 90ms 自然余韵，同时裁掉过长无意义尾静音
+    keep_samples = min(n, (end_idx + 1) * win + int(sr * 0.09))
+    if keep_samples < n - int(sr * 0.12):
+        return pcm[:keep_samples]
+    return pcm
+
+
 def _polish_voice_bubble_wav(wav_bytes: bytes) -> bytes:
-    """为日常聊天语音加轻微首尾柔化淡入淡出与极微弱室温底噪(-60dBFS)，消解纯数字死寂的电台播音感。"""
+    """为日常聊天语音去句尾幽灵吸气，并加轻微首尾柔化淡入淡出与极微弱室温底噪(-60dBFS)。"""
     import wave
 
     try:
@@ -917,6 +966,7 @@ def _polish_voice_bubble_wav(wav_bytes: bytes) -> bytes:
         pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
         if nch > 1:
             pcm = pcm.reshape(-1, nch)
+        pcm = _trim_tail_ghost_breath(pcm, sr)
         n = pcm.shape[0]
         rng = np.random.default_rng()
         noise = rng.normal(0.0, 0.0009, size=pcm.shape).astype(np.float32)
@@ -926,7 +976,7 @@ def _polish_voice_bubble_wav(wav_bytes: bytes) -> bytes:
             noise[2:] = 0.70 * noise[2:] + 0.30 * noise[:-2]
         out = pcm + noise
         fi = min(int(sr * 0.008), n // 4)
-        fo = min(int(sr * 0.012), n // 4)
+        fo = min(int(sr * 0.028), n // 4)
         if fi > 1:
             ramp = np.linspace(0.0, 1.0, fi, dtype=np.float32)
             out[:fi] *= ramp if nch == 1 else ramp[:, None]
@@ -956,12 +1006,12 @@ def _pick_breeze_cfg_scale(instruction: str, explicit: object = None) -> float:
             pass
     ins = (instruction or "").strip()
     if not ins:
-        return 1.5
+        return 1.4
     if any(k in ins for k in ("炸毛", "撒娇", "开心", "活泼", "笑意", "俏皮", "得意", "眉飞色舞")):
-        return 1.9
+        return 1.7
     if any(k in ins for k in ("温柔", "疲惫", "犯困", "慵懒", "轻声", "倦意")):
-        return 1.6
-    return 1.8
+        return 1.5
+    return 1.65
 
 
 def _ensure_tts_terminal_punct(text: str) -> str:

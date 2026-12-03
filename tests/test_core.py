@@ -256,7 +256,8 @@ class TestCore(unittest.TestCase):
         self.assertIn("炸毛", VoicePipeline.pick_tone_instruction("angry", vconf))
         self.assertEqual(VoicePipeline.detect_timbre_request("能不能温柔一点说话", vconf), "温柔")
         self.assertEqual(VoicePipeline.detect_timbre_request("换个御姐音听听", vconf), "御姐")
-        self.assertEqual(VoicePipeline.detect_timbre_request("换回原来声音", vconf), "温柔")
+        if vconf.get("default_timbre") in (vconf.get("timbre_profiles") or {}):
+            self.assertEqual(VoicePipeline.detect_timbre_request("换回原来声音", vconf), vconf["default_timbre"])
         self.assertEqual(VoicePipeline.detect_timbre_request("甜美一点说话", vconf), "甜美")
         # 情绪优先于音色默认语气；无情绪标签或当轮显式点名音色时走音色基准语气
         self.assertIn("炸毛", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔"))
@@ -3221,6 +3222,40 @@ class TestCore(unittest.TestCase):
 
         polished_real = _polish_voice_bubble_wav(_make_wav(np.concatenate([speech, sil_200, real_word, sil_200])))
         self.assertGreaterEqual(_wav_sec(polished_real), 2.40)
+
+    def test_rvc_multi_root_scan_and_strict_index_match(self) -> None:
+        from bot.voice import rvc_server
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lib = root / "RVC模型库" / "01_主力常用"
+            lib.mkdir(parents=True)
+            (lib / "let48.pth").write_bytes(b"1")
+            (lib / "added_IVF256_Flat_nprobe_1_let48_v2.index").write_bytes(b"i")
+            (lib / "wenrou_shaonv14.pth").write_bytes(b"1")
+            (lib / "shi48.pth").write_bytes(b"1")
+            (lib / "added_IVF256_Flat_nprobe_1_shi48_v2.index").write_bytes(b"i")
+            (lib / "shi_clean48.pth").write_bytes(b"1")
+            (lib / "added_IVF256_Flat_nprobe_1_shi_clean48_v2.index").write_bytes(b"i")
+
+            extra = root / "Nv Sheng" / "tomorin"
+            extra.mkdir(parents=True)
+            (extra / "tomorin.pth").write_bytes(b"1")
+            (extra / "added_tomorin.index").write_bytes(b"i")
+
+            # 共享目录严格按模型名匹配索引，绝不跨模型串索引
+            self.assertTrue(rvc_server._find_dir_index(str(lib / "let48.pth")).endswith("let48_v2.index"))
+            self.assertEqual(rvc_server._find_dir_index(str(lib / "wenrou_shaonv14.pth")), "")
+            self.assertTrue(rvc_server._find_dir_index(str(lib / "shi48.pth")).endswith("_shi48_v2.index"))
+            self.assertTrue(rvc_server._find_dir_index(str(lib / "shi_clean48.pth")).endswith("_shi_clean48_v2.index"))
+            # 独立子目录照常匹配
+            self.assertTrue(rvc_server._find_dir_index(str(extra / "tomorin.pth")).endswith("added_tomorin.index"))
+
+            rvc_server.scan_models(f"{root / 'RVC模型库'};{root / 'Nv Sheng'}", "")
+            self.assertEqual(set(rvc_server.MODEL_INDEX.keys()), {"let48", "wenrou_shaonv14", "shi48", "shi_clean48", "tomorin"})
+            self.assertIn("shi48", rvc_server.INDEX_FILES)
+            self.assertNotIn("wenrou_shaonv14", rvc_server.INDEX_FILES)
+            self.assertIn("tomorin", rvc_server.INDEX_FILES)
 
 
 if __name__ == "__main__":

@@ -62,24 +62,95 @@ function renderModelControls(st) {
   });
 }
 
-function renderTimbres(timbres, current) {
+let lastTimbreGroups = [];
+let timbreFilterText = "";
+
+function renderTimbreListItems(listEl, groups, current, kw) {
+  listEl.innerHTML = "";
+  const q = (kw || "").trim().toLowerCase();
+  let shown = 0;
+  for (const g of groups || []) {
+    const gName = String(g.group || "");
+    const gHit = q && gName.toLowerCase().includes(q);
+    const items = (g.items || []).filter((it) => {
+      if (!q || gHit) return true;
+      return String(it.name || "").toLowerCase().includes(q) || String(it.stem || "").toLowerCase().includes(q);
+    });
+    if (!items.length) continue;
+    const sec = document.createElement("div");
+    const hdr = document.createElement("div");
+    hdr.className = "timbre-cat";
+    hdr.innerHTML = `<span>${gName}</span><span>${items.length}</span>`;
+    sec.appendChild(hdr);
+    const grid = document.createElement("div");
+    grid.className = "timbre-grid";
+    for (const it of items) {
+      const name = String(it.name || "");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "dd-opt timbre-opt" + (name === current ? " active" : "");
+      b.title = `${name}${it.stem && it.stem !== name ? " (" + it.stem + ")" : ""} · ${gName}${it.has_index ? " · 含 .index 索引" : ""}`;
+      const sp = document.createElement("span");
+      sp.className = "timbre-opt-n";
+      sp.textContent = name;
+      b.appendChild(sp);
+      if (it.has_index) {
+        const badge = document.createElement("span");
+        badge.className = "timbre-idx";
+        badge.textContent = "IDX";
+        b.appendChild(badge);
+      }
+      b.onclick = (e) => {
+        e.stopPropagation();
+        closeAllDropdowns();
+        switchTimbre(name);
+      };
+      grid.appendChild(b);
+      shown++;
+    }
+    sec.appendChild(grid);
+    listEl.appendChild(sec);
+  }
+  if (!shown) {
+    const emp = document.createElement("div");
+    emp.className = "timbre-empty";
+    emp.textContent = "没有匹配的音色模型";
+    listEl.appendChild(emp);
+  }
+}
+
+function renderTimbres(timbres, current, groups) {
   $("timbreDdVal").textContent = current || (timbres && timbres[0]) || "默认";
-  const key = (timbres || []).join(",") + "|" + current;
+  const effGroups = (Array.isArray(groups) && groups.length)
+    ? groups
+    : [{ group: "常用预设", items: (timbres || []).map((t) => ({ name: t, stem: t, has_index: false, preset: true })) }];
+  const totalCount = effGroups.reduce((acc, g) => acc + ((g.items && g.items.length) || 0), 0);
+  const key = effGroups.map((g) => g.group + ":" + (g.items || []).map((i) => i.name + (i.has_index ? "*" : "")).join(",")).join(";") + "|" + current;
   if (key === renderedTimbresKey) return;
   renderedTimbresKey = key;
+  lastTimbreGroups = effGroups;
   const menu = $("timbreDdMenu");
-  menu.innerHTML = "";
-  for (const t of timbres || []) {
-    const b = document.createElement("button");
-    b.className = "dd-opt" + (t === current ? " active" : "");
-    b.textContent = t;
-    b.onclick = (e) => {
-      e.stopPropagation();
-      closeAllDropdowns();
-      switchTimbre(t);
+  let inp = menu.querySelector(".timbre-search");
+  let listEl = menu.querySelector(".timbre-list");
+  if (!inp || !listEl) {
+    menu.innerHTML = "";
+    menu.onclick = (e) => e.stopPropagation();
+    inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "timbre-search";
+    inp.autocomplete = "off";
+    inp.oninput = () => {
+      timbreFilterText = inp.value;
+      renderTimbreListItems(listEl, lastTimbreGroups, (lastStatus && lastStatus.timbre) || current, timbreFilterText);
     };
-    menu.appendChild(b);
+    listEl = document.createElement("div");
+    listEl.className = "timbre-list";
+    menu.appendChild(inp);
+    menu.appendChild(listEl);
   }
+  inp.placeholder = `搜索音色 / 分类（共 ${totalCount} 项）...`;
+  inp.value = timbreFilterText;
+  renderTimbreListItems(listEl, effGroups, current, timbreFilterText);
 }
 
 function appendLog(item) {
@@ -164,7 +235,7 @@ function applyState(data) {
   $("segOff").classList.toggle("active", am === "off");
 
   renderModelControls(st);
-  renderTimbres(st.timbres || [], st.timbre || "");
+  renderTimbres(st.timbres || [], st.timbre || "", st.timbre_groups || []);
   renderGroupSettings(st.group_settings || {});
   const rc = Number(st.rel_count || 0);
   $("relNavBadge").textContent = rc > 0 ? `${rc} 人` : "--";
@@ -496,7 +567,14 @@ function toggleDropdown(wrapId) {
 }
 
 $("btnModelDd").onclick = (e) => { e.stopPropagation(); toggleDropdown("modelDdWrap"); };
-$("btnTimbreDd").onclick = (e) => { e.stopPropagation(); toggleDropdown("timbreDdWrap"); };
+$("btnTimbreDd").onclick = (e) => {
+  e.stopPropagation();
+  toggleDropdown("timbreDdWrap");
+  if ($("timbreDdWrap").classList.contains("open")) {
+    const s = $("timbreDdMenu").querySelector(".timbre-search");
+    if (s) setTimeout(() => s.focus(), 20);
+  }
+};
 document.addEventListener("click", () => closeAllDropdowns());
 
 document.querySelectorAll("#modelDdMenu .dd-opt[data-fam]").forEach((btn) => {

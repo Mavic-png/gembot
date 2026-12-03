@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-import argparse, base64, io, json, os, sys, tempfile, threading
+import argparse, base64, io, json, os, re, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -27,17 +27,28 @@ from rvc_hifi import (  # noqa: E402
 )
 
 RVC_DIR = r"F:\rvc\RVC20240604Nvidia\RVC20240604Nvidia"
-DEFAULT_VOICES_ROOT = r"F:\rvc\RVC20240604Nvidia\Nv Sheng"
+DEFAULT_VOICES_ROOT = r"F:\rvc\RVC模型库;F:\rvc\RVC20240604Nvidia\Nv Sheng"
 DEFAULT_DEESSER = float(os.environ.get("RVC_DEESSER_AMOUNT", "0.35") or "0.35")
 DEFAULT_INDEX_RATE = float(os.environ.get("RVC_INDEX_RATE", "0.75") or "0.75")
 
 VC, SHARED_RMVPE = None, None
 DEFAULT_MODEL, CURRENT_MODEL = "", ""
+VOICES_ROOTS: list[str] = []
 CURRENT_INDEX_BUNDLE = None
 FP32_MODE = False
 MODEL_INDEX: dict[str, str] = {}
 INDEX_FILES: dict[str, str] = {}
+MODEL_META: dict[str, dict[str, object]] = {}
 LOCK = threading.Lock()
+
+
+def _split_roots(spec: str) -> list[str]:
+    out: list[str] = []
+    for raw in str(spec or "").replace("|", ";").split(";"):
+        p = raw.strip().strip('"').strip("'")
+        if p and p not in out:
+            out.append(p)
+    return out
 
 
 def _find_dir_index(model_path: str) -> str:
@@ -45,32 +56,63 @@ def _find_dir_index(model_path: str) -> str:
     if not os.path.isdir(d):
         return ""
     stem = os.path.splitext(os.path.basename(model_path))[0].lower()
-    cands = [f for f in os.listdir(d) if f.lower().endswith(".index")]
+    entries = os.listdir(d)
+    cands = [f for f in entries if f.lower().endswith(".index")]
     if not cands:
         return ""
+    pth_count = sum(1 for f in entries if f.lower().endswith(".pth"))
+    if pth_count > 1:
+        # 共享分类目录（如 01_主力常用 / 04_二次元与动漫）严格按模型名边界匹配，杜绝跨模型串索引
+        pat = re.compile(rf"(?:^|[_\-\s]){re.escape(stem)}(?:[_\-\.]|$)")
+        matched = [f for f in cands if f.lower() == f"{stem}.index" or pat.search(f.lower())]
+        if not matched:
+            return ""
+        matched.sort(
+            key=lambda fn: (
+                0 if fn.lower().startswith("added_") else (1 if "ivf" in fn.lower() else 2),
+                len(fn),
+            )
+        )
+        return os.path.join(d, matched[0])
     cands.sort(key=lambda fn: (0 if fn.lower().startswith("added_") else (1 if stem in fn.lower() else 2), len(fn)))
     return os.path.join(d, cands[0])
 
 
-def scan_models(root_dir: str, default_path: str) -> None:
+def scan_models(root_dirs: str | list[str], default_path: str) -> None:
     MODEL_INDEX.clear()
     INDEX_FILES.clear()
-    if default_path and os.path.isfile(default_path):
-        k = os.path.splitext(os.path.basename(default_path))[0].lower()
-        MODEL_INDEX[k] = default_path
-        idx = _find_dir_index(default_path)
+    MODEL_META.clear()
+    roots = _split_roots(root_dirs) if isinstance(root_dirs, str) else list(root_dirs or [])
+
+    def _register(full: str, category: str) -> None:
+        raw_stem = os.path.splitext(os.path.basename(full))[0]
+        k = raw_stem.lower()
+        idx = _find_dir_index(full)
+        if k in MODEL_INDEX:
+            # 同名模型跨目录并存时，优先保留带 .index 的版本
+            if idx and k not in INDEX_FILES:
+                MODEL_INDEX[k] = full
+                INDEX_FILES[k] = idx
+                MODEL_META[k] = {"stem": raw_stem, "category": category, "has_index": True}
+            return
+        MODEL_INDEX[k] = full
         if idx:
             INDEX_FILES[k] = idx
-    if os.path.isdir(root_dir):
-        for cur, _dirs, files in os.walk(root_dir):
-            for fn in files:
+        MODEL_META[k] = {"stem": raw_stem, "category": category, "has_index": bool(idx)}
+
+    for rdir in roots:
+        if not rdir or not os.path.isdir(rdir):
+            continue
+        rbase = os.path.basename(os.path.normpath(rdir))
+        for cur, _dirs, files in os.walk(rdir):
+            rel = os.path.relpath(cur, rdir)
+            parts = [] if rel == "." else rel.replace("\\", "/").split("/")
+            cat = parts[0] if (parts and rbase == "RVC模型库") else ("其他音色" if rbase != "RVC模型库" else "未分类")
+            for fn in sorted(files):
                 if fn.lower().endswith(".pth"):
-                    full = os.path.join(cur, fn)
-                    k = os.path.splitext(fn)[0].lower()
-                    MODEL_INDEX[k] = full
-                    idx = _find_dir_index(full)
-                    if idx:
-                        INDEX_FILES[k] = idx
+                    _register(os.path.join(cur, fn), cat)
+    if default_path and os.path.isfile(default_path):
+        _register(default_path, "默认")
 
 
 def resolve_model(name: str) -> str:
@@ -120,9 +162,10 @@ def switch_weight_locked(model_path: str) -> None:
 
 
 def init_rvc(model_path: str, voices_root: str) -> None:
-    global VC, SHARED_RMVPE, DEFAULT_MODEL, FP32_MODE
+    global VC, SHARED_RMVPE, DEFAULT_MODEL, FP32_MODE, VOICES_ROOTS
     DEFAULT_MODEL = model_path
-    scan_models(voices_root, model_path)
+    VOICES_ROOTS = _split_roots(voices_root)
+    scan_models(VOICES_ROOTS, model_path)
     sys.argv = [sys.argv[0]]
     os.chdir(RVC_DIR)
     sys.path.insert(0, RVC_DIR)
@@ -339,12 +382,25 @@ class Handler(BaseHTTPRequestHandler):
                 "uvr5_ready": bool(_uvr5_weight_path("HP5_only_main_vocal.pth") or _uvr5_weight_path("HP2_all_vocals.pth")),
                 "models": sorted(MODEL_INDEX.keys()),
                 "indexed_models": sorted(INDEX_FILES.keys()),
+                "catalog": sorted(
+                    MODEL_META.values(),
+                    key=lambda x: (str(x.get("category") or ""), str(x.get("stem") or "").lower()),
+                ),
             }
             self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
             return
         self.send_error(404)
 
     def do_POST(self):
+        if self.path.startswith("/rescan"):
+            with LOCK:
+                scan_models(VOICES_ROOTS or DEFAULT_VOICES_ROOT, DEFAULT_MODEL)
+            self._send(
+                200,
+                json.dumps({"ok": True, "count": len(MODEL_INDEX), "indexed": len(INDEX_FILES)}, ensure_ascii=False).encode("utf-8"),
+                "application/json",
+            )
+            return
         if self.path.startswith("/f0"):
             try:
                 length = int(self.headers.get("Content-Length") or 0)

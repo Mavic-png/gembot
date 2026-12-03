@@ -167,7 +167,7 @@ def get_status(root: Path = ROOT_DIR) -> dict:
     ds_info = get_deepseek_status(root)
     if backend == "deepseek" and not ds_info["has_key"]:
         backend = "agy"
-    cur_timbre, timbres = _read_voice_timbres(root)
+    cur_timbre, timbres, timbre_groups = _read_voice_timbres_catalog(root)
     gw_up = port_open(gw_port)
     gw_health = _fetch_gateway_health(gw_port) if gw_up else {}
     vm_bot = gw_health.get("vm_bot") if isinstance(gw_health.get("vm_bot"), dict) else {}
@@ -199,6 +199,7 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "deepseek": ds_info,
         "timbre": cur_timbre,
         "timbres": timbres,
+        "timbre_groups": timbre_groups,
         "group_settings": get_group_settings(root),
         "usage_brief": _usage_brief(root),
         "rel_count": len((get_relationships_snapshot(root).get("items") or [])),
@@ -466,6 +467,68 @@ def save_deepseek_config(
     return True, f"已保存 DeepSeek 接口配置（{base} | {mdl}）。"
 
 
+_RVC_CATALOG_DEFAULT_ROOTS = (
+    Path(r"F:\rvc\RVC模型库"),
+    Path(r"F:\rvc\RVC20240604Nvidia\Nv Sheng"),
+)
+_RVC_CAT_CACHE: tuple[float, list[dict[str, object]]] = (0.0, [])
+
+
+def _has_matching_index(pth_file: Path) -> bool:
+    import re
+
+    parent = pth_file.parent
+    try:
+        entries = [p.name for p in parent.iterdir() if p.is_file()]
+    except Exception:
+        return False
+    idxs = [f for f in entries if f.lower().endswith(".index")]
+    if not idxs:
+        return False
+    pth_count = sum(1 for f in entries if f.lower().endswith(".pth"))
+    if pth_count <= 1:
+        return True
+    stem = pth_file.stem.lower()
+    pat = re.compile(rf"(?:^|[_\-\s]){re.escape(stem)}(?:[_\-\.]|$)")
+    return any(f.lower() == f"{stem}.index" or pat.search(f.lower()) for f in idxs)
+
+
+def _scan_rvc_catalog(root: Path = ROOT_DIR, *, force: bool = False) -> list[dict[str, object]]:
+    global _RVC_CAT_CACHE
+    now = time.time()
+    if not force and (now - _RVC_CAT_CACHE[0]) < 30.0 and _RVC_CAT_CACHE[1]:
+        return _RVC_CAT_CACHE[1]
+    env = read_dotenv(root)
+    raw_roots = str(env.get("VOICE_RVC_ROOTS") or "").strip()
+    roots = (
+        [Path(x.strip().strip('"').strip("'")) for x in raw_roots.replace("|", ";").split(";") if x.strip()]
+        if raw_roots
+        else list(_RVC_CATALOG_DEFAULT_ROOTS)
+    )
+    by_key: dict[str, dict[str, object]] = {}
+    order: list[str] = []
+    for rdir in roots:
+        if not rdir.is_dir():
+            continue
+        is_lib = rdir.name == "RVC模型库"
+        for pth in sorted(rdir.rglob("*.pth")):
+            stem = pth.stem
+            key = stem.lower()
+            rel_parts = pth.relative_to(rdir).parts
+            cat = rel_parts[0] if (is_lib and len(rel_parts) >= 2) else ("其他音色" if not is_lib else "未分类")
+            has_idx = _has_matching_index(pth)
+            if key in by_key:
+                if has_idx and not by_key[key]["has_index"]:
+                    by_key[key]["path"] = str(pth)
+                    by_key[key]["has_index"] = True
+                continue
+            by_key[key] = {"name": stem, "stem": stem, "category": cat, "has_index": has_idx, "path": str(pth)}
+            order.append(key)
+    items = [by_key[k] for k in order]
+    _RVC_CAT_CACHE = (now, items)
+    return items
+
+
 def _read_voice_timbres(root: Path = ROOT_DIR) -> tuple[str, list[str]]:
     for rel in ("config/voice_style.json", "scripts/vm_guest/voice_style.vm.json"):
         p = root / rel
@@ -480,9 +543,50 @@ def _read_voice_timbres(root: Path = ROOT_DIR) -> tuple[str, list[str]]:
     return "温柔", ["温柔", "甜美", "御姐", "少萝", "少女", "低音", "高松灯"]
 
 
+def _read_voice_timbres_catalog(root: Path = ROOT_DIR) -> tuple[str, list[str], list[dict[str, object]]]:
+    cur, presets = _read_voice_timbres(root)
+    vconf_p = root / "config" / "voice_style.json"
+    profs: dict[str, dict] = {}
+    if vconf_p.is_file():
+        try:
+            profs = json.loads(vconf_p.read_text(encoding="utf-8")).get("timbre_profiles") or {}
+        except Exception:
+            pass
+    catalog = _scan_rvc_catalog(root)
+    idx_map = {str(it["stem"]).lower(): bool(it["has_index"]) for it in catalog}
+    preset_items: list[dict[str, object]] = []
+    for pname in presets:
+        stem = str((profs.get(pname) or {}).get("rvc_model") or "")
+        preset_items.append({
+            "name": pname,
+            "stem": stem,
+            "has_index": idx_map.get(stem.lower(), False),
+            "preset": True,
+        })
+    groups: list[dict[str, object]] = [{"group": "常用预设", "items": preset_items}]
+    by_cat: dict[str, list[dict[str, object]]] = {}
+    for it in catalog:
+        cat = str(it.get("category") or "其他音色")
+        by_cat.setdefault(cat, []).append({
+            "name": str(it["name"]),
+            "stem": str(it["stem"]),
+            "has_index": bool(it["has_index"]),
+            "preset": False,
+        })
+    for cat in sorted(by_cat.keys(), key=lambda c: (1 if c == "其他音色" else 0, c)):
+        groups.append({"group": cat, "items": sorted(by_cat[cat], key=lambda x: str(x["name"]).lower())})
+    flat = list(presets)
+    if cur and cur not in flat:
+        flat.append(cur)
+    return cur, flat, groups
+
+
 def set_default_timbre(timbre_name: str, root: Path = ROOT_DIR) -> tuple[bool, str]:
     target = (timbre_name or "").strip()
+    catalog = _scan_rvc_catalog(root)
+    cat_by_low = {str(it["stem"]).lower(): it for it in catalog}
     rvc_stem = ""
+    rvc_path = ""
     updated_files = 0
     for rel in ("config/voice_style.json", "scripts/vm_guest/voice_style.vm.json"):
         p = root / rel
@@ -490,25 +594,30 @@ def set_default_timbre(timbre_name: str, root: Path = ROOT_DIR) -> tuple[bool, s
             continue
         obj = json.loads(p.read_text(encoding="utf-8"))
         profs = obj.get("timbre_profiles") or {}
-        if target not in profs:
+        if target in profs:
+            obj["default_timbre"] = target
+            rvc_stem = str(profs[target].get("rvc_model") or "")
+            for name, cfg in profs.items():
+                kws = [k for k in (cfg.get("keywords") or []) if k not in _DEFAULT_TIMBRE_KWS]
+                if name == target:
+                    kws.extend(_DEFAULT_TIMBRE_KWS)
+                cfg["keywords"] = kws
+        elif target.lower() in cat_by_low:
+            entry = cat_by_low[target.lower()]
+            target = str(entry["stem"])
+            obj["default_timbre"] = target
+            rvc_stem = target
+            rvc_path = str(entry["path"])
+        else:
             return False, f"未知音色：{target}"
-        obj["default_timbre"] = target
-        rvc_stem = str(profs[target].get("rvc_model") or "")
-        for name, cfg in profs.items():
-            kws = [k for k in (cfg.get("keywords") or []) if k not in _DEFAULT_TIMBRE_KWS]
-            if name == target:
-                kws.extend(_DEFAULT_TIMBRE_KWS)
-            cfg["keywords"] = kws
         p.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         updated_files += 1
 
-    if rvc_stem:
-        rvc_root = Path(r"F:\rvc\RVC20240604Nvidia\Nv Sheng")
-        if rvc_root.is_dir():
-            for pth in rvc_root.rglob(f"{rvc_stem}.pth"):
-                save_dotenv_key("VOICE_RVC_MODEL", str(pth), root)
-                break
-    return True, f"默认音色已切换为「{target}」（已同步宿主机与虚拟机配置共 {updated_files} 份；虚拟机发 /update 即生效）。"
+    if not rvc_path and rvc_stem and rvc_stem.lower() in cat_by_low:
+        rvc_path = str(cat_by_low[rvc_stem.lower()]["path"])
+    if rvc_path:
+        save_dotenv_key("VOICE_RVC_MODEL", rvc_path, root)
+    return True, f"默认音色已切换为「{target}」（已同步宿主机与虚拟机配置共 {updated_files} 份；下次对话立即生效）。"
 
 
 _GROUP_DEFAULTS = {
@@ -828,16 +937,24 @@ def synthesize_preview(timbre_name: str = "", root: Path = ROOT_DIR) -> tuple[bo
     vconf_p = root / "config" / "voice_style.json"
     vconf = json.loads(vconf_p.read_text(encoding="utf-8")) if vconf_p.is_file() else {}
     tname = (timbre_name or vconf.get("default_timbre") or "温柔").strip()
-    prof = (vconf.get("timbre_profiles") or {}).get(tname) or {}
-    tone_name = str(prof.get("tone") or vconf.get("default_tone") or "温柔")
+    profs = vconf.get("timbre_profiles") or {}
+    prof = profs.get(tname) if isinstance(profs.get(tname), dict) else {}
+    rvc_model = str(prof.get("rvc_model") or (tname if not prof else "")).strip()
+    tone_name = str(prof.get("tone") or vconf.get("default_tone") or "活泼")
     instr = str((vconf.get("tones") or {}).get(tone_name) or "")
+    pitch = int(prof.get("pitch") or 0)
+    if not prof and rvc_model:
+        cat_hit = next((it for it in _scan_rvc_catalog(root) if str(it["stem"]).lower() == rvc_model.lower()), None)
+        if cat_hit and "男声" in str(cat_hit.get("category") or ""):
+            pitch = -12
+    spoken_label = tname if any("\u4e00" <= ch <= "\u9fff" for ch in tname) else "新"
     payload = {
-        "text": f"喂，听一下，现在换成{tname}音色啦，感觉还不错吧~",
+        "text": f"喂，听一下，现在换成{spoken_label}音色啦，感觉还不错吧~",
         "instruction": instr,
         "voice": str(vconf.get("voice") or "dafeiyu"),
         "rvc_enabled": bool(vconf.get("rvc_enabled", True)),
-        "rvc_model": str(prof.get("rvc_model") or ""),
-        "rvc_pitch": int(prof.get("pitch") or 0),
+        "rvc_model": rvc_model,
+        "rvc_pitch": pitch,
         "convert_to_mp3": False,
     }
     req = urllib.request.Request(

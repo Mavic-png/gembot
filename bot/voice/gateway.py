@@ -1068,6 +1068,8 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
             on_progress(62, "RVC 声线转换")
         pitch = int(req_obj.get("rvc_pitch") or 0)
         rvc_model = str(req_obj.get("rvc_model") or "").strip()
+        if pitch == 0 and rvc_model and (Path(r"F:\rvc\RVC模型库\06_男声") / f"{rvc_model}.pth").is_file():
+            pitch = -12
         rms_mix = float(req_obj.get("rvc_rms_mix") if req_obj.get("rvc_rms_mix") is not None else 0.25)
         protect = float(req_obj.get("rvc_protect") if req_obj.get("rvc_protect") is not None else 0.45)
         deesser = float(req_obj.get("rvc_deesser") if req_obj.get("rvc_deesser") is not None else 0.25)
@@ -1121,6 +1123,8 @@ def _resolve_sing_timbre(req_timbre: str = "") -> tuple[str, str]:
             profs = vraw.get("timbre_profiles") or {}
             if timbre in profs and isinstance(profs[timbre], dict):
                 rvc_model = str(profs[timbre].get("rvc_model") or "").strip()
+            elif timbre:
+                rvc_model = timbre
         except Exception:
             pass
     return timbre or "默认", rvc_model

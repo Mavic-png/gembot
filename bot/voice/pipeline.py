@@ -495,7 +495,7 @@ class VoicePipeline:
         timbre_name = self.get_session_timbre(session_id, conf)
         profiles = conf.get("timbre_profiles") or {}
         profile = profiles.get(timbre_name) if isinstance(profiles.get(timbre_name), dict) else {}
-        rvc_model = str(profile.get("rvc_model") or "").strip()
+        rvc_model = str(profile.get("rvc_model") or (timbre_name if timbre_name and not profile else "")).strip()
         rvc_pitch = int(profile.get("pitch", conf.get("rvc_pitch", 0)))
         preferred_tone = str(profile.get("tone") or "") if (requested_timbre or timbre_name != conf.get("default_timbre")) else ""
         instruction = self.pick_tone_instruction(

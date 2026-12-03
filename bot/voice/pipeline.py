@@ -68,8 +68,8 @@ def clean_text_for_tts(text: str) -> str:
     s = _KAOMOJI_RE.sub("", s)
     s = _EMOJI_RE.sub("", s)
     s = _MD_RE.sub("", s)
-    # 换行转为自然停顿，避免多行连读成一口气
-    s = re.sub(r"(?<![。！？!?，,;；…\s])\r?\n+", "，", s)
+    # 换行代表微信分句/换气泡：转为句号「。」给 Breeze TTS 明确句间停顿，避免两句粘连或半途喘大气吞字
+    s = re.sub(r"(?<![。！？!?，,;；…\s])\r?\n+", "。", s)
     s = re.sub(r"\r?\n+", " ", s)
     # 常见微信网语/数字/时间口语化，防止 TTS 机械念字母或吞符号
     s = _HHH_RE.sub("哈哈哈", s)
@@ -80,15 +80,23 @@ def clean_text_for_tts(text: str) -> str:
     s = _PCT_RE.sub(r"百分之\1", s)
     s = _CLOCK_RE.sub(_replace_clock, s)
     s = _HA_RUN_RE.sub("哈哈哈哈", s)
-    # 波浪号与省略号：句中转短停顿，句尾清掉免得尾音发飘
-    s = re.sub(r"(?:……|\.{3,}|[~～]+)(?=\s*[\u4e00-\u9fffA-Za-z0-9])", "，", s)
-    s = re.sub(r"[~～]+$", "", s)
+    # 省略号转自然停顿；单字后的波浪号（如「饿~咕咕嘎嘎」）直接平滑连接不强插硬逗号，多字后波浪号转逗号
+    s = re.sub(r"(?:……|\.{3,})(?=\s*[\u4e00-\u9fffA-Za-z0-9])", "，", s)
+    s = re.sub(r"(?<=[\u4e00-\u9fffA-Za-z0-9]{2})[~～]+(?=\s*[\u4e00-\u9fffA-Za-z0-9])", "，", s)
+    s = re.sub(r"[~～]+", "", s)
     s = re.sub(r"[ \t]+", " ", s).strip()
     # 微信日常常用空格分句，中文之间空格转逗号保证 Breeze TTS 自然换气
     s = re.sub(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])", "，", s)
     s = re.sub(r"(?<=[。！？!?，,;；]) (?=[\u4e00-\u9fff])", "", s)
     s = re.sub(r"[，,]{2,}", "，", s)
     s = re.sub(r"([。！？!?])[，,]+", r"\1", s)
+    # 若单句超过 24 字且全靠逗号串了 3 个以上分句，在中段提拔一个句号防止一口气喘不上来吞字
+    if len(s) >= 24 and not re.search(r"[。！？!?]", s[:-1]):
+        commas = [m.start() for m in re.finditer(r"[，,]", s)]
+        if len(commas) >= 3:
+            mid_idx = min(commas, key=lambda pos: abs(pos - len(s) * 0.45))
+            if 8 <= mid_idx <= len(s) - 6:
+                s = s[:mid_idx] + "。" + s[mid_idx + 1 :]
     return s.strip(" ，,")
 
 

@@ -2822,7 +2822,7 @@ class TestCore(unittest.TestCase):
         self.assertIn("百分之80", spoken)
         self.assertIn("哈哈哈", spoken)
         self.assertNotIn("~", spoken)
-        self.assertIn("，别鸽我", spoken)
+        self.assertIn("。别鸽我", spoken)
         self.assertEqual(clean_text_for_tts("知道了 这就去"), "知道了，这就去")
         self.assertEqual(clean_text_for_tts("哈哈哈哈哈哈哈笑死"), "哈哈哈哈笑死")
         self.assertEqual(clean_text_for_tts(spoken), spoken)
@@ -3391,6 +3391,16 @@ class TestCore(unittest.TestCase):
                     reply_text="行吧那就打字聊",
                     conf={"enabled": True, "probability": 0.0, "max_chars": 120, "quiet_hours": []},
                 )
+            )
+            from bot.voice.pipeline import clean_text_for_tts
+
+            self.assertEqual(
+                clean_text_for_tts("怎么还搁这复读上了，真拿你没辙\n我是凑企鹅，我是凑企鹅，饿~咕咕嘎嘎"),
+                "怎么还搁这复读上了，真拿你没辙。我是凑企鹅，我是凑企鹅，饿咕咕嘎嘎",
+            )
+            self.assertIn(
+                "。",
+                clean_text_for_tts("第一句很长很长的话，第二句也很长很长，第三句继续说下去，第四句终于结束了"),
             )
 
 

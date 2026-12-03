@@ -1643,6 +1643,15 @@ let proState = {
 };
 let lifeCardBlobUrl = null;
 
+function syncProSliderTrack(el) {
+  if (!el) return;
+  const min = Number(el.min) || 0;
+  const max = Number(el.max) || 100;
+  const val = Number(el.value) || 0;
+  const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+  el.style.setProperty("--vp", `${pct.toFixed(1)}%`);
+}
+
 function renderProModal() {
   const setT = (id, label, on) => {
     const el = $(id);
@@ -1656,7 +1665,10 @@ function renderProModal() {
   setT("togProMem", "记忆安利", proState.memory_surf_enabled);
   const setSl = (slId, valId, ratio) => {
     const pct = Math.round(Math.max(0, Math.min(1, Number(ratio) || 0)) * 100);
-    if ($(slId)) $(slId).value = String(pct);
+    if ($(slId)) {
+      $(slId).value = String(pct);
+      syncProSliderTrack($(slId));
+    }
     if ($(valId)) $(valId).textContent = `${pct}%`;
   };
   setSl("slAfterthought", "valAfterthought", proState.afterthought_probability);
@@ -1715,6 +1727,7 @@ $("proTopCloseBtn").onclick = () => $("proactiveModal").classList.remove("show")
   $(slId).oninput = () => {
     const pct = Number($(slId).value) || 0;
     $(valId).textContent = `${pct}%`;
+    syncProSliderTrack($(slId));
     proState[key] = Math.round(pct) / 100;
   };
 });

@@ -3913,6 +3913,172 @@ class TestCore(unittest.TestCase):
             self.assertEqual(len(r_gen), 1)
             self.assertEqual(r_gen[0]["title"], "重要升职加薪")
 
+    def test_v102_emotion_polysemy_and_whitelist_guards(self) -> None:
+        import json
+        from bot.commands import handle_command
+        from bot.memory import MemoryStore
+        from bot.memory_extractor import AutoMemoryExtractor
+        from bot.models import LLMResult
+        from bot.soul import detect_user_emotion
+        from bot.voice.prosody import plan_voice_emotion
+
+        # 1. 多义词 / 否定 / 被动语态 / 引用剥离回归矩阵
+        for neutral_s in (
+            "电话刚才挂了", "这个游戏角色凉了", "笑死，气笑了",
+            "这次终于没凉", "这集我看过了", "还没上岸呢",
+            "[引用:某人: 我失恋破防了]\n哈哈哈这啥梗",
+        ):
+            self.assertEqual(detect_user_emotion(neutral_s), "neutral", msg=neutral_s)
+        self.assertEqual(detect_user_emotion("最后一把被对面翻盘了，心态炸了"), "distressed")
+        self.assertEqual(detect_user_emotion("今天面试凉了，好难受"), "distressed")
+        self.assertEqual(detect_user_emotion("科目二一把过了！"), "excited")
+        self.assertAlmostEqual(plan_voice_emotion("happy")["rvc_index_rate"], 0.75, places=2)
+        self.assertAlmostEqual(plan_voice_emotion("tender")["rvc_index_rate"], 0.68, places=2)
+
+        # 2. 提炼器白名单防嫁接/防广播泄露 + 存储层空 subject 拒入 + /memories 群聊隔离
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(root_dir=root, db_path=root / "wl.db")
+            mem = MemoryStore(cfg.db_path)
+            self.assertEqual(
+                mem.upsert_episodic_memory("g_wl", title="空归属", narrative="不应写入的个人回忆", subject="", scope="user"),
+                0,
+            )
+
+            mock_json = json.dumps({
+                "memories": [
+                    {"scope": "user", "subject": "路人丙", "category": "fact", "fact": "路人丙喜欢喝可乐", "importance": 3},
+                    {"scope": "user", "subject": "氢基米", "category": "fact", "fact": "氢基米爱打瓦", "importance": 3},
+                    {"scope": "user", "subject": "阿伟", "category": "preference", "fact": "阿伟喜欢机械键盘", "importance": 3},
+                ],
+                "profiles": [],
+                "episodes": [
+                    {"subject": "路人丙", "scope": "user", "title": "虚构事件", "narrative": "路人丙凭空出现的测试事件记录内容", "user_emotion": "难受", "bot_stance": "安慰", "importance": 4},
+                    {"subject": "氢基米", "scope": "user", "title": "机器人自指", "narrative": "氢基米自己的测试事件绝不能归属给群友", "user_emotion": "开心", "bot_stance": "开心", "importance": 4},
+                    {"subject": "阿伟", "scope": "session", "title": "阿伟换新键盘", "narrative": "阿伟纠结了一周终于买到心仪的客制化键盘超开心", "user_emotion": "开心", "bot_stance": "夸夸", "importance": 4},
+                ],
+                "bond_lores": [
+                    {"subject": "路人丙", "lore": "和路人丙的虚假默契"},
+                    {"subject": "氢基米", "lore": "和自己的虚假默契"},
+                    {"subject": "阿伟", "lore": "经常互相安利客制化键盘轴体"},
+                ],
+            }, ensure_ascii=False)
+
+            class StubExtractLLM:
+                async def generate(self, **kwargs):
+                    return LLMResult(text=mock_json, provider="fake", model="fake")
+
+            ext = AutoMemoryExtractor(cfg, mem, StubExtractLLM())
+            mem.add_message("g_wl", "user", "[群友 阿伟]: 刚买了新客制化键盘太爽了")
+            mem.add_message("g_wl", "assistant", "不错嘛听起来手感贼棒")
+            mem.add_message("g_wl", "user", "[群友 彬彬]: 确实我也想换个新键盘试试")
+            ext._last_ctx["g_wl"] = (True, "彬彬")
+            ext._pending_turns["g_wl"] = 2
+            asyncio.run(ext.extract_now("g_wl"))
+
+            eps_after = mem.list_episodic_memories("g_wl", limit=10)
+            self.assertEqual(len(eps_after), 1)
+            self.assertEqual(eps_after[0]["subject"], "阿伟")
+            self.assertEqual(eps_after[0]["scope"], "user")
+            self.assertEqual(mem.get_relationship_state("g_wl", "路人丙")["bond_lore"], "")
+            self.assertEqual(mem.get_relationship_state("g_wl", "彬彬")["bond_lore"], "")
+            self.assertIn("键盘", mem.get_relationship_state("g_wl", "阿伟")["bond_lore"])
+
+            # /memories 群聊严格隐藏他人个人记录
+            cmd_bin = handle_command(
+                text="/memories", session_id="g_wl", is_group=True, sender_name="彬彬",
+                config=cfg, memory=mem, voice=None, provider_name="fake", channel_name="fake",
+            )
+            cmd_wei = handle_command(
+                text="/memories", session_id="g_wl", is_group=True, sender_name="阿伟",
+                config=cfg, memory=mem, voice=None, provider_name="fake", channel_name="fake",
+            )
+            self.assertNotIn("阿伟", cmd_bin or "")
+            self.assertIn("阿伟", cmd_wei or "")
+
+            # extract_ambient_now 路径同样强制 scope="user" 且丢弃白名单外人物
+            mem2 = MemoryStore(root / "wl_amb.db")
+            ext2 = AutoMemoryExtractor(cfg, mem2, StubExtractLLM())
+            for sp, txt in [
+                ("阿伟", "今天刚到货的新机械键盘轴体声音太脆了"),
+                ("彬彬", "我也想搞一把同款轴体试试手感"),
+                ("阿伟", "回头把链接发你，绝对不亏的"),
+                ("彬彬", "好嘞等我周末下单折腾一下"),
+            ]:
+                mem2.add_group_log("g_amb", sp, txt)
+            asyncio.run(ext2.extract_ambient_now("g_amb", force=True))
+            amb_eps = mem2.list_episodic_memories("g_amb", limit=10)
+            self.assertEqual(len(amb_eps), 1)
+            self.assertEqual(amb_eps[0]["subject"], "阿伟")
+            self.assertEqual(amb_eps[0]["scope"], "user")
+
+    def test_v102_e2e_multi_member_group_simulation(self) -> None:
+        import json
+        from bot.app import BotApp
+        from bot.models import IncomingMessage, LLMResult
+        from bot.voice.pipeline import VoicePipeline
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(
+                root_dir=root, db_path=root / "e2e_grp.db", debounce_seconds=0.0,
+                min_reply_delay=0.0, max_reply_delay=0.0, auto_memory_enabled=True,
+            )
+            captured_prompts: list[str] = []
+            extract_queue: list[str] = [
+                json.dumps({
+                    "memories": [{"scope": "user", "subject": "Alice", "category": "event", "fact": "Alice考驾照科目二倒车入库压线挂科", "importance": 4}],
+                    "profiles": [],
+                    "episodes": [{"subject": "Alice", "scope": "session", "title": "驾照科目二挂科", "narrative": "Alice考驾照科目二倒车入库压线挂科心情很低落，我安慰了她一阵", "user_emotion": "难受", "bot_stance": "温柔安慰", "importance": 5}],
+                }, ensure_ascii=False),
+                json.dumps({
+                    "memories": [{"scope": "user", "subject": "Bob", "category": "event", "fact": "Bob抽卡十连双金欧气爆棚", "importance": 4}],
+                    "profiles": [],
+                    "episodes": [{"subject": "Bob", "scope": "user", "title": "抽卡十连双金", "narrative": "Bob在群里晒自己抽卡十连双金爽飞了，大家一起沾欧气", "user_emotion": "开心", "bot_stance": "捧场起哄", "importance": 4}],
+                }, ensure_ascii=False),
+            ]
+
+            class RoutingMockLLM:
+                provider_name = "fake"
+
+                async def close(self) -> None:
+                    return None
+
+                async def generate(self, *, system_prompt, history, user_message, **kwargs):
+                    if "[UTILITY_TASK]" in system_prompt:
+                        return LLMResult(text=(extract_queue.pop(0) if extract_queue else "{}"), provider="fake", model="fake")
+                    captured_prompts.append(system_prompt)
+                    return LLMResult(text="&&happy&& 收到啦，摸摸头", provider="fake", model="fake")
+
+            class SilentVoice(VoicePipeline):
+                async def synthesize(self, **kwargs):
+                    return None
+
+            async def _run() -> None:
+                app = BotApp(cfg, channel=FakeChannel(), llm=RoutingMockLLM(), voice=SilentVoice(cfg))
+                # 第 1 阶段：Alice 倾诉考驾照挂科 -> 提炼落库
+                await app.on_incoming(IncomingMessage("fake", "开黑群", "u_a", "Alice", "今天考驾照科目二倒车入库压线挂科了，真的好难受", is_group=True))
+                await app.memory_extractor.extract_now("开黑群")
+                # 第 2 阶段：Bob 分享抽卡十连双金 -> 提炼落库
+                await app.on_incoming(IncomingMessage("fake", "开黑群", "u_b", "Bob", "卧槽我刚才抽卡十连双金了太爽了！", is_group=True))
+                await app.memory_extractor.extract_now("开黑群")
+                # 第 3 阶段：Bob 追问「还记得上次我跟你说那件事吗？」-> 必须只召回 Bob 双金，绝不泄露 Alice 驾照挂科
+                captured_prompts.clear()
+                await app.on_incoming(IncomingMessage("fake", "开黑群", "u_b", "Bob", "还记得上次我跟你说那件事吗？", is_group=True))
+                bob_sys = captured_prompts[-1]
+                self.assertIn("抽卡十连双金", bob_sys)
+                self.assertNotIn("驾照", bob_sys)
+                self.assertNotIn("科目二", bob_sys)
+                # 第 4 阶段：Alice 本人追问 -> 正常召回她的驾照挂科回忆，且绝不泄露 Bob 双金
+                captured_prompts.clear()
+                await app.on_incoming(IncomingMessage("fake", "开黑群", "u_a", "Alice", "还记得上次我跟你说那件事吗？", is_group=True))
+                alice_sys = captured_prompts[-1]
+                self.assertIn("驾照科目二挂科", alice_sys)
+                self.assertNotIn("十连双金", alice_sys)
+                await app.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

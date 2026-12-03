@@ -18,35 +18,35 @@ _UMOOD_TAG_RE = re.compile(r"\[\s*UMOOD\s*[:：]\s*[^\]]+\]", re.IGNORECASE)
 _EMOTION_PRESETS: dict[str, dict[str, float]] = {
     "neutral": {
         "speed": 1.00, "pause_scale": 1.00, "cfg_scale": 1.10, "pitch_delta": 0,
-        "rvc_rms_mix": 0.25, "rvc_protect": 0.45, "rvc_index_rate": 0.35, "volume_gain": 1.00,
+        "rvc_rms_mix": 0.25, "rvc_protect": 0.45, "rvc_index_rate": 0.75, "volume_gain": 1.00,
     },
     "happy": {
         "speed": 1.05, "pause_scale": 0.90, "cfg_scale": 1.20, "pitch_delta": 1,
-        "rvc_rms_mix": 0.28, "rvc_protect": 0.42, "rvc_index_rate": 0.38, "volume_gain": 1.04,
+        "rvc_rms_mix": 0.28, "rvc_protect": 0.42, "rvc_index_rate": 0.75, "volume_gain": 1.04,
     },
     "smug": {
         "speed": 1.04, "pause_scale": 0.92, "cfg_scale": 1.22, "pitch_delta": 1,
-        "rvc_rms_mix": 0.28, "rvc_protect": 0.42, "rvc_index_rate": 0.40, "volume_gain": 1.04,
+        "rvc_rms_mix": 0.28, "rvc_protect": 0.42, "rvc_index_rate": 0.76, "volume_gain": 1.04,
     },
     "shy": {
         "speed": 0.96, "pause_scale": 1.12, "cfg_scale": 1.14, "pitch_delta": 1,
-        "rvc_rms_mix": 0.22, "rvc_protect": 0.48, "rvc_index_rate": 0.34, "volume_gain": 0.94,
+        "rvc_rms_mix": 0.22, "rvc_protect": 0.48, "rvc_index_rate": 0.68, "volume_gain": 0.94,
     },
     "angry": {
         "speed": 1.07, "pause_scale": 0.86, "cfg_scale": 1.24, "pitch_delta": 1,
-        "rvc_rms_mix": 0.32, "rvc_protect": 0.38, "rvc_index_rate": 0.42, "volume_gain": 1.08,
+        "rvc_rms_mix": 0.32, "rvc_protect": 0.38, "rvc_index_rate": 0.78, "volume_gain": 1.08,
     },
     "lazy": {
         "speed": 0.92, "pause_scale": 1.20, "cfg_scale": 1.02, "pitch_delta": -1,
-        "rvc_rms_mix": 0.20, "rvc_protect": 0.48, "rvc_index_rate": 0.30, "volume_gain": 0.90,
+        "rvc_rms_mix": 0.20, "rvc_protect": 0.48, "rvc_index_rate": 0.66, "volume_gain": 0.90,
     },
     "tender": {
         "speed": 0.93, "pause_scale": 1.16, "cfg_scale": 1.04, "pitch_delta": 0,
-        "rvc_rms_mix": 0.20, "rvc_protect": 0.48, "rvc_index_rate": 0.32, "volume_gain": 0.93,
+        "rvc_rms_mix": 0.20, "rvc_protect": 0.48, "rvc_index_rate": 0.68, "volume_gain": 0.93,
     },
     "surprised": {
         "speed": 1.06, "pause_scale": 0.88, "cfg_scale": 1.22, "pitch_delta": 1,
-        "rvc_rms_mix": 0.30, "rvc_protect": 0.40, "rvc_index_rate": 0.40, "volume_gain": 1.06,
+        "rvc_rms_mix": 0.30, "rvc_protect": 0.40, "rvc_index_rate": 0.76, "volume_gain": 1.06,
     },
 }
 

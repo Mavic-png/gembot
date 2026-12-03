@@ -165,7 +165,7 @@ def parse_extraction_bundle_v2(raw_text: str) -> dict[str, Any]:
     life_ripple: dict[str, Any] | None = None
     obj = _decode_first_json(raw_text)
     if isinstance(obj, dict):
-        for ep in (obj.get("episodes") or [])[:2]:
+        for ep in (obj.get("episodes") or [])[:4]:
             if not isinstance(ep, dict):
                 continue
             ttl = str(ep.get("title") or "").strip()[:32]
@@ -249,6 +249,46 @@ _AMBIENT_SKIP_PREFIXES = (
     "/", "[发送了一张图片]", "[发送了一个表情包]", "[发送了一条语音消息]", "[发送了一段视频]",
     "（在群里@了你一下）", "（引用回复了你）",
 )
+
+
+_BOT_SELF_NAMES = frozenset({
+    "氢基米", "基米", "米米", "neon", "hydrogen", "bot", "系统", "助手", "assistant", "ai",
+})
+
+
+def _resolve_allowed_speaker(
+    raw_subj: str,
+    allowed_speakers: set[str],
+    bot_names: set[str],
+    *,
+    is_group: bool = True,
+    single_sender: str = "",
+    allow_empty_fallback: bool = False,
+) -> str | None:
+    """群聊发言人归属白名单校验：
+    - 命中 bot_names 或群聊中出现白名单外的虚构/错认昵称 -> 返回 None（强制丢弃，禁止嫁接或降级群广播）
+    - 群聊 raw_subj 为空 -> 仅单人直接对话允许回退 single_sender，否则返回 ''（仅限明确 scope='group' 的公共事件）
+    """
+    s = (raw_subj or "").strip()
+    if s and s.lower() in bot_names:
+        return None
+    if not is_group:
+        if s:
+            return s
+        fb = (single_sender or "").strip()
+        return fb if (fb and fb.lower() not in bot_names) else ""
+    allowed_map = {
+        sp.strip().lower(): sp.strip()
+        for sp in (allowed_speakers or set())
+        if sp and sp.strip() and sp.strip().lower() not in bot_names
+    }
+    if s:
+        return allowed_map.get(s.lower())  # 未命中白名单直接返回 None
+    if allow_empty_fallback and single_sender:
+        ss = single_sender.strip()
+        if ss and ss.lower() not in bot_names and len(allowed_map) <= 1:
+            return allowed_map.get(ss.lower(), ss)
+    return ""
 
 
 def _is_meaningful_ambient(sender_name: str, content: str) -> bool:
@@ -518,10 +558,34 @@ class AutoMemoryExtractor:
                 with self._ambient_lock:
                     self._ambient_since_ts[session_id] = max(self._ambient_since_ts.get(session_id, 0.0), max_ts)
                     self._ambient_counts[session_id] = 0
+            bot_names = set(_BOT_SELF_NAMES)
+            if getattr(self.config, "wx4_self_name", ""):
+                bot_names.add(str(self.config.wx4_self_name).strip().lower())
+            allowed_set = {sp for sp in speakers if sp and sp.strip().lower() not in bot_names}
+            single_fb = bool(is_group and sender_name and len(allowed_set) <= 1)
+
             changed = 0
             for it in items:
-                subj = it["subject"] or (sender_name if (is_group and it["scope"] == "user") else "")
-                scope = it["scope"] if is_group else "session"
+                raw_subj = str(it.get("subject") or "").strip()
+                raw_scope = str(it.get("scope") or "session").strip().lower()
+                if is_group:
+                    resolved = _resolve_allowed_speaker(
+                        raw_subj, allowed_set, bot_names,
+                        is_group=True, single_sender=sender_name,
+                        allow_empty_fallback=(single_fb and raw_scope != "group"),
+                    )
+                    if resolved is None:
+                        continue
+                    if resolved:
+                        scope, subj = "user", resolved
+                    elif raw_scope == "group":
+                        scope, subj = "group", ""
+                    else:
+                        continue
+                else:
+                    if raw_subj and raw_subj.lower() in bot_names:
+                        continue
+                    scope, subj = "session", raw_subj
                 fact_anchored = anchor_memory_fact_date(it["fact"], it["category"], now_dt=now_dt)
                 status = self.memory.upsert_memory(
                     session_id,
@@ -538,7 +602,7 @@ class AutoMemoryExtractor:
                 session_id,
                 profiles,
                 is_group=is_group,
-                allowed_speakers=set(speakers),
+                allowed_speakers=allowed_set,
             )
             ep_changed = 0
             day_s = now_dt.strftime("%Y-%m-%d")
@@ -549,9 +613,17 @@ class AutoMemoryExtractor:
                     if raw_scope == "group" and not raw_subj:
                         ep_scope, ep_subj = "group", ""
                     else:
-                        ep_subj = raw_subj or (sender_name or "").strip()
-                        ep_scope = "user" if ep_subj else "group"
+                        resolved = _resolve_allowed_speaker(
+                            raw_subj, allowed_set, bot_names,
+                            is_group=True, single_sender=sender_name,
+                            allow_empty_fallback=single_fb,
+                        )
+                        if not resolved:
+                            continue
+                        ep_scope, ep_subj = "user", resolved
                 else:
+                    if raw_subj and raw_subj.lower() in bot_names:
+                        continue
                     ep_scope, ep_subj = "session", raw_subj
                 if self.memory.upsert_episodic_memory(
                     session_id,
@@ -566,8 +638,13 @@ class AutoMemoryExtractor:
                 ):
                     ep_changed += 1
             for bl in bundle.get("bond_lores") or []:
-                bl_subj = bl["subject"] or sender_name or session_id
-                self.memory.update_soul_state(session_id, bl_subj, bond_lore=bl["lore"])
+                bl_subj = _resolve_allowed_speaker(
+                    str(bl.get("subject") or ""), allowed_set, bot_names,
+                    is_group=is_group, single_sender=(sender_name or session_id),
+                    allow_empty_fallback=(not is_group or single_fb),
+                )
+                if bl_subj:
+                    self.memory.update_soul_state(session_id, bl_subj, bond_lore=bl["lore"])
             op_changed = 0
             for op in bundle.get("opinions") or []:
                 if self.memory.upsert_bot_opinion(
@@ -575,25 +652,35 @@ class AutoMemoryExtractor:
                 ):
                     op_changed += 1
             for sm in bundle.get("style_mirrors") or []:
-                sm_subj = sm["subject"] or sender_name or session_id
-                self.memory.update_soul_state(session_id, sm_subj, style_mirror=sm["mirror"])
+                sm_subj = _resolve_allowed_speaker(
+                    str(sm.get("subject") or ""), allowed_set, bot_names,
+                    is_group=is_group, single_sender=(sender_name or session_id),
+                    allow_empty_fallback=(not is_group or single_fb),
+                )
+                if sm_subj:
+                    self.memory.update_soul_state(session_id, sm_subj, style_mirror=sm["mirror"])
             rip = bundle.get("life_ripple")
             if isinstance(rip, dict) and rip.get("ripple"):
-                rip_subj = rip.get("subject") or sender_name or session_id
-                rel_st = self.memory.get_relationship_state(session_id, rip_subj)
-                if int(rel_st.get("affinity") or 0) >= 60:
-                    try:
-                        from .daily_life import apply_chat_life_ripple
+                rip_subj = _resolve_allowed_speaker(
+                    str(rip.get("subject") or ""), allowed_set, bot_names,
+                    is_group=is_group, single_sender=(sender_name or session_id),
+                    allow_empty_fallback=(not is_group or single_fb),
+                )
+                if rip_subj:
+                    rel_st = self.memory.get_relationship_state(session_id, rip_subj)
+                    if int(rel_st.get("affinity") or 0) >= 60:
+                        try:
+                            from .daily_life import apply_chat_life_ripple
 
-                        apply_chat_life_ripple(
-                            self.config.root_dir,
-                            str(rip["ripple"]),
-                            triggered_by=rip_subj,
-                            mood=str(rip.get("mood") or "happy"),
-                            now_dt=now_dt,
-                        )
-                    except Exception as exc:
-                        logger.debug("[memory] 聊天反哺生活轨迹写入跳过: %s", exc)
+                            apply_chat_life_ripple(
+                                self.config.root_dir,
+                                str(rip["ripple"]),
+                                triggered_by=rip_subj,
+                                mood=str(rip.get("mood") or "happy"),
+                                now_dt=now_dt,
+                            )
+                        except Exception as exc:
+                            logger.debug("[memory] 聊天反哺生活轨迹写入跳过: %s", exc)
             if changed or prof_changed or ep_changed or op_changed:
                 logger.info(
                     "[memory] 后台提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份, 情景回忆 %d 条, 主观看法 %d 条",
@@ -681,17 +768,31 @@ class AutoMemoryExtractor:
                 self._ambient_since_ts[session_id] = max(self._ambient_since_ts.get(session_id, 0.0), max_ts)
                 self._ambient_last_run[session_id] = now
                 self._ambient_counts[session_id] = 0
+            bot_names = set(_BOT_SELF_NAMES)
+            if getattr(self.config, "wx4_self_name", ""):
+                bot_names.add(str(self.config.wx4_self_name).strip().lower())
+            allowed_set = {sp for sp in speakers if sp and sp.strip().lower() not in bot_names}
             changed = 0
             for it in items:
-                subj = it["subject"]
-                if subj and subj not in speakers:
-                    subj = next((s for s in speakers if s.lower() == subj.lower()), "")
+                raw_subj = str(it.get("subject") or "").strip()
+                raw_scope = str(it.get("scope") or "session").strip().lower()
+                resolved = _resolve_allowed_speaker(
+                    raw_subj, allowed_set, bot_names, is_group=True, allow_empty_fallback=False
+                )
+                if resolved is None:
+                    continue
+                if resolved:
+                    m_scope, m_subj = "user", resolved
+                elif raw_scope == "group":
+                    m_scope, m_subj = "group", ""
+                else:
+                    continue
                 fact_anchored = anchor_memory_fact_date(it["fact"], it["category"], now_dt=now_dt)
                 status = self.memory.upsert_memory(
                     session_id,
                     fact_anchored,
-                    scope=it["scope"],
-                    subject=subj,
+                    scope=m_scope,
+                    subject=m_subj,
                     category=it["category"],
                     importance=it["importance"],
                     replaces=it["replaces"],
@@ -699,27 +800,44 @@ class AutoMemoryExtractor:
                 if status in {"added", "updated"}:
                     changed += 1
             prof_changed = self._apply_extracted_profiles(
-                session_id, profiles, is_group=True, allowed_speakers=set(speakers)
+                session_id, profiles, is_group=True, allowed_speakers=allowed_set
             )
             day_s = now_dt.strftime("%Y-%m-%d")
             for ep in bundle.get("episodes") or []:
-                ep_subj = ep["subject"]
-                if ep_subj and ep_subj not in speakers:
-                    ep_subj = next((s for s in speakers if s.lower() == ep_subj.lower()), "")
+                raw_subj = str(ep.get("subject") or "").strip()
+                raw_scope = str(ep.get("scope") or "session").strip().lower()
+                if raw_scope == "group" and not raw_subj:
+                    ep_scope, ep_subj = "group", ""
+                else:
+                    resolved = _resolve_allowed_speaker(
+                        raw_subj, allowed_set, bot_names, is_group=True, allow_empty_fallback=False
+                    )
+                    if not resolved:
+                        continue
+                    ep_scope, ep_subj = "user", resolved
                 self.memory.upsert_episodic_memory(
                     session_id,
                     title=ep["title"],
                     narrative=ep["narrative"],
                     subject=ep_subj,
-                    scope=ep["scope"] if ep["scope"] in {"user", "group"} else "group",
+                    scope=ep_scope,
                     date_str=day_s,
                     user_emotion=ep["user_emotion"],
                     bot_stance=ep["bot_stance"],
                     importance=ep["importance"],
                 )
             for bl in bundle.get("bond_lores") or []:
-                if bl["subject"]:
-                    self.memory.update_soul_state(session_id, bl["subject"], bond_lore=bl["lore"])
+                bl_subj = _resolve_allowed_speaker(
+                    str(bl.get("subject") or ""), allowed_set, bot_names, is_group=True, allow_empty_fallback=False
+                )
+                if bl_subj:
+                    self.memory.update_soul_state(session_id, bl_subj, bond_lore=bl["lore"])
+            for sm in bundle.get("style_mirrors") or []:
+                sm_subj = _resolve_allowed_speaker(
+                    str(sm.get("subject") or ""), allowed_set, bot_names, is_group=True, allow_empty_fallback=False
+                )
+                if sm_subj:
+                    self.memory.update_soul_state(session_id, sm_subj, style_mirror=sm["mirror"])
             if changed or prof_changed:
                 logger.info(
                     "[memory] 群聊静默窥屏提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份",

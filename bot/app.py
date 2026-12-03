@@ -1120,10 +1120,15 @@ class BotApp:
         life_hint = format_daily_life_prompt_hint(self.config.root_dir)
         if life_hint:
             extra_parts.append(life_hint)
+        soul_user_text = (
+            str(msg.raw.get("last_sender_text") or user_text)
+            if (isinstance(msg.raw, dict) and msg.raw.get("multi_sender"))
+            else user_text
+        )
         soul_plan = self.soul.prepare_turn(
             session_id=msg.session_id,
             subject=rel_subject,
-            user_text=user_text,
+            user_text=soul_user_text,
             is_group=msg.is_group,
             allow_no_reply=allow_no_reply,
             now_ts=now_ts,

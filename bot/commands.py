@@ -205,7 +205,21 @@ def handle_command(
         return f"记住啦：{arg}" if added else "这条记忆我已经记着啦。"
     if cmd == "/memories":
         entries = memory.list_memory_entries(session_id, limit=25)
-        episodes = memory.list_episodic_memories(session_id, limit=3) if hasattr(memory, "list_episodic_memories") else []
+        episodes = memory.list_episodic_memories(session_id, limit=12) if hasattr(memory, "list_episodic_memories") else []
+        if is_group:
+            me_low = (sender_name or "").strip().lower()
+            entries = [
+                e for e in entries
+                if (str(e.get("scope") or "session").lower() in {"group", "session"} and not str(e.get("subject") or "").strip())
+                or (me_low and str(e.get("subject") or "").strip().lower() == me_low)
+            ]
+            episodes = [
+                ep for ep in episodes
+                if (str(ep.get("scope") or "session").lower() in {"group", "session"} and not str(ep.get("subject") or "").strip())
+                or (me_low and str(ep.get("subject") or "").strip().lower() == me_low)
+            ][:3]
+        else:
+            episodes = episodes[:3]
         if not entries and not episodes:
             return "目前记忆池还是空的，聊天时我会自动提炼记住，也可以用 `/remember 内容` 手动写入。"
         cat_zh = {"preference": "偏好", "trait": "特点", "event": "事件", "relationship": "关系", "fact": "记忆"}

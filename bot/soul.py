@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,21 +14,64 @@ from .memory import MemoryStore, classify_user_sentiment
 
 _LAUGH_JOKE_CUES = ("哈哈", "笑死", "xswl", "233", "草", "乐死", "绷不住", "搞笑", "离谱", "呵呵")
 _CONCRETE_SETBACK_CUES = (
-    "被领导", "被老板", "挨批", "挨骂", "挨训", "挂了", "凉了", "失恋", "分手",
-    "被裁", "白干", "白忙", "全白费", "搞砸", "挂科", "考砸", "面试凉", "苦笑", "气笑",
+    "被领导", "被老板", "挨批", "挨骂", "挨训", "失恋", "分手",
+    "被裁", "白干", "白忙", "全白费", "搞砸", "挂科", "考砸", "面试凉",
+)
+_SETBACK_PHRASE_RE = re.compile(
+    r"(?:面试凉|offer\s*凉|工作凉|项目凉|考研凉|考试挂了|科目.{0,2}挂了|补考挂了|全凉了)",
+    re.IGNORECASE,
 )
 _DISTRESSED_CUES = (
     "难受", "崩溃", "破防", "失眠", "委屈", "焦虑", "郁闷", "烦死了", "好累", "累死",
     "撑不住", "心态炸", "连跪", "连败", "掉分", "加班到", "被骂", "挂科", "考砸",
     "面试凉", "没过", "分手", "吵架", "孤单", "emo", "想哭", "头疼", "压力好大", "不想干了",
     "被领导", "被老板", "挨批", "挨训", "白干", "白忙", "全白费", "算了没啥", "算了没什么",
-    "算了不说了", "真服了", "心累", "麻了", "搞砸", "挂了", "凉了", "苦笑", "气笑", "失恋", "被裁",
+    "算了不说了", "真服了", "心累", "麻了", "搞砸", "失恋", "被裁",
 )
 _EXCITED_CUES = (
-    "上岸", "过了", "出金", "十连双金", "赢麻", "五杀", "翻盘", "拿到offer", "发工资",
-    "中奖", "太爽了", "好消息", "涨薪", "升职", "满星", "通关", "上神话", "赋能", "冲上",
+    "上岸", "出金", "十连双金", "赢麻", "五杀", "翻盘", "拿到offer", "发工资",
+    "中奖", "太爽了", "好消息", "涨薪", "升职", "满星", "通关", "上神话",
     "终于成", "终于搞定", "终于过", "总算过", "折腾了好久终于", "稳了", "拿下",
 )
+_EXPLICIT_PASS_RE = re.compile(
+    r"(?:考过了|面试过了|笔试过了|答辩过了|审核过了|四级过了|六级过了|驾照过了|过了[！!]|一把过)",
+)
+_EXCITED_NEG_PREFIXES = ("没", "没有", "未", "别", "不", "差点", "啥时候", "什么时候", "别人", "被", "被对面", "被人家")
+_DISTRESSED_NEG_PREFIXES = ("没", "不", "未", "别", "已经好")
+_NON_SELF_BLOCK_RE = re.compile(
+    r"\[(?:引用|分享卡片|微信视频号|合并转发聊天记录)[^\]]*\]",
+    re.DOTALL,
+)
+_THIRD_PARTY_TAIL_RE = re.compile(r"\[用户转发的第三方文章/视频详情.*", re.DOTALL)
+
+
+def _strip_non_self_context(text: str) -> str:
+    """剥离引用块、转发卡片、合并转发与第三方链接详情，仅保留当前发言人自己输入的正文。"""
+    s = _THIRD_PARTY_TAIL_RE.sub("", text or "")
+    s = _NON_SELF_BLOCK_RE.sub("", s)
+    return s.strip()
+
+
+def _has_valid_cue(low: str, cues: tuple[str, ...], neg_prefixes: tuple[str, ...], win: int) -> bool:
+    for cue in cues:
+        start = 0
+        while True:
+            idx = low.find(cue, start)
+            if idx < 0:
+                break
+            pre = low[max(0, idx - win) : idx]
+            if not any(n in pre for n in neg_prefixes):
+                return True
+            start = idx + len(cue)
+    return False
+
+
+def _has_valid_regex(low: str, pat: re.Pattern[str], neg_prefixes: tuple[str, ...], win: int) -> bool:
+    for m in pat.finditer(low):
+        pre = low[max(0, m.start() - win) : m.start()]
+        if not any(n in pre for n in neg_prefixes):
+            return True
+    return False
 _DEEP_TALK_CUES = (
     "你觉得", "你怎么看", "聊聊", "剧情", "结局", "意义", "人生", "音乐", "歌词",
     "还记得", "上次", "之前", "那次", "那天", "那回", "以前", "其实我", "最近在想",
@@ -107,19 +151,22 @@ class SoulTurnPlan:
 
 
 def detect_user_emotion(user_text: str) -> str:
-    """识别对方真实低落/高压倾诉（distressed）或高涨喜讯（excited）；明确受挫事件带苦笑仍判 distressed。"""
-    raw = (user_text or "").strip()
+    """识别当前发言人自身正文的低落/受挫（distressed）或喜讯（excited）；剥离引用/转发，拦截多义词与否定/被动语态。"""
+    raw = _strip_non_self_context(user_text)
     if not raw or raw.startswith("/"):
         return "neutral"
     low = raw.lower()
-    has_setback = any(c in low for c in _CONCRETE_SETBACK_CUES)
+    has_setback = _has_valid_cue(low, _CONCRETE_SETBACK_CUES, _DISTRESSED_NEG_PREFIXES, 3) or _has_valid_regex(
+        low, _SETBACK_PHRASE_RE, _DISTRESSED_NEG_PREFIXES, 3
+    )
     if has_setback:
         return "distressed"
-    if any(c in low for c in _EXCITED_CUES):
+    if _has_valid_cue(low, _EXCITED_CUES, _EXCITED_NEG_PREFIXES, 4) or _has_valid_regex(
+        low, _EXPLICIT_PASS_RE, _EXCITED_NEG_PREFIXES, 4
+    ):
         return "excited"
     has_laugh = any(c in low for c in _LAUGH_JOKE_CUES)
-    if any(c in low for c in _DISTRESSED_CUES):
-        # 纯玩梗大笑（如「气死我了哈哈哈」「笑死我了破防」）且无具体受挫事件才豁免
+    if _has_valid_cue(low, _DISTRESSED_CUES, _DISTRESSED_NEG_PREFIXES, 3):
         if has_laugh and len(raw) < 28:
             return "neutral"
         return "distressed"

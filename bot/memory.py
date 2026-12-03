@@ -530,10 +530,17 @@ class MemoryStore:
             if not rows:
                 return []
 
+            q_low = (query or "").lower()
+            subj_low = subj.lower()
             q_words, q_bigrams = _extract_features(query or "")
             q_chars = {ch for ch in (query or "") if ch.strip()}
             scored: list[tuple[float, float, sqlite3.Row]] = []
             for r in rows:
+                r_subj = str(r["subject"] or "").strip()
+                r_subj_low = r_subj.lower()
+                if is_group and str(r["scope"] or "").lower() == "user" and r_subj_low:
+                    if r_subj_low != subj_low and r_subj_low not in q_low:
+                        continue
                 fact_txt = str(r["fact"] or "")
                 f_words, f_bigrams = _extract_features(fact_txt)
                 rel = len(q_words & f_words) * 2.5 + len(q_bigrams & f_bigrams) * 1.5
@@ -1423,6 +1430,8 @@ class MemoryStore:
         if sc not in {"user", "group", "session"}:
             sc = "session"
         subj = (subject or "").strip()[:40]
+        if sc == "user" and not subj:
+            return 0
         subj_low = subj.lower()
         with self._lock, self._connect() as conn:
             same_day = conn.execute(
@@ -1591,7 +1600,18 @@ class MemoryStore:
             if not scored:
                 return []
             scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-            picked = [r for _, _, r in scored[: max(1, int(limit))]]
+            picked: list[dict[str, Any]] = []
+            max_pick = max(1, int(limit))
+            for _, _, cand in scored:
+                c_txt = f"{cand['title']} {cand['narrative']}"
+                if any(
+                    self._bigram_similarity(c_txt, f"{ex['title']} {ex['narrative']}") >= 0.60
+                    for ex in picked
+                ):
+                    continue
+                picked.append(cand)
+                if len(picked) >= max_pick:
+                    break
             for r in picked:
                 conn.execute(
                     "UPDATE episodic_memories SET last_recalled_at = ?, hit_count = hit_count + 1 WHERE id = ?",

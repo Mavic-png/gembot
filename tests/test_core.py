@@ -2405,7 +2405,7 @@ class TestCore(unittest.TestCase):
         self.assertIsNone(parse_sing_request("昨晚去KTV唱歌了"))
         self.assertIsNone(parse_sing_request("别唱了吵死了"))
 
-        # 2. 男原唱优先选女声翻唱，女原唱保留原唱
+        # 2. 男原唱优先选女声翻唱，女原唱保留原唱（含粤语男歌手周柏豪）
         male_orig = [{"bvid": "BV1MALE00001", "title": "《晴天》- 周杰伦 无损纯享", "author": "音乐馆", "duration": 270, "play": 3500000}]
         fem_covs = [
             {"bvid": "BV1MALE00001", "title": "《晴天》- 周杰伦 无损纯享", "author": "音乐馆", "duration": 270, "play": 3500000},
@@ -2414,6 +2414,12 @@ class TestCore(unittest.TestCase):
         picked_m = select_bili_song_candidates("晴天", male_orig, fem_covs)
         self.assertEqual(picked_m[0]["bvid"], "BV1FEMC00002")
         self.assertEqual(picked_m[0]["pick_kind"], "female_cover")
+
+        pakho_orig = [{"bvid": "BV18G41137Kn", "title": "【8K/Hi-Res】周柏豪《宏愿》", "author": "音乐宝藏库", "duration": 301, "play": 62276}]
+        pakho_fem = [{"bvid": "BV1WBDDYmEga", "title": "明知怀旧换不到勇气｜女声翻唱周柏豪的《宏愿》～", "author": "暮玖璃", "duration": 110, "play": 73}]
+        picked_pk = select_bili_song_candidates("周柏豪 宏愿", pakho_orig, pakho_fem)
+        self.assertEqual(picked_pk[0]["bvid"], "BV1WBDDYmEga")
+        self.assertEqual(picked_pk[0]["pick_kind"], "female_cover")
 
         fem_orig = [{"bvid": "BV1FEMO00003", "title": "《恋爱循环》花泽香菜 官方纯享", "author": "官方", "duration": 250, "play": 2000000}]
         picked_f = select_bili_song_candidates("恋爱循环", fem_orig, fem_covs)

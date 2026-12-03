@@ -350,8 +350,14 @@ class VoicePipeline:
                 "rvc_enabled": bool(conf.get("rvc_enabled", True)),
                 "rvc_pitch": int(conf.get("rvc_pitch", 0) if rvc_pitch is None else rvc_pitch),
                 "rvc_model": rvc_model,
+                "rvc_rms_mix": float(conf.get("rvc_rms_mix", 0.25)),
+                "rvc_protect": float(conf.get("rvc_protect", 0.45)),
+                "rvc_deesser": float(conf.get("rvc_deesser", 0.25)),
+                "rvc_filter_radius": int(conf.get("rvc_filter_radius", 1)),
                 "convert_to_mp3": bool(conf.get("convert_to_mp3", True)),
             }
+            if conf.get("breeze_cfg_scale") is not None:
+                gw_payload["cfg_scale"] = float(conf["breeze_cfg_scale"])
             async with httpx.AsyncClient(timeout=150.0, trust_env=False) as client:
                 resp = await client.post(url, json=gw_payload, headers=headers)
                 resp.raise_for_status()
@@ -373,6 +379,8 @@ class VoicePipeline:
                 "voice": str(conf.get("voice") or "dafeiyu"),
                 "response_format": str(conf.get("response_format") or "wav"),
                 "instructions": instruction,
+                "cfg_scale": float(conf.get("breeze_cfg_scale", 1.8)),
+                "seed": random.randint(1, 2_000_000),
             }
 
         async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
@@ -399,8 +407,15 @@ class VoicePipeline:
         if not url:
             return wav_bytes
         pitch = int(conf.get("rvc_pitch", 0) if rvc_pitch is None else rvc_pitch)
+        rms_mix = float(conf.get("rvc_rms_mix", 0.25))
+        protect = float(conf.get("rvc_protect", 0.45))
+        deesser = float(conf.get("rvc_deesser", 0.25))
+        filter_radius = int(conf.get("rvc_filter_radius", 1))
         sep = "&" if "?" in url else "?"
-        target = f"{url}{sep}pitch={pitch}"
+        target = (
+            f"{url}{sep}pitch={pitch}"
+            f"&rms_mix={rms_mix:.2f}&protect={protect:.2f}&deesser={deesser:.2f}&filter_radius={filter_radius}"
+        )
         if rvc_model:
             from urllib.parse import quote
 

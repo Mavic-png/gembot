@@ -945,13 +945,49 @@ def _polish_voice_bubble_wav(wav_bytes: bytes) -> bytes:
         return wav_bytes
 
 
+def _pick_breeze_cfg_scale(instruction: str, explicit: object = None) -> float:
+    """为 Breeze-TTS-2 选定自然的情绪引导强度（默认 1.0 等于无引导、朗读发平）。"""
+    if explicit is not None and str(explicit).strip() != "":
+        try:
+            v = float(explicit)
+            if v > 0:
+                return round(max(1.0, min(4.0, v)), 2)
+        except Exception:
+            pass
+    ins = (instruction or "").strip()
+    if not ins:
+        return 1.5
+    if any(k in ins for k in ("炸毛", "撒娇", "开心", "活泼", "笑意", "俏皮", "得意", "眉飞色舞")):
+        return 1.9
+    if any(k in ins for k in ("温柔", "疲惫", "犯困", "慵懒", "轻声", "倦意")):
+        return 1.6
+    return 1.8
+
+
+def _ensure_tts_terminal_punct(text: str) -> str:
+    """补齐聊天口语缺失的句末标点，避免 TTS 读到结尾缺乏自然收尾语调。"""
+    s = (text or "").strip()
+    if len(s) < 6 or s[-1] in "。！？!?…~～":
+        return s
+    q_cues = ("怎么", "干嘛", "干啥", "为啥", "什么", "几点", "哪", "是不是", "有没有", "能不能", "好不好", "对不对", "还不错")
+    if s.endswith(("吗", "么", "呢", "啥", "谁", "咋")) or (s.endswith(("吧", "嘛", "呀", "啊")) and any(q in s for q in q_cues)):
+        return s + "？"
+    return s + "。"
+
+
 def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, float]:
+    import random
+    from urllib.parse import urlencode
     from bot.voice.pipeline import clean_text_for_tts
 
     raw_text = str(req_obj.get("text") or "").strip()
     if not raw_text:
         raise ValueError("empty text")
-    text = clean_text_for_tts(raw_text) or raw_text
+    text = _ensure_tts_terminal_punct(clean_text_for_tts(raw_text) or raw_text)
+    instruction = str(req_obj.get("instruction") or "").strip()
+    cfg_scale = _pick_breeze_cfg_scale(instruction, req_obj.get("cfg_scale"))
+    seed_raw = req_obj.get("seed")
+    seed = int(seed_raw) if (seed_raw is not None and str(seed_raw).strip().lstrip("-").isdigit()) else random.randint(1, 2_000_000)
     if callable(on_progress):
         on_progress(18, "Breeze TTS 文本转语音")
     breeze_body = json.dumps(
@@ -960,7 +996,9 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
             "input": text,
             "voice": str(req_obj.get("voice") or "dafeiyu"),
             "response_format": "wav",
-            "instructions": str(req_obj.get("instruction") or ""),
+            "instructions": instruction,
+            "cfg_scale": cfg_scale,
+            "seed": seed,
         }
     ).encode("utf-8")
 
@@ -980,11 +1018,20 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
             on_progress(62, "RVC 声线转换")
         pitch = int(req_obj.get("rvc_pitch") or 0)
         rvc_model = str(req_obj.get("rvc_model") or "").strip()
-        rvc_url = f"{RVC_URL}?pitch={pitch}"
+        rms_mix = float(req_obj.get("rvc_rms_mix") if req_obj.get("rvc_rms_mix") is not None else 0.25)
+        protect = float(req_obj.get("rvc_protect") if req_obj.get("rvc_protect") is not None else 0.45)
+        deesser = float(req_obj.get("rvc_deesser") if req_obj.get("rvc_deesser") is not None else 0.25)
+        filter_radius = int(req_obj.get("rvc_filter_radius") if req_obj.get("rvc_filter_radius") is not None else 1)
+        params: dict[str, str] = {
+            "pitch": str(pitch),
+            "rms_mix": f"{max(0.0, min(1.0, rms_mix)):.2f}",
+            "protect": f"{max(0.0, min(0.5, protect)):.2f}",
+            "deesser": f"{max(0.0, min(1.0, deesser)):.2f}",
+            "filter_radius": str(max(0, min(7, filter_radius))),
+        }
         if rvc_model:
-            from urllib.parse import quote
-
-            rvc_url += f"&model={quote(rvc_model)}"
+            params["model"] = rvc_model
+        rvc_url = f"{RVC_URL}?{urlencode(params)}"
         try:
             wav = _http_post(rvc_url, wav, "application/octet-stream")
         except Exception:

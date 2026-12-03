@@ -260,8 +260,8 @@ class TestCore(unittest.TestCase):
         self.assertEqual(VoicePipeline.detect_timbre_request("甜美一点说话", vconf), "甜美")
         # 情绪优先于音色默认语气；无情绪标签或当轮显式点名音色时走音色基准语气
         self.assertIn("炸毛", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔"))
-        self.assertIn("温柔平和", VoicePipeline.pick_tone_instruction(None, vconf, preferred_tone="温柔"))
-        self.assertIn("温柔平和", VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔", force_preferred=True))
+        self.assertEqual(VoicePipeline.pick_tone_instruction(None, vconf, preferred_tone="温柔"), vconf["tones"]["温柔"])
+        self.assertEqual(VoicePipeline.pick_tone_instruction("angry", vconf, preferred_tone="温柔", force_preferred=True), vconf["tones"]["温柔"])
         # 自动兜底情绪推断：深夜 -> 疲惫、高怒气/💢 -> 炸毛、>< -> 撒娇
         self.assertEqual(VoicePipeline.infer_fallback_mood("嗯嗯知道了", deep_night=True), "sad")
         self.assertEqual(VoicePipeline.infer_fallback_mood("懒得理你", anger=4.2), "angry")
@@ -3165,6 +3165,22 @@ class TestCore(unittest.TestCase):
             # 若 vmware-vmx.exe 已退出（残留 .lck）仍判定未运行
             with _mock.patch.object(control_ops, "has_process_name", return_value=False):
                 self.assertFalse(control_ops.is_vm_running(str(vmx)))
+
+    def test_gateway_voice_naturalness_helpers(self) -> None:
+        from bot.voice.gateway import _ensure_tts_terminal_punct, _pick_breeze_cfg_scale
+
+        # 1. 情绪引导强度：默认不落回 1.0 无引导，强情绪更高、柔和情绪更克制
+        self.assertGreater(_pick_breeze_cfg_scale("像熟人聊天一样轻快笑意"), 1.7)
+        self.assertGreater(_pick_breeze_cfg_scale("自然亲切地贴近轻声聊天，温柔"), 1.4)
+        self.assertLess(_pick_breeze_cfg_scale("自然亲切温柔轻声"), _pick_breeze_cfg_scale("气鼓鼓炸毛傲娇"))
+        self.assertEqual(_pick_breeze_cfg_scale("任意", explicit=2.2), 2.2)
+
+        # 2. 句末标点补齐：疑问语气补 ？，陈述语气补 。，已有标点/极短词不乱补
+        self.assertEqual(_ensure_tts_terminal_punct("你今天吃过饭了吗"), "你今天吃过饭了吗？")
+        self.assertEqual(_ensure_tts_terminal_punct("你这会儿在干嘛呢"), "你这会儿在干嘛呢？")
+        self.assertEqual(_ensure_tts_terminal_punct("刚泡了杯冰美式续命"), "刚泡了杯冰美式续命。")
+        self.assertEqual(_ensure_tts_terminal_punct("好耶！"), "好耶！")
+        self.assertEqual(_ensure_tts_terminal_punct("行吧"), "行吧")
 
 
 if __name__ == "__main__":

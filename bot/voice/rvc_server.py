@@ -152,6 +152,7 @@ def convert(
     deesser: float | None = None,
     rms_mix: float = 1.0,
     protect: float = 0.33,
+    filter_radius: int = 3,
 ) -> bytes:
     import numpy as np, soundfile as sf
 
@@ -159,6 +160,7 @@ def convert(
     audio_16k = decode_wav_to_16k(wav_bytes)
     rm = max(0.0, min(1.0, float(rms_mix)))
     pr = max(0.0, min(0.5, float(protect)))
+    fr = max(0, min(7, int(filter_radius)))
     with LOCK:
         switch_weight_locked(target)
         audio_opt = VC.pipeline.pipeline(
@@ -173,7 +175,7 @@ def convert(
             "",
             DEFAULT_INDEX_RATE if CURRENT_INDEX_BUNDLE is not None else 0.0,
             VC.if_f0,
-            3,
+            fr,
             VC.tgt_sr,
             0,
             rm,
@@ -376,9 +378,19 @@ class Handler(BaseHTTPRequestHandler):
             ds = float(ds_raw) if ds_raw else None
             rm_raw = (qs.get("rms_mix") or [""])[0]
             pr_raw = (qs.get("protect") or [""])[0]
+            fr_raw = (qs.get("filter_radius") or [""])[0]
             rm = float(rm_raw) if rm_raw else 1.0
             pr = float(pr_raw) if pr_raw else 0.33
-            out = convert(data, pitch, model_name=model_name, deesser=ds, rms_mix=rm, protect=pr)
+            fr = int(fr_raw) if fr_raw else 3
+            out = convert(
+                data,
+                pitch,
+                model_name=model_name,
+                deesser=ds,
+                rms_mix=rm,
+                protect=pr,
+                filter_radius=fr,
+            )
             self._send(200, out, "audio/wav")
         except Exception as exc:
             self._send(500, str(exc).encode("utf-8"), "text/plain; charset=utf-8")

@@ -83,6 +83,24 @@ class MemeManager:
                 catalog[sub.name] = files
         return catalog
 
+    _CATEGORY_DESC = {
+        "angry": "气鼓鼓/炸毛吐槽",
+        "coding": "写代码/修bug/肝电脑",
+        "comfort": "温柔安慰/摸摸心疼",
+        "disdain": "嫌弃/无语/翻白眼",
+        "happy": "开心/大笑/元气",
+        "lazy": "犯困/躺平/摆烂",
+        "shy": "害羞/嘴硬/不好意思",
+        "smug": "小得意/看热闹/嚣张",
+        "collected": "收藏的通用群聊搞笑图",
+        "val_aim": "瓦洛兰特马枪/瞄着不中",
+        "val_brush": "瓦洛兰特B通压了/RushB",
+        "val_champ": "瓦洛兰特老子是冠军",
+        "val_flash": "瓦洛兰特吃闪/康哥闪",
+        "val_kskbl": "瓦洛兰特kskbl/康神开播",
+        "val_sleep": "熬夜排位/赢一把就睡",
+    }
+
     def build_prompt_hint(self, session_id: str) -> str:
         settings = self.load_settings()
         if not self.is_enabled(session_id, settings):
@@ -90,7 +108,10 @@ class MemeManager:
         catalog = self.scan_catalog(settings)
         if not catalog:
             return ""
-        cats = "、".join(catalog.keys())
+        cats = "、".join(
+            f"{k}({self._CATEGORY_DESC[k.lower()]})" if k.lower() in self._CATEGORY_DESC else k
+            for k in catalog.keys()
+        )
         return (
             "## 表情包（可选）\n"
             f"当前可用表情包分类：{cats}。\n"

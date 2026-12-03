@@ -63,13 +63,13 @@ def record_and_send_wav(wav_path: Path, hotkey: str = "ralt") -> bool:
 
     abs_wav = str(Path(wav_path).resolve())
     vk, scan, ext = _HOTKEY_MAP.get((hotkey or "ralt").lower(), _HOTKEY_MAP["ralt"])
-    time.sleep(0.25)
+    time.sleep(0.20)
     _send_key_event(vk, scan, ext, key_up=False)
     try:
-        time.sleep(0.45)
+        time.sleep(0.30)
         winsound.PlaySound(abs_wav, winsound.SND_FILENAME)
-        time.sleep(0.35)
+        time.sleep(0.25)
     finally:
         _send_key_event(vk, scan, ext, key_up=True)
-    time.sleep(0.6)
+    time.sleep(0.50)
     return True

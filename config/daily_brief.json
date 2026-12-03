@@ -2,6 +2,8 @@
   "group_newspaper_enabled": true,
   "group_newspaper_hour": 23,
   "group_newspaper_min_msgs": 8,
+  "jitter_minutes": 18,
+  "avoid_busy_minutes": 6,
   "weather_enabled": true,
   "weather_city": "",
   "weather_session_id": "",

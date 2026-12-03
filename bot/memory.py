@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import datetime
 import json
 import re
 import sqlite3
@@ -14,8 +15,78 @@ from .models import ChatMessage
 
 _WORD_RE = re.compile(r"[a-z0-9_]{2,}")
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
-_INSULT_WORDS = ("傻猫", "闭嘴", "滚", "真蠢", "弱智", "垃圾", "菜狗", "破ai", "好丑", "烦死了", "废物", "有病", "脑残", "狗叫")
-_PRAISE_WORDS = ("对不起", "抱歉", "别生气", "消消气", "哄哄", "可爱", "超棒", "好厉害", "喜欢你", "辛苦啦", "摸摸", "最好了", "爱你", "对不住")
+_CLAUSE_SPLIT_RE = re.compile(r"[，,。！？!?\n；;]+")
+_DIRECT_BOT_INSULTS = ("傻猫", "笨猫", "破ai", "垃圾ai", "蠢ai", "人工智障", "弱智ai", "死机器人")
+_INSULT_WORDS = ("傻猫", "闭嘴", "滚", "真蠢", "弱智", "垃圾", "菜狗", "破ai", "好丑", "烦死了", "废物", "有病", "脑残", "狗叫", "傻逼")
+_VENT_ONLY_WITHOUT_TARGET = ("烦死了",)
+_SOFT_VENT_INSULTS = ("菜狗", "垃圾", "废物", "脑残", "有病", "狗叫")
+_BOT_TARGET_CUES = ("你", "氢基米", "基米", "米米", "傻猫", "笨猫", "ai", "机器人")
+_OTHER_OR_SELF_CUES = (
+    "我真", "我是", "我好", "我太", "我像", "打得像", "菜得像", "自己真", "气死我",
+    "队友", "对面", "敌方", "打野", "射手", "辅助", "上单", "中单",
+    "老板", "甲方", "领导", "同事", "老师", "室友", "路人", "匹配",
+    "这游戏", "破游戏", "这破", "这把", "这局", "排位", "系统", "电脑", "手机",
+    "网络", "天气", "快递", "外卖", "他", "她", "它", "他们", "那人", "那家伙", "那货",
+    "bug", "报错", "代码",
+)
+_PRAISE_WORDS = ("对不起", "抱歉", "别生气", "消消气", "哄哄", "可爱", "超棒", "好厉害", "喜欢你", "辛苦啦", "辛苦了", "摸摸", "最好了", "爱你", "对不住")
+_THIRD_PARTY_PRAISE_CUES = ("他", "她", "它", "这猫", "这狗", "小猫", "小狗", "这图", "这张", "视频", "角色", "立绘", "这首", "人家")
+
+
+def _last_cue_pos(text: str, cues: tuple[str, ...]) -> int:
+    best = -1
+    for c in cues:
+        pos = text.rfind(c)
+        if pos > best:
+            best = pos
+    return best
+
+
+def classify_user_sentiment(user_text: str) -> str:
+    """区分针对氢基米的挑衅/夸哄，还是日常自嘲与吐槽队友/游戏/工作，返回 'insult' | 'praise' | 'neutral'。"""
+    low = (user_text or "").strip().lower()
+    if not low:
+        return "neutral"
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(low) if c.strip()] or [low]
+    whole_has_bot = any(t in low for t in _BOT_TARGET_CUES)
+    whole_has_other = any(o in low for o in _OTHER_OR_SELF_CUES)
+
+    for cl in clauses:
+        if any(w in cl for w in _DIRECT_BOT_INSULTS):
+            return "insult"
+        cl_bot = any(t in cl for t in _BOT_TARGET_CUES)
+        cl_other = any(o in cl for o in _OTHER_OR_SELF_CUES)
+        for w in _INSULT_WORDS:
+            idx = cl.find(w)
+            if idx < 0:
+                continue
+            prefix = cl[:idx]
+            bot_pos = _last_cue_pos(prefix, _BOT_TARGET_CUES)
+            other_pos = _last_cue_pos(prefix, _OTHER_OR_SELF_CUES)
+            if other_pos > bot_pos:
+                continue
+            if w in _VENT_ONLY_WITHOUT_TARGET and not cl_bot:
+                continue
+            if (cl_other or whole_has_other) and not (cl_bot or whole_has_bot):
+                continue
+            if w in _SOFT_VENT_INSULTS and not cl_bot and len(cl) > 6:
+                continue
+            return "insult"
+
+    for cl in clauses:
+        cl_bot = any(t in cl for t in _BOT_TARGET_CUES)
+        cl_tp = any(tp in cl for tp in _THIRD_PARTY_PRAISE_CUES)
+        for w in _PRAISE_WORDS:
+            idx = cl.find(w)
+            if idx < 0:
+                continue
+            prefix = cl[:idx]
+            bot_pos = _last_cue_pos(prefix, _BOT_TARGET_CUES)
+            tp_pos = _last_cue_pos(prefix, _THIRD_PARTY_PRAISE_CUES)
+            if tp_pos > bot_pos or (cl_tp and not cl_bot):
+                continue
+            return "praise"
+    return "neutral"
 
 
 def _extract_features(text: str) -> tuple[set[str], set[str]]:
@@ -212,6 +283,8 @@ class MemoryStore:
                 ("ai_profile", "TEXT NOT NULL DEFAULT ''"),
                 ("ai_tags", "TEXT NOT NULL DEFAULT '[]'"),
                 ("ai_updated_at", "REAL NOT NULL DEFAULT 0"),
+                ("chat_gain_date", "TEXT NOT NULL DEFAULT ''"),
+                ("chat_gain_today", "INTEGER NOT NULL DEFAULT 0"),
             ]
             for col_name, col_def in rel_migrations:
                 if col_name not in rel_cols:
@@ -585,51 +658,67 @@ class MemoryStore:
     ) -> dict[str, Any]:
         subj = (subject or session_id or "对方").strip()
         now = now_ts if now_ts is not None else time.time()
+        day_str = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d")
         st = self.get_relationship_state(session_id, subj, now_ts=now)
         aff = int(st["affinity"])
         anger = float(st["anger"])
         mood = str(st["mood"])
         last_event = str(st["last_event"])
 
-        low = (user_text or "").lower()
-        insulted = any(w in low for w in _INSULT_WORDS)
-        praised = any(w in low for w in _PRAISE_WORDS)
-        if insulted:
-            anger = min(10.0, anger + 3.5)
-            aff = max(0, aff - 3)
-            mood = "angry"
-            last_event = f"刚被挑衅/骂了（{user_text.strip()[:24]}）"
-        elif praised:
-            anger = max(0.0, anger - 3.5)
-            aff = min(100, aff + 3)
-            mood = "shy" if aff >= 65 else "happy"
-            last_event = "对方刚才哄了你或夸了你"
-        else:
-            anger = max(0.0, anger - 1.0)
-            aff = min(100, aff + 1)
-            if reply_mood in {"happy", "shy", "tender", "cold", "sad"}:
-                mood = reply_mood
-            elif anger <= 0.5:
-                mood = "neutral"
-        if reply_mood == "angry" and not praised:
-            anger = min(10.0, anger + 1.0)
-            mood = "angry"
-        elif reply_mood in {"shy", "tender", "happy"}:
-            anger = max(0.0, anger - 1.0)
-
         with self._lock, self._connect() as conn:
+            grow = conn.execute(
+                "SELECT chat_gain_date, chat_gain_today FROM relationship_state WHERE session_id = ? AND subject = ?",
+                (session_id, subj),
+            ).fetchone()
+            prev_day = str(grow["chat_gain_date"] or "") if grow else ""
+            gain_today = int(grow["chat_gain_today"] or 0) if (grow and prev_day == day_str) else 0
+
+            sentiment = classify_user_sentiment(user_text)
+            if sentiment == "insult":
+                anger = min(10.0, anger + 3.5)
+                aff = max(0, aff - 3)
+                mood = "angry"
+                last_event = f"刚被挑衅/骂了（{user_text.strip()[:24]}）"
+            elif sentiment == "praise":
+                anger = max(0.0, anger - 3.5)
+                if gain_today < 6:
+                    delta = min(3, 6 - gain_today)
+                    aff = min(100, aff + delta)
+                    gain_today += delta
+                mood = "shy" if aff >= 65 else "happy"
+                last_event = "对方刚才哄了你或夸了你"
+            else:
+                anger = max(0.0, anger - 1.0)
+                if len((user_text or "").strip()) >= 4 and gain_today < 3:
+                    aff = min(100, aff + 1)
+                    gain_today += 1
+                if reply_mood in {"happy", "shy", "tender", "cold", "sad"}:
+                    mood = reply_mood
+                elif anger <= 0.5:
+                    mood = "neutral"
+            if reply_mood == "angry" and sentiment != "praise":
+                anger = min(10.0, anger + 1.0)
+                mood = "angry"
+            elif reply_mood in {"shy", "tender", "happy"}:
+                anger = max(0.0, anger - 1.0)
+
             conn.execute(
                 """
-                INSERT INTO relationship_state(session_id, subject, affinity, anger, mood, last_event, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO relationship_state(
+                    session_id, subject, affinity, anger, mood, last_event, updated_at,
+                    chat_gain_date, chat_gain_today
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id, subject) DO UPDATE SET
                     affinity = excluded.affinity,
                     anger = excluded.anger,
                     mood = excluded.mood,
                     last_event = excluded.last_event,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    chat_gain_date = excluded.chat_gain_date,
+                    chat_gain_today = excluded.chat_gain_today
                 """,
-                (session_id, subj, aff, round(anger, 2), mood, last_event, now),
+                (session_id, subj, aff, round(anger, 2), mood, last_event, now, day_str, gain_today),
             )
         return self.get_relationship_state(session_id, subj, now_ts=now)
 
@@ -1081,3 +1170,68 @@ class MemoryStore:
                 (since_ts, max(1, min_msgs)),
             ).fetchall()
         return [str(r["session_id"]) for r in rows]
+
+    def get_last_chat_activity_ts(self, session_id: str) -> float:
+        """查询该会话最近一次真实发言时间戳（合并 group_log、messages 与 session_meta），用于避让热聊。"""
+        sid = (session_id or "").strip()
+        if not sid:
+            return 0.0
+        with self._lock, self._connect() as conn:
+            r1 = conn.execute("SELECT MAX(created_at) FROM group_log WHERE session_id = ?", (sid,)).fetchone()
+            r2 = conn.execute("SELECT MAX(created_at) FROM messages WHERE session_id = ?", (sid,)).fetchone()
+            r3 = conn.execute("SELECT last_user_at FROM session_meta WHERE session_id = ?", (sid,)).fetchone()
+        vals = [
+            float(r1[0] or 0.0) if r1 else 0.0,
+            float(r2[0] or 0.0) if r2 else 0.0,
+            float(r3[0] or 0.0) if r3 else 0.0,
+        ]
+        return max(vals)
+
+    def get_recent_followup_events(
+        self,
+        session_id: str,
+        *,
+        sender_name: str = "",
+        is_group: bool = False,
+        now_ts: float | None = None,
+        min_age_hours: float = 12.0,
+        max_age_days: float = 5.0,
+        limit: int = 2,
+    ) -> list[dict[str, Any]]:
+        """召回 12 小时~5 天内尚未跟进关心过的近期事件记忆（严格隔离私聊隐私，避免反复追问同一件事）。"""
+        now = now_ts if now_ts is not None else time.time()
+        lo_ts = now - max_age_days * 86400.0
+        hi_ts = now - min_age_hours * 3600.0
+        subj = (sender_name or "").strip()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, subject, scope, fact, importance, updated_at
+                FROM memories
+                WHERE session_id = ? AND category = 'event' AND updated_at BETWEEN ? AND ?
+                ORDER BY importance DESC, updated_at DESC LIMIT 12
+                """,
+                (session_id, lo_ts, hi_ts),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                mid = int(r["id"])
+                if conn.execute("SELECT 1 FROM kv_state WHERE k = ?", (f"event_followed:{mid}",)).fetchone():
+                    continue
+                r_subj = str(r["subject"] or "").strip()
+                if is_group and subj and r_subj and r_subj != subj and str(r["scope"] or "") != "group":
+                    continue
+                out.append({
+                    "id": mid,
+                    "subject": r_subj,
+                    "fact": str(r["fact"] or "").strip(),
+                    "updated_at": float(r["updated_at"] or 0.0),
+                    "date_str": datetime.datetime.fromtimestamp(float(r["updated_at"] or now)).strftime("%m-%d"),
+                })
+                if len(out) >= max(1, limit):
+                    break
+            return out
+
+    def mark_event_followed(self, mem_id: int, *, now_ts: float | None = None) -> None:
+        ts = now_ts if now_ts is not None else time.time()
+        self.set_kv(f"event_followed:{int(mem_id)}", f"{ts:.0f}")

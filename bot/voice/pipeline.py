@@ -21,20 +21,66 @@ _HEX_SEQ_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}\s+){3,}[0-9A-Fa-f]{2}\b")
 _KAOMOJI_RE = re.compile(r"(?:><|-_-|T_T|\^_\^|\^o\^|QAQ|Orz|o_o|O_O|>_<)", re.IGNORECASE)
 _EMOJI_RE = re.compile(r"[\U00010000-\U0010ffff\u2600-\u27bf]")
 _MD_RE = re.compile(r"[`*_#>]+")
+_HHH_RE = re.compile(r"(?<![A-Za-z])h{3,}(?![A-Za-z])", re.IGNORECASE)
+_LAUGH_233_RE = re.compile(r"(?<!\d)233{2,}(?!\d)")
+_SIX66_RE = re.compile(r"(?<!\d)666+(?!\d)")
+_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)%")
+_CLOCK_RE = re.compile(r"(?<!\d)([01]?\d|2[0-4])[:：]([0-5]\d)(?!\d)")
+_HA_RUN_RE = re.compile(r"哈{5,}")
 _TEXT_ONLY_HINTS = (
     "排轴", "配队", "攻略", "手法", "教程", "代码", "报错", "怎么配", "词条", "圣遗物",
 )
+_EXPLICIT_TIMBRE_TOKENS = ("音", "声", "换", "恢复", "轻声说", "哄哄我")
+_TIMBRE_SWITCH_VERBS = (
+    "换", "切", "用", "变", "改", "模仿", "学一下", "学学", "调成", "调回",
+    "恢复", "来段", "来个", "发段", "发个", "配音",
+)
+_TIMBRE_VOICE_CUES = _TIMBRE_SWITCH_VERBS + (
+    "声音", "音色", "声线", "语音", "说话", "讲", "念", "读", "模式", "听听",
+    "唱给我", "唱首", "唱一首",
+)
+_TIMBRE_ADJ_CUES = _TIMBRE_VOICE_CUES + ("聊", "语气", "试试", "能不能", "可以", "请", "给我")
+_TIMBRE_THIRD_PARTY_CUES = (
+    "他", "她", "它", "这图", "这张", "视频", "这歌", "这首", "刷到", "看到",
+    "像个", "不就是", "这不是", "这不",
+)
+_TIMBRE_NEG_WORDS = ("别", "不要", "不用", "别用", "取消", "关掉", "不是", "不想", "讨厌", "换掉")
+
+
+def _replace_clock(match: re.Match[str]) -> str:
+    h, m = match.group(1), match.group(2)
+    return f"{int(h)}点整" if m == "00" else f"{int(h)}点{m}"
 
 
 def clean_text_for_tts(text: str) -> str:
-    """清洗待朗读文本：去掉颜文字、emoji、网址、十六进制串与 Markdown 符号。"""
+    """清洗并口语化待朗读文本：去颜文字/emoji/网址，保留句号与自然换气停顿，转写常见网语和符号。"""
     s = _URL_RE.sub("", text or "")
     s = _HEX_SEQ_RE.sub("", s)
     s = _KAOMOJI_RE.sub("", s)
     s = _EMOJI_RE.sub("", s)
     s = _MD_RE.sub("", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
+    # 换行转为自然停顿，避免多行连读成一口气
+    s = re.sub(r"(?<![。！？!?，,;；…\s])\r?\n+", "，", s)
+    s = re.sub(r"\r?\n+", " ", s)
+    # 常见微信网语/数字/时间口语化，防止 TTS 机械念字母或吞符号
+    s = _HHH_RE.sub("哈哈哈", s)
+    s = _LAUGH_233_RE.sub("哈哈哈哈", s)
+    s = _SIX66_RE.sub("六六六", s)
+    s = re.sub(r"(?<![A-Za-z])xswl(?![A-Za-z])", "笑死我了", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?<![A-Za-z])yyds(?![A-Za-z])", "永远的神", s, flags=re.IGNORECASE)
+    s = _PCT_RE.sub(r"百分之\1", s)
+    s = _CLOCK_RE.sub(_replace_clock, s)
+    s = _HA_RUN_RE.sub("哈哈哈哈", s)
+    # 波浪号与省略号：句中转短停顿，句尾清掉免得尾音发飘
+    s = re.sub(r"(?:……|\.{3,}|[~～]+)(?=\s*[\u4e00-\u9fffA-Za-z0-9])", "，", s)
+    s = re.sub(r"[~～]+$", "", s)
+    s = re.sub(r"[ \t]+", " ", s).strip()
+    # 微信日常常用空格分句，中文之间空格转逗号保证 Breeze TTS 自然换气
+    s = re.sub(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])", "，", s)
+    s = re.sub(r"(?<=[。！？!?，,;；]) (?=[\u4e00-\u9fff])", "", s)
+    s = re.sub(r"[，,]{2,}", "，", s)
+    s = re.sub(r"([。！？!?])[，,]+", r"\1", s)
+    return s.strip(" ，,")
 
 
 def _find_ffmpeg() -> str | None:
@@ -92,7 +138,10 @@ class VoicePipeline:
         text = (user_text or "").strip().lower()
         if not text:
             return None
-        negs = ("别", "不要", "不用", "别用", "取消", "关掉", "不是", "不想", "讨厌", "换掉")
+        has_switch_verb = any(c in text for c in _TIMBRE_SWITCH_VERBS)
+        has_voice_cue = any(c in text for c in _TIMBRE_VOICE_CUES)
+        has_adj_cue = any(c in text for c in _TIMBRE_ADJ_CUES)
+        compact = re.sub(r"[\s，,。！？!?~～]+", "", text)
         profiles: dict[str, Any] = conf.get("timbre_profiles") or {}
         for name, spec in profiles.items():
             if not isinstance(spec, dict):
@@ -107,10 +156,28 @@ class VoicePipeline:
                 if idx < 0:
                     continue
                 clause_start = max((text.rfind(p, 0, idx) for p in "，,。！？!?；;"), default=-1) + 1
+                clause_end_cands = [p for p in (text.find(ch, idx + len(k)) for ch in "，,。！？!?；;") if p >= 0]
+                clause_end = min(clause_end_cands) if clause_end_cands else len(text)
+                clause = text[clause_start:clause_end]
                 prefix = text[max(clause_start, idx - 6) : idx]
-                if any(neg in prefix for neg in negs):
+                if any(neg in prefix for neg in _TIMBRE_NEG_WORDS):
                     negated = True
                     break
+                # 防止“好温柔一点都不凶”“可爱一点也不像”把“一点都不”截断成音色关键词
+                suffix = text[idx + len(k) :]
+                if k.endswith(("一点", "点")) and suffix.startswith(("都不", "也没", "也没有", "都")):
+                    continue
+                # 谈论第三方角色/别人声音（如“这不丑企鹅吗”“她御姐音真好听”）且无显式切换动词时跳过
+                if any(tp in clause for tp in _TIMBRE_THIRD_PARTY_CUES) and not has_switch_verb:
+                    continue
+                # “低音”常出现在耳机/音乐讨论中，必须配合显式切换或说话意图才切音色
+                is_explicit_kw = (k != "低音") and any(tok in k for tok in _EXPLICIT_TIMBRE_TOKENS)
+                if not is_explicit_kw:
+                    if k.endswith(("一点", "点")):
+                        if not (has_adj_cue or len(compact) <= len(k) + 2):
+                            continue
+                    elif not has_voice_cue:
+                        continue
                 matched = True
             if matched and not negated:
                 return name
@@ -130,6 +197,23 @@ class VoicePipeline:
             return now_h >= start_h or now_h < end_h
         return start_h <= now_h < end_h
 
+    @staticmethod
+    def _is_text_better_than_voice(reply_text: str, *, user_sent_audio: bool = False) -> bool:
+        """真人微信习惯：极短字(<8字)不发1秒折磨绿条，含网址/多条序号/密集数字型号一律打字方便看。"""
+        raw = (reply_text or "").strip()
+        if not raw:
+            return True
+        if "http://" in raw or "https://" in raw:
+            return True
+        if ("1." in raw and "2." in raw) or ("1、" in raw and "2、" in raw) or ("①" in raw and "②" in raw):
+            return True
+        if len(re.findall(r"\d{4,}", raw)) >= 2 or len(re.findall(r"\d+(?:\.\d+)?", raw)) >= 4:
+            return True
+        spoken = clean_text_for_tts(raw)
+        if not user_sent_audio and len(spoken) < 8:
+            return True
+        return False
+
     def should_synthesize(
         self,
         *,
@@ -139,6 +223,7 @@ class VoicePipeline:
         conf: dict[str, Any],
         force: bool = False,
         user_sent_audio: bool = False,
+        mood_tag: str | None = None,
     ) -> bool:
         enabled = self._session_override.get(session_id, bool(conf.get("enabled", False)))
         if not enabled:
@@ -154,10 +239,15 @@ class VoicePipeline:
         if any(kw in (user_text or "") for kw in _TEXT_ONLY_HINTS):
             logger.debug("[voice] 攻略/排轴/技术类问答优先发可读文字，跳过随机语音")
             return False
+        if self._is_text_better_than_voice(reply_text, user_sent_audio=user_sent_audio):
+            logger.debug("[voice] 超短句/含链接/数字列表更适合打字，跳过随机语音")
+            return False
         if self._in_quiet_hours(conf):
             logger.info("[voice] 当前处于静音时段 quiet_hours=%s，跳过随机语音（发「发语音」或音色词仍可强制触发）", conf.get("quiet_hours"))
             return False
         prob = self._prob_override if self._prob_override is not None else float(conf.get("probability", 0.38))
+        if 0.0 < prob < 0.85 and mood_tag in {"happy", "shy", "angry", "tender"} and 12 <= len(reply_text) <= 58:
+            prob = min(0.85, prob * 1.18)
         if user_sent_audio:
             prob = max(prob, float(conf.get("mirror_audio_probability", 0.75)))
         hit = random.random() < prob
@@ -203,13 +293,13 @@ class VoicePipeline:
             return "sad"
         if anger >= 3.5 or any(k in txt for k in ("💢", "找打", "闭嘴", "滚", "气死", "有病", "扬了", "照照镜子", "谁稀罕", "不准叫")):
             return "angry"
-        if any(k in txt for k in ("><", "才、才没有", "才不是", "笨蛋", "别乱说", "晃得", "红温", "讨厌啦")):
+        if any(k in txt for k in ("><", "才、才没有", "才不是", "笨蛋", "别乱说", "红温", "讨厌啦", "少来", "少贫", "别夸", "肉麻", "不好意思")):
             return "shy"
-        if any(k in txt for k in ("哈哈", "嘿嘿", "笑死", "好耶", "不错嘛", "冠军级", "本小姐最")):
+        if any(k in txt for k in ("哈哈", "嘿嘿", "笑死", "好耶", "不错嘛", "冠军级", "厉害嘛", "可以嘛", "太乐了")):
             return "happy"
-        if any(k in txt for k in ("-_-", "无语", "懒得理", "切，", "啧", "敷衍")):
+        if any(k in txt for k in ("-_-", "无语", "懒得理", "切，", "切 ", "啧", "敷衍", "行吧行吧")):
             return "cold"
-        if any(k in txt for k in ("早点睡", "记得吃饭", "注意休息", "辛苦啦", "真拿你没办法", "别难过", "摸摸", "好好休息")):
+        if any(k in txt for k in ("早点睡", "记得吃饭", "注意休息", "辛苦啦", "辛苦了", "真拿你没办法", "别难过", "摸摸", "抱抱", "好好休息", "趁热吃")):
             return "tender"
         return None
 
@@ -383,6 +473,7 @@ class VoicePipeline:
             conf=conf,
             force=bool(requested_timbre),
             user_sent_audio=user_sent_audio,
+            mood_tag=mood_tag,
         ):
             return None
 

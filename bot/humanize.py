@@ -34,18 +34,19 @@ _EXPECTS_MEDIA_HINTS = (
     "怎么打", "选哪个", "对比一下", "配字", "这是什么", "这啥", "这是谁",
 )
 _COMMON_TYPOS: tuple[tuple[str, str], ...] = (
-    ("知道", "纸道"), ("什么", "神马"), ("本来", "本赖"), ("无语", "五语"),
-    ("睡觉", "水觉"), ("刚才", "刚彩"), ("厉害", "力害"), ("怎么", "怎莫"),
-    ("麻烦", "麻反"), ("不行", "不形"), ("晚上", "晚尚"), ("确实", "确室"),
-    ("觉得", "绝得"), ("喜欢", "洗欢"), ("今天", "金天"), ("明天", "名天"),
-    ("吃饭", "池饭"), ("真的", "针的"),
+    ("知道", "直到"), ("确实", "确是"), ("刚才", "钢材"), ("怎么", "这么"),
+    ("以为", "一为"), ("原来", "元来"), ("应该", "因该"), ("现在", "先在"),
+    ("已经", "一经"), ("时候", "时后"), ("其实", "气实"), ("可能", "客能"),
+    ("没有", "每有"), ("觉得", "绝得"), ("喜欢", "洗欢"), ("今天", "进天"),
+    ("明天", "名天"), ("真的", "针的"), ("本来", "本赖"), ("麻烦", "麻反"),
+    ("晚上", "晚尚"), ("睡觉", "水觉"), ("厉害", "力害"), ("不行", "不形"),
 )
 
 
 def maybe_inject_typo(
     text: str, *, prob: float = 0.04, roll: float | None = None
 ) -> tuple[str, str | None]:
-    """极低概率模拟真人拼音手滑错别字，返回 (发出去的错字版, 紧随其后的自纠消息)。"""
+    """极低概率模拟真人拼音手滑同音错别字，返回 (发出去的错字版, 紧随其后的自然自纠消息)。"""
     cleaned = (text or "").strip()
     if (
         prob <= 0
@@ -63,7 +64,12 @@ def maybe_inject_typo(
     for orig, typo in _COMMON_TYPOS:
         if orig in cleaned:
             slipped = cleaned.replace(orig, typo, 1)
-            fix = random.choice((f"*{orig}", f"*{orig}，手滑打错了", f"打错了，是{orig}"))
+            fix = random.choice((
+                f"打错了 是{orig}",
+                f"手滑，是{orig}",
+                f"{orig} 哈哈打错了",
+                orig,
+            ))
             return slipped, fix
     return cleaned, None
 
@@ -138,16 +144,16 @@ def is_no_reply(text: str) -> bool:
     return bool(raw and _NO_REPLY_RE.match(raw))
 
 
-def clean_reply_text(text: str) -> str:
-    """清洗模型回复：剥离内部思考标签、情绪标签、[meme:xxx]/[SING:...]/[BILI:...] 标记以及生硬中文句号。"""
+def clean_reply_text(text: str, *, strip_periods: bool = True) -> str:
+    """清洗模型回复：剥离内部思考标签、情绪标签、[meme:xxx]/[SING:...]/[BILI:...] 标记；发文字时默认去中文句号，语音可保留句号。"""
     cleaned = _INTERNAL_TAG_RE.sub("", text or "")
     cleaned = _DSML_RE.sub("", cleaned)
     cleaned = _MOOD_TAG_RE.sub("", cleaned)
     cleaned = _MEME_TAG_RE.sub("", cleaned)
     cleaned = _SING_TAG_RE.sub("", cleaned)
     cleaned = _BILI_TAG_RE.sub("", cleaned)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return strip_casual_periods(cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return strip_casual_periods(cleaned) if strip_periods else cleaned
 
 
 def _split_long_clause(seg: str, target_len: int = 38) -> list[str]:
@@ -205,12 +211,56 @@ def split_reply_segments(text: str, max_segments: int = 3) -> list[str]:
     return [strip_casual_periods(x) for x in (*head, tail) if strip_casual_periods(x)]
 
 
+_STARTER_RE = re.compile(r"^[\s，,。！？!?\-—~～]*([\u4e00-\u9fff]{2,3})")
+_TRAILING_PARTICLES = ("啦", "呢", "呀", "吧", "嘛", "哦", "噢")
+
+
+def build_style_variety_hint(recent_assistant_texts: list[str]) -> str:
+    """检测最近 3 条回复是否出现「~」过载、开头词或句尾语气词复读，仅在命中时返回 1 句轻提醒防风格塌缩。"""
+    samples = [
+        (t or "").strip()
+        for t in (recent_assistant_texts or [])
+        if (t or "").strip() and not (t or "").strip().startswith("[")
+    ][-3:]
+    if len(samples) < 2:
+        return ""
+    tips: list[str] = []
+    tilde_hits = sum(1 for s in samples if ("~" in s or "～" in s))
+    if tilde_hits >= 2:
+        tips.append("最近几句已经连着用了「~」，这句干脆自然收尾，别再加波浪号")
+    starters: list[str] = []
+    for s in samples:
+        m = _STARTER_RE.match(s)
+        if m:
+            tok = m.group(1)
+            starters.append(tok[:2] if tok.startswith(("哈哈", "行吧", "哪有", "确实", "少来", "好嘞", "可以")) else tok)
+    if len(starters) >= 2 and (starters[-1] == starters[-2] or starters.count(starters[-1]) >= 2):
+        tips.append(f"刚用过「{starters[-1]}」开头，这句换个自然起手别复读")
+    if len(samples) >= 3:
+        ends = [s.rstrip(" ~～!！?？。.")[-1:] for s in samples]
+        if ends[0] in _TRAILING_PARTICLES and ends[0] == ends[1] == ends[2]:
+            tips.append(f"连续三句都以「{ends[0]}」结尾了，这句换个收尾语气")
+    if not tips:
+        return ""
+    return "## 句式微调（保持活人多变，不要机械复读）\n- " + "；".join(tips)
+
+
 def calc_typing_delay(text: str, min_delay: float, max_delay: float) -> float:
-    """按字数估算真人打字停顿间隔。"""
+    """按字数估算真人微信手机打字停顿间隔。"""
     if max_delay <= 0:
         return 0.0
-    base = min(max_delay, min_delay + len(text) * 0.085)
+    base = min(max_delay, min_delay + len(text) * 0.095)
     return max(min_delay, base) * random.uniform(0.85, 1.2)
+
+
+def calc_shortcut_delay(text: str, min_delay: float, max_delay: float) -> float:
+    """为规则直出的快捷回复计算「看消息 + 打字」自然缓冲，避免 0.1 秒瞬发长句露馅。"""
+    if max_delay <= 0:
+        return 0.0
+    lo = max(0.85, min_delay)
+    hi = max(lo + 0.4, min(max_delay, 2.8))
+    base = min(hi, lo + len(text or "") * 0.065)
+    return base * random.uniform(0.85, 1.18)
 
 
 class MessageDebouncer:

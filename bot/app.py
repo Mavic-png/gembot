@@ -35,9 +35,12 @@ from .channels import BaseChannel, create_channel
 from .commands import handle_command, is_admin_user
 from .config import BotConfig
 from .daily_brief import DailyBriefScheduler, fetch_weather_sync
+from .daily_life import format_daily_life_prompt_hint
 from .humanize import (
     GroupRateLimiter,
     MessageDebouncer,
+    build_style_variety_hint,
+    calc_shortcut_delay,
     calc_typing_delay,
     clean_reply_text,
     extract_bili_tag,
@@ -128,6 +131,7 @@ class BotApp:
                 "enabled": self.bili_auto_share,
                 "daily_limit": self.bili_share_daily_limit,
             },
+            is_chat_busy=self._is_bili_share_target_busy,
         )
         self.rate_limiter = GroupRateLimiter(
             config.group_rate_limit, config.group_rate_window, config.group_rate_cooldown
@@ -174,6 +178,26 @@ class BotApp:
             lock = asyncio.Lock()
             self._session_locks[session_id] = lock
         return lock
+
+    def _can_human_delay(self) -> bool:
+        return self.channel.channel_name not in {"cli", "fake"} and self.config.max_reply_delay > 0
+
+    async def _interruptible_sleep(self, session_id: str, seconds: float) -> None:
+        """可被同会话新消息打断的拟人等待，避免正在等发消息时滞后追赶。"""
+        rem = max(0.0, float(seconds))
+        while rem > 0.0 and not self._pending_inbox.get(session_id):
+            step = min(0.25, rem)
+            await asyncio.sleep(step)
+            rem -= step
+
+    async def _send_human_text(self, session_id: str, text: str) -> None:
+        """规则直出快捷回复专用：模拟看消息 + 打字间隔后再发，避免 0.1 秒瞬发露馅。"""
+        if self._can_human_delay():
+            delay = calc_shortcut_delay(text, self.config.min_reply_delay, self.config.max_reply_delay)
+            if is_deep_night():
+                delay *= 1.35
+            await self._interruptible_sleep(session_id, delay)
+        await self.channel.send_text(session_id, text)
 
     async def on_incoming(self, msg: IncomingMessage) -> None:
         logger.info("[%s] 收到消息 session=%s: %s", msg.channel, msg.session_id, msg.text[:80])
@@ -305,36 +329,41 @@ class BotApp:
         query = str(req.get("query") or "").strip()
         pitch = req.get("pitch")
         if self._sing_lock.locked():
-            await self.channel.send_text(msg.session_id, "别催嘛，我刚在清嗓子唱上一首呢，等我喘口气再来~")
+            await self._send_human_text(msg.session_id, "别催嘛，我刚在清嗓子唱上一首呢，等我喘口气再来")
             return False
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
         used = self.memory.get_daily_quota_used(msg.session_id, "sing", today_str)
         if not is_admin and used >= 5:
-            await self.channel.send_text(msg.session_id, "今天连唱 5 首嗓子都要冒烟啦，明天再来点歌吧~")
+            await self._send_human_text(msg.session_id, "今天连唱 5 首嗓子都要冒烟啦，明天再来点歌吧")
             return False
         async with self._sing_lock:
             warmup = (warmup_text or "").strip() or (
                 random.choice((
-                    f"行吧，给你唱段《{query}》的高潮，等我清清嗓子找下感觉~",
+                    f"行吧，给你唱段《{query}》的高潮，等我清清嗓子找下感觉",
                     f"想听《{query}》是吧，等我几秒开个嗓马上来~",
                 ))
                 if query
                 else random.choice((
-                    "行吧勉强给你亮亮嗓子，等我挑首歌马上唱~",
+                    "行吧勉强给你亮亮嗓子，等我挑首歌马上唱",
                     "突然要听我唱歌啊，等我清清嗓子几秒就好~",
                 ))
             )
             if not warmup_already_sent:
-                await self.channel.send_text(msg.session_id, warmup)
+                await self._send_human_text(msg.session_id, warmup)
             vconf = self.config.load_voice_config()
             cur_timbre = self.voice.get_session_timbre(msg.session_id, vconf) if hasattr(self.voice, "get_session_timbre") else ""
             ok, wav_bytes, meta, err = await asyncio.to_thread(self._call_host_sing_sync, query, pitch, cur_timbre)
             if not ok or len(wav_bytes) < 4096:
                 logger.warning("[sing] 翻唱失败 (query=%s): %s", query, err)
                 if err == "rvc_offline":
-                    await self.channel.send_text(msg.session_id, "这会儿语音服务在休眠呢，宿主机打开语音开关我再唱给你听~")
+                    offline_msg = (
+                        "这会儿语音服务在休眠呢，宿主机打开音频开关我再唱给你听"
+                        if (is_admin and not msg.is_group)
+                        else "这会儿嗓子有点哑唱不动了，晚点再唱给你听吧"
+                    )
+                    await self.channel.send_text(msg.session_id, offline_msg)
                 else:
-                    await self.channel.send_text(msg.session_id, f"嘶，刚才没找到合适的《{query or '这首'}》高潮素材，换首歌点试试？")
+                    await self.channel.send_text(msg.session_id, f"嘶，刚才没找到合适的《{query or '这首'}》高潮伴奏，换首歌点试试？")
                 return False
             out_dir = self.config.resolve_path("data/voice_cache")
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -443,7 +472,7 @@ class BotApp:
                 self.memory.add_message(msg.session_id, "assistant", cleaned)
         except Exception as exc:
             logger.warning("[tldr] 总结失败: %s", exc)
-            await self.channel.send_text(msg.session_id, "省流助手刚才卡壳了，过两秒再试一次？")
+            await self.channel.send_text(msg.session_id, "刚才那页半天加载不出来，过两秒再试一次？")
 
     async def _handle_caption(self, msg: IncomingMessage, caption: str) -> None:
         text = (caption or "").strip()
@@ -514,6 +543,16 @@ class BotApp:
         if target and at_user and target == at_user:
             at_user = ""
         return target, at_user
+
+    def _is_bili_share_target_busy(self, quiet_window_sec: float = 360.0) -> bool:
+        """若目标群/私聊最近 6 分钟内正在热聊或正在生成回复，延后 B 站主动推卡片免得突兀打断。"""
+        target, _ = self._resolve_bili_share_dest()
+        if not target:
+            return False
+        if target in self._busy_sessions:
+            return True
+        last_ts = self.memory.get_last_chat_activity_ts(target)
+        return last_ts > 0 and 0.0 <= (time.time() - last_ts) < quiet_window_sec
 
     async def _send_bili_auto_share(self, video: dict | None = None, *, manual: bool = False) -> bool:
         if self._bili_share_lock.locked():
@@ -826,6 +865,14 @@ class BotApp:
 
         # 群聊防恶意刷屏限流（管理员与私聊豁免，真实系统抓包/拍一拍事件豁免）
         is_sys_event = isinstance(msg.raw, dict) and bool(msg.raw.get("sys_event"))
+        group_echo = str(msg.raw.get("group_echo") or "").strip() if isinstance(msg.raw, dict) else ""
+        if msg.is_group and group_echo:
+            if self._can_human_delay():
+                await self._interruptible_sleep(msg.session_id, random.uniform(1.6, 3.8))
+            if not self._pending_inbox.get(msg.session_id):
+                await self.channel.send_text(msg.session_id, group_echo)
+                self.memory.add_message(msg.session_id, "assistant", group_echo)
+            return
         allow_no_reply = bool(
             msg.is_group and not is_sys_event and isinstance(msg.raw, dict) and msg.raw.get("allow_no_reply")
         )
@@ -837,7 +884,7 @@ class BotApp:
                     self.channel.restore_group_ambient(msg.session_id, msg.ambient_context, msg.sender_name, msg.text)
                 return
             if verdict == "warn":
-                await self.channel.send_text(msg.session_id, f"{msg.sender_name} 慢点刷啦，我都看不过来了，先歇会儿~")
+                await self._send_human_text(msg.session_id, f"{msg.sender_name} 慢点刷啦，我都看不过来了，先歇会儿")
                 return
 
         # 自然语言：引用逆天发言「入典」(#2)
@@ -848,9 +895,9 @@ class BotApp:
                 q_author, q_body = "群友", msg.quoted_text
             qid = self.memory.add_quote(msg.session_id, q_author.strip(), q_body.strip(), added_by=msg.sender_name)
             if qid:
-                await self.channel.send_text(
+                await self._send_human_text(
                     msg.session_id,
-                    f"哈哈哈哈已钉进群史耻辱柱！{q_author.strip()} 这句「{q_body.strip()[:60]}」以后随时翻旧账~",
+                    f"哈哈哈哈已钉进群史耻辱柱！{q_author.strip()} 这句「{q_body.strip()[:60]}」以后随时翻旧账",
                 )
                 return
 
@@ -860,7 +907,7 @@ class BotApp:
             if m_sl:
                 term, meaning = m_sl.group(1).strip(), m_sl.group(2).strip(" 。!！~")
                 if len(term) >= 1 and len(meaning) >= 2 and self.memory.upsert_slang(msg.session_id, term, meaning):
-                    await self.channel.send_text(msg.session_id, f"懂了懂了，「{term}」就是{meaning}是吧，记脑子里了~")
+                    await self._send_human_text(msg.session_id, f"懂了懂了，「{term}」就是{meaning}是吧，记脑子里了")
                     return
 
         # 自然语言：现做配字表情包 (#6)
@@ -919,18 +966,18 @@ class BotApp:
             when = format_natural_time(fire_ts)
             if body == "时间到了":
                 reply = random.choice((
-                    f"好嘞，{when}准时喊你~",
+                    f"好嘞，{when}准时喊你",
                     f"妥了，{when}叫你，包在我身上",
                     f"行记住了，{when}喊你一声~",
                 ))
             else:
                 reply = random.choice((
-                    f"好嘞，{when}准时喊你{body}，到时候别摸鱼忘了~",
-                    f"行记住了，{when}叫你{body}，包在我身上~",
+                    f"好嘞，{when}准时喊你{body}，到时候别摸鱼忘了",
+                    f"行记住了，{when}叫你{body}，包在我身上",
                     f"妥了，{when}喊你{body}，我可比闹钟靠谱多了",
                     f"OK记脑子里了，{when}准时叫你{body}~",
                 ))
-            await self.channel.send_text(msg.session_id, reply)
+            await self._send_human_text(msg.session_id, reply)
             self.memory.add_message(msg.session_id, "user", msg.text)
             self.memory.add_message(msg.session_id, "assistant", reply)
             return
@@ -970,6 +1017,9 @@ class BotApp:
             rel_hint = f"{rel_hint}\n{rem_hint}" if rel_hint else rem_hint
         slang_hint = self.memory.format_slang_hint(msg.session_id, user_text)
         extra_parts = [self.memes.build_prompt_hint(msg.session_id)]
+        life_hint = format_daily_life_prompt_hint(self.config.root_dir)
+        if life_hint:
+            extra_parts.append(life_hint)
         if (msg.is_group and self.bili_surf_group) or (not msg.is_group and self.bili_surf_dm):
             bili_hint = format_surf_prompt_hint(self.config.root_dir)
             if bili_hint:
@@ -981,6 +1031,18 @@ class BotApp:
         )
         if kb_hint:
             extra_parts.append(kb_hint)
+        followup_ev_id: int | None = None
+        if last_gap_hint and not is_sys_event and not allow_no_reply:
+            evs = self.memory.get_recent_followup_events(
+                msg.session_id, sender_name=msg.sender_name, is_group=msg.is_group, now_ts=now_ts, limit=1
+            )
+            if evs:
+                ev0 = evs[0]
+                followup_ev_id = int(ev0["id"])
+                extra_parts.append(
+                    "## 近期随口关心线索（隔了一段时间再聊，若话题合适可自然顺嘴问一句近况，话题无关别生硬硬扯）\n"
+                    f"- {ev0['date_str']} 记下：{ev0['fact']}"
+                )
         if msg.is_group and not is_sys_event and msg.sender_name and random.random() < 0.25:
             hof = self.memory.pick_random_quote(msg.session_id, author=msg.sender_name)
             if hof:
@@ -988,19 +1050,28 @@ class BotApp:
                     f"## 可选翻旧账素材（聊得上头时可顺嘴拿 ta 的入典黑历史吐槽，聊不上别硬扯）\n"
                     f"- {hof['author']} 曾说过：「{hof['quote']}」"
                 )
+        style_hint = build_style_variety_hint([m.content for m in raw_history if m.role == "assistant"])
+        if style_hint:
+            extra_parts.append(style_hint)
         memories = self.memory.recall_memories(
             msg.session_id,
             user_text,
             sender_name=msg.sender_name,
             is_group=msg.is_group,
         )
+        # 滑动旁听窗口去重：过滤掉已进入近期对话历史或当前消息的条目
+        recent_hist_joined = "\n".join(m.content for m in raw_history[-4:])
+        dedup_ambient = [
+            ln for ln in (msg.ambient_context or [])
+            if ln and ln not in recent_hist_joined and ln != stored_user_text
+        ]
         system_prompt = build_system_instruction(
             self.config.load_persona(),
             memories,
             sender_name=msg.sender_name,
             is_group=msg.is_group,
             extra_hint="\n\n".join(p for p in extra_parts if p),
-            ambient_context=msg.ambient_context,
+            ambient_context=dedup_ambient,
             last_gap_hint=last_gap_hint,
             relationship_hint=rel_hint,
             slang_hint=slang_hint,
@@ -1032,9 +1103,9 @@ class BotApp:
             used_today = self.memory.get_daily_quota_used(msg.session_id, "image_gen", today_str)
             limit_today = self.config.image_gen_daily_limit
             if limit_today <= 0 or (not is_admin and used_today >= limit_today):
-                await self.channel.send_text(
+                await self._send_human_text(
                     msg.session_id,
-                    f"今天已经画/拍满 {limit_today} 张啦，额度留着明天再玩~",
+                    f"今天已经画/拍满 {limit_today} 张啦，手都画酸了明天再继续",
                 )
                 return
             llm_user_content = f"{llm_user_content}\n[ALLOW_IMAGE_GEN]"
@@ -1049,7 +1120,16 @@ class BotApp:
         )
 
         start_seq = self.channel.group_message_seq(msg.session_id) if msg.is_group else 0
+        is_chime_in = bool(msg.is_group and isinstance(msg.raw, dict) and msg.raw.get("chime_in"))
+        if is_chime_in and self._can_human_delay():
+            # 群聊主动插嘴前模拟“刚好刷到群聊看完前情”的自然缓冲，避免秒抢答
+            await self._interruptible_sleep(msg.session_id, random.uniform(2.2, 5.0))
+        elif is_deep_night() and not is_sys_event and self._can_human_delay():
+            # 深夜犯困略增看手机停顿，避免凌晨 3 点秒回说“好困”
+            await self._interruptible_sleep(msg.session_id, random.uniform(1.4, 3.4))
+
         await self.channel.send_typing(msg.session_id, True)
+        t_llm_start = time.monotonic()
         try:
             result = await self.llm.generate(
                 system_prompt=system_prompt,
@@ -1066,6 +1146,7 @@ class BotApp:
             return
         finally:
             await self.channel.send_typing(msg.session_id, False)
+        llm_elapsed = time.monotonic() - t_llm_start
 
         if allow_no_reply and is_no_reply(result.text):
             logger.info("[app] AI 读空气选择静默跳过 (session=%s, sender=%s): %s", msg.session_id, msg.sender_name, (msg.text or "")[:50])
@@ -1142,6 +1223,7 @@ class BotApp:
             extra_images=gen_images,
             allow_casual_quirks=(not is_guide_reply),
             skip_voice=is_guide_reply,
+            llm_elapsed=llm_elapsed,
         )
         if msg.is_group and hasattr(self.channel, "mark_group_engaged"):
             self.channel.mark_group_engaged(msg.session_id, msg.sender_name)
@@ -1152,6 +1234,8 @@ class BotApp:
         )
         self.memory.add_message(msg.session_id, "user", history_user_record)
         self.memory.add_message(msg.session_id, "assistant", delivered_record)
+        if followup_ev_id is not None:
+            self.memory.mark_event_followed(followup_ev_id, now_ts=now_ts)
         self.memory.update_relationship_state(
             msg.session_id, rel_subject, user_text=msg.text, reply_mood=mood
         )
@@ -1174,13 +1258,16 @@ class BotApp:
         extra_images: list[Path] | None = None,
         allow_casual_quirks: bool = True,
         skip_voice: bool = False,
+        llm_elapsed: float | None = None,
     ) -> str:
         vconf = self.config.load_voice_config()
         send_text_with_voice = bool(vconf.get("send_text_with_voice", True))
+        # 语音保留句号/停顿标点，避免文字去句号后喂给 TTS 导致一口气连读不换气
+        tts_reply_text = clean_reply_text(raw_reply, strip_periods=False) or reply_text
         synth_kwargs: dict[str, object] = {
             "session_id": session_id,
             "user_text": user_text,
-            "reply_text": reply_text,
+            "reply_text": tts_reply_text,
             "mood_tag": mood,
         }
         if user_sent_audio:
@@ -1228,6 +1315,23 @@ class BotApp:
             sticker_only = True
             logger.info("[meme] 触发克制发言：本轮仅回发透明表情包 %s", meme_path.name)
 
+        # 文字+表情包组合偶发「先甩表情包再补文字」，打破每次固定先字后图的节奏
+        meme_first = bool(
+            should_send_text
+            and meme_path is not None
+            and allow_casual_quirks
+            and not quote_target
+            and not extra_images
+            and not voice_sent
+            and self._can_human_delay()
+            and not has_newer
+            and random.random() < 0.22
+        )
+        if meme_first and meme_path is not None:
+            await self.channel.send_image(session_id, meme_path)
+            await self._interruptible_sleep(session_id, random.uniform(0.6, 1.1))
+            meme_path = None
+
         if should_send_text:
             segments = (
                 split_reply_segments(reply_text, self.config.split_max_segments)
@@ -1238,7 +1342,8 @@ class BotApp:
             typo_fix: str | None = None
             if (
                 allow_casual_quirks
-                and self.channel.channel_name != "cli"
+                and self._can_human_delay()
+                and not (voice_task is not None and send_text_with_voice)
                 and not has_newer
                 and not extra_images
                 and segments
@@ -1246,17 +1351,23 @@ class BotApp:
                 slipped, typo_fix = maybe_inject_typo(segments[-1], prob=0.04)
                 segments[-1] = slipped
             for idx, seg in enumerate(segments):
-                if idx > 0 and self.channel.channel_name != "cli" and not self._pending_inbox.get(session_id):
+                if idx == 0 and llm_elapsed is not None and self._can_human_delay() and not self._pending_inbox.get(session_id):
+                    # 极速模型首条回复补足最低打字底线，避免 0.4s 瞬吐长句
+                    floor = min(2.0, 0.75 + len(seg) * 0.055)
+                    if llm_elapsed < floor:
+                        await self._interruptible_sleep(session_id, floor - llm_elapsed)
+                elif idx > 0 and self._can_human_delay() and not self._pending_inbox.get(session_id):
                     delay = calc_typing_delay(
                         seg, self.config.min_reply_delay * delay_scale, self.config.max_reply_delay * delay_scale
                     )
-                    await asyncio.sleep(delay)
+                    await self._interruptible_sleep(session_id, delay)
                 if idx == 0 and quote_target:
                     await self.channel.send_quoted_text(session_id, seg, quote_target)
                 else:
                     await self.channel.send_text(session_id, seg)
             if typo_fix and not self._pending_inbox.get(session_id):
-                await asyncio.sleep(random.uniform(0.8, 1.4))
+                if self._can_human_delay():
+                    await self._interruptible_sleep(session_id, random.uniform(0.9, 1.6))
                 await self.channel.send_text(session_id, typo_fix)
 
         for g_img in extra_images or []:
@@ -1297,17 +1408,31 @@ class BotApp:
         rem_hint = self._format_remark_hint(session_id, rel_subject, is_group=is_group)
         if rem_hint:
             rel_hint = f"{rel_hint}\n{rem_hint}" if rel_hint else rem_hint
+        p_extras = [self.memes.build_prompt_hint(session_id)]
+        p_life = format_daily_life_prompt_hint(self.config.root_dir)
+        if p_life:
+            p_extras.append(p_life)
+        p_ev_id: int | None = None
+        p_evs = self.memory.get_recent_followup_events(
+            session_id, sender_name=sender_name, is_group=is_group, limit=1
+        )
+        if p_evs:
+            p_ev_id = int(p_evs[0]["id"])
+            p_extras.append(
+                "## 可优先随口关心的近事（对方前几天刚提过，用来自然开场极佳）\n"
+                f"- {p_evs[0]['date_str']} 记下：{p_evs[0]['fact']}"
+            )
         system_prompt = build_system_instruction(
             self.config.load_persona(),
             memories,
             sender_name=sender_name,
             is_group=is_group,
-            extra_hint=self.memes.build_prompt_hint(session_id),
+            extra_hint="\n\n".join(p for p in p_extras if p),
             relationship_hint=rel_hint,
         )
         trigger_prompt = (
-            f"（系统触发：距离用户上次发消息已经过了一段时间。请优先结合你对这位用户的已知记忆池和当前真实时间点，"
-            f"自然地找个傲娇蹩脚借口主动发 1~2 句简短微信搭话；若记忆池暂无可聊的近事，再参考「{excuse}」。绝对不要承认自己在等对方或粘人。）"
+            f"（系统触发：距离用户上次发消息已经过了一段时间。请优先结合「可优先随口关心的近事」或「你今天的真实日常状态」自然发 1~2 句简短微信搭话，"
+            f"比如随口问问近况或分享你此刻在干嘛；若暂无可聊近事，再参考「{excuse}」。保持熟人朋友的松弛感，绝不写长篇大论。）"
         )
         result = await self.llm.generate(
             system_prompt=system_prompt,
@@ -1328,6 +1453,8 @@ class BotApp:
         logger.info("[proactive] 主动搭话 session=%s: %s", session_id, cleaned[:80])
         await self._deliver_reply(session_id, "", result.text, cleaned, mood)
         self.memory.add_message(session_id, "assistant", cleaned)
+        if p_ev_id is not None:
+            self.memory.mark_event_followed(p_ev_id)
 
     async def _send_reminder_due(self, item: dict) -> None:
         sid = str(item["session_id"])
@@ -1335,11 +1462,11 @@ class BotApp:
         is_group = bool(item.get("is_group"))
         content = str(item.get("content") or "时间到了")
         if content == "时间到了":
-            body = random.choice(("喂到点啦，别忘了你刚才定好的事~", "时间到啦，快去忙你说的那事吧~"))
+            body = random.choice(("喂到点啦，别忘了你刚才定好的事", "时间到啦，快去忙你说的那事吧"))
         else:
             body = random.choice((
-                f"喂到点啦，快去{content}吧，别又忘了~",
-                f"时间到！快去{content}，我可准时喊你了~",
+                f"喂到点啦，快去{content}吧，别又忘了",
+                f"时间到！快去{content}，我可准时喊你了",
                 f"叮~ 到点该{content}了，别摸鱼啦",
             ))
         async with self._lock_for(sid):
@@ -1499,6 +1626,27 @@ class BotApp:
                 f"请自然内化对方的身份、兴趣爱好与相处分寸，绝不要把{owner_ref}的亲友同学认成你自己的，也不要生硬念出档案原文）：{bio}"
             )
         if is_group:
+            roster: list[str] = []
+            prefix = f"{sid}::"
+            for rk, rv in self.user_remarks.items():
+                if not rk.startswith(prefix):
+                    continue
+                mem_nick = rk[len(prefix) :].strip()
+                if not mem_nick or mem_nick == subj:
+                    continue
+                mprof = self.user_profiles.get(rk) or self.user_profiles.get(mem_nick) or {}
+                if not (isinstance(mprof, dict) and bool(mprof.get("call_in_chat"))):
+                    continue
+                mbio = str(mprof.get("bio") or "").strip()[:48]
+                item = f"微信名「{mem_nick}」= {rv}" + (f"（{mbio}）" if mbio else "")
+                roster.append(item)
+                if len(roster) >= 8:
+                    break
+            if roster:
+                parts.append(
+                    f"- 本群其他熟人对照（群友互相喊真名/外号或前情里出现时据此认人，括号内“我/我的”指{owner_ref}本人，不要念出对照表）："
+                    + "；".join(roster)
+                )
             g_note = self.group_notes.get(sid) or ""
             if g_note:
                 parts.append(

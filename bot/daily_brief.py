@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import urllib.parse
@@ -13,6 +14,15 @@ from .config import BotConfig
 from .memory import MemoryStore
 
 logger = logging.getLogger(__name__)
+
+
+def daily_jitter_minute(day_str: str, salt: str, max_jitter: int) -> int:
+    """按日期+任务盐值生成稳定的每日随机分钟偏移，避免每天整点秒发像定时脚本。"""
+    cap = max(0, min(40, int(max_jitter or 0)))
+    if cap <= 0:
+        return 0
+    digest = hashlib.sha256(f"{day_str}:{salt}".encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % (cap + 1)
 
 
 def format_wttr_json(city: str, data: dict[str, Any]) -> str:
@@ -109,19 +119,27 @@ class DailyBriefScheduler:
         dt = now_dt or datetime.datetime.now()
         day_str = dt.strftime("%Y-%m-%d")
         stats = {"newspaper": 0, "weather": 0, "subs": 0}
+        jitter = max(0, min(35, int(conf.get("jitter_minutes", 0) or 0)))
+        avoid_busy_min = max(0, min(20, int(conf.get("avoid_busy_minutes", 0) or 0)))
 
-        # 1. 每日 23:00 毒舌群报
+        # 1. 每日 23:00 毒舌群报（支持随机分钟抖动 + 避让正在热聊的群）
         if conf.get("group_newspaper_enabled", True):
             np_hour = int(conf.get("group_newspaper_hour", 23))
             min_msgs = max(1, int(conf.get("group_newspaper_min_msgs", 8)))
-            if dt.hour == np_hour:
+            np_min = daily_jitter_minute(day_str, "newspaper", jitter)
+            if dt.hour == np_hour and dt.minute >= np_min:
                 day_start = dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+                now_ts = dt.timestamp()
                 for sid in self.memory.list_active_group_sessions(day_start, min_msgs=min_msgs):
                     if not self._is_allowed_session(sid):
                         continue
                     kv_key = f"newspaper_sent:{sid}"
                     if self.memory.get_kv(kv_key) == day_str:
                         continue
+                    if avoid_busy_min > 0 and dt.minute < 48:
+                        last_act = self.memory.get_last_chat_activity_ts(sid)
+                        if last_act > 0 and 0.0 <= (now_ts - last_act) < avoid_busy_min * 60.0:
+                            continue
                     self.memory.set_kv(kv_key, day_str)
                     try:
                         await self.on_newspaper(sid)
@@ -135,8 +153,9 @@ class DailyBriefScheduler:
             wsid = (self.memory.get_kv("weather_session") or str(conf.get("weather_session_id") or "")).strip()
             w_hour = int(self.memory.get_kv("weather_hour") or conf.get("weather_hour", 8))
             w_min = int(self.memory.get_kv("weather_minute") or conf.get("weather_minute", 30))
+            w_target_min = min(58, w_min + daily_jitter_minute(day_str, "weather", min(jitter, 15)))
             if city and wsid and self._is_allowed_session(wsid):
-                if dt.hour == w_hour and dt.minute >= w_min:
+                if dt.hour == w_hour and dt.minute >= w_target_min:
                     kv_key = f"weather_sent:{wsid}"
                     if self.memory.get_kv(kv_key) != day_str:
                         self.memory.set_kv(kv_key, day_str)
@@ -154,7 +173,8 @@ class DailyBriefScheduler:
                     continue
                 if str(sub.get("last_sent_date") or "") == day_str:
                     continue
-                if dt.hour == int(sub.get("check_hour", 18)):
+                sub_min = daily_jitter_minute(day_str, f"sub:{sub.get('id', 0)}", jitter)
+                if dt.hour == int(sub.get("check_hour", 18)) and dt.minute >= sub_min:
                     self.memory.mark_subscription_sent(int(sub["id"]), day_str)
                     try:
                         await self.on_subscription(sub)

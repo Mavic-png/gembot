@@ -279,7 +279,7 @@ class AgyCLILLM(BaseLLM):
         if history:
             lines.append("")
             lines.append("【历史背景（仅供参考，均已处理完毕，严禁回头重复回复里面的旧问题）】")
-            for msg in history[-6:]:
+            for msg in history[-10:]:
                 label = "用户" if msg.role == "user" else "你"
                 lines.append(f"{label}：{msg.content}")
         lines.append("")
@@ -455,7 +455,7 @@ class AgyCLILLM(BaseLLM):
             lines.extend(["", dynamic_ctx])
         if history:
             lines.extend(["", "【历史背景（仅供参考，均已处理完毕，严禁回头重复回复里面的旧问题）】"])
-            for msg in history[-4:]:
+            for msg in history[-8:]:
                 label = "用户" if msg.role == "user" else "你"
                 lines.append(f"{label}：{msg.content}")
         lines.extend(["", "【用户最新消息（只针对这一条回复，绝不回头搭理历史里别人之前的旧话）】", clean_user_text])
@@ -597,7 +597,7 @@ class AgyCLILLM(BaseLLM):
                     )
                     reply = strip_leaked_image_paths(raw_reply, drop_interim=True)
                     if not reply and gen_imgs:
-                        reply = "哼，拿去吧，才不是特意给你画的呢"
+                        reply = "喏，拍好了看看怎么样"
             else:
                 ok, reply, err, gen_imgs = await asyncio.to_thread(
                     self._ask_stream_sync, model, system_prompt, history, user_message

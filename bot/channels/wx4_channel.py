@@ -419,6 +419,8 @@ class WX4DesktopChannel(BaseChannel):
         self._recall_last_at: dict[str, float] = {}
         self._pat_last_at: dict[str, float] = {}
         self._group_last_chime: dict[str, float] = {}
+        self._group_echo_recent: dict[str, deque[tuple[float, str, str]]] = {}
+        self._group_last_echo: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
         self.group_reply_mode: str = "at_only" if config.wx4_group_at_only else "free"
         self._group_free_chat: dict[str, bool] = {}
@@ -632,26 +634,75 @@ class WX4DesktopChannel(BaseChannel):
     def restore_group_ambient(
         self, chat_name: str, prior_lines: list[str], sender: str, text: str
     ) -> None:
-        """AI 输出 [NO_REPLY] 时，把本轮被 pop 走的前情与当前发言一起放回旁听缓冲，防上下文丢失。"""
+        """AI 输出 [NO_REPLY] 时，把本轮前情与当前发言去重放回旁听滑动缓冲，防上下文丢失或重复堆叠。"""
         if not chat_name:
             return
         now = time.time()
-        buf = self._group_ambient.setdefault(chat_name, deque(maxlen=12))
+        buf = self._group_ambient.setdefault(chat_name, deque(maxlen=14))
         existing = list(buf)
         buf.clear()
+        seen: set[tuple[str, str]] = set()
+
+        def _push(ts: float, spk: str, body: str) -> None:
+            key = (spk, body)
+            if body and key not in seen:
+                seen.add(key)
+                buf.append((ts, spk, body))
+
         for ln in (prior_lines or [])[-8:]:
             s = str(ln or "").strip()
             if not s or s.startswith("（系统提示："):
                 continue
             m = re.match(r"^\[群友\s+(.+?)\]:\s*(.+)$", s)
             if m:
-                buf.append((now, m.group(1), m.group(2)[:140]))
+                _push(now, m.group(1), m.group(2)[:140])
             else:
-                buf.append((now, "群友", s[:140]))
+                _push(now, "群友", s[:140])
         if text:
-            buf.append((now, sender or "群友", text[:180]))
-        for item in existing:
-            buf.append(item)
+            _push(now, sender or "群友", text[:180])
+        for ts, spk, body in existing:
+            _push(ts, spk, body)
+
+    def _maybe_group_echo(
+        self,
+        chat_name: str,
+        sender: str,
+        text: str,
+        *,
+        now_ts: float | None = None,
+        roll: float | None = None,
+    ) -> str:
+        """群聊自然跟风复读：2 位以上不同群友 60 秒内刷出相同短句/梗时，小概率顺手 +1 复读（0 LLM 开销）。"""
+        if not self.group_chime_in or self.get_group_mode(chat_name) == "at_only":
+            return ""
+        cleaned = (text or "").strip()
+        if (
+            not cleaned
+            or len(cleaned) > 12
+            or cleaned.startswith(("/", "["))
+            or "@" in cleaned
+            or "http://" in cleaned
+            or "https://" in cleaned
+        ):
+            return ""
+        now = now_ts if now_ts is not None else time.time()
+        q = self._group_echo_recent.setdefault(chat_name, deque(maxlen=8))
+        while q and (now - q[0][0]) > 60.0:
+            q.popleft()
+        key = cleaned.lower()
+        q.append((now, sender or "群友", key))
+        senders = {s for _t, s, k in q if k == key}
+        if len(senders) < 2:
+            return ""
+        if (now - self._group_last_echo.get(chat_name, 0.0)) < 600.0:
+            return ""
+        prob = 0.55 if len(senders) >= 3 else 0.28
+        r = roll if roll is not None else random.random()
+        if r >= prob:
+            return ""
+        self._group_last_echo[chat_name] = now
+        q.clear()
+        return cleaned
 
     def set_chime_level(self, level: str) -> str:
         """切换群聊主动插嘴挡位：off（关）/ low（克制）/ medium（适中）/ high（活跃）。"""
@@ -1260,7 +1311,7 @@ class WX4DesktopChannel(BaseChannel):
         self, chat_name: str, sender: str, text: str, quoted: str, mtype: str, msg: Any, chat: Any
     ) -> None:
         now = time.time()
-        buf = self._group_ambient.setdefault(chat_name, deque(maxlen=10))
+        buf = self._group_ambient.setdefault(chat_name, deque(maxlen=14))
         summary = f"[引用:{quoted}] {text}" if quoted else text
         if summary.strip():
             buf.append((now, sender, summary[:120]))
@@ -1269,12 +1320,18 @@ class WX4DesktopChannel(BaseChannel):
             mbuf.append((now, sender, mtype, msg, chat))
 
     def _pop_group_ambient(self, chat_name: str, max_age_sec: float = 600.0) -> list[str]:
+        """读取近期群聊旁听上下文，并保留近 4 分钟的滑动窗口（最多 6 条），避免回复一次就瞬间忘前情。"""
         buf = self._group_ambient.get(chat_name)
         if not buf:
             return []
-        cutoff = time.time() - max_age_sec
-        lines = [f"[群友 {s}]: {t}" for ts, s, t in buf if ts >= cutoff][-8:]
+        now = time.time()
+        cutoff = now - max_age_sec
+        fresh = [(ts, s, t) for ts, s, t in buf if ts >= cutoff]
+        lines = [f"[群友 {s}]: {t}" for _ts, s, t in fresh][-10:]
+        keep_cutoff = now - 240.0
+        kept = [(ts, s, t) for ts, s, t in fresh if ts >= keep_cutoff][-6:]
         buf.clear()
+        buf.extend(kept)
         return lines
 
     def _pick_recent_group_media(
@@ -1565,6 +1622,7 @@ class WX4DesktopChannel(BaseChannel):
                 except Exception:
                     pass
         chime_triggered = False
+        echo_text = ""
         if ok and final_group and not allow_no_reply:
             self._record_active_speaker(chat_name, sender, cleaned)
         elif ok and final_group and allow_no_reply:
@@ -1608,8 +1666,19 @@ class WX4DesktopChannel(BaseChannel):
                         self.group_chime_level, chime_kind, chat_name, cleaned[:40],
                     )
                 else:
-                    self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
-                    return
+                    if (
+                        mtype == "text"
+                        and not _has_other_at(cleaned)
+                        and not (bool(quoted_text) and not is_reply_to_self)
+                    ):
+                        echo_text = self._maybe_group_echo(chat_name, sender, cleaned)
+                    if echo_text:
+                        ok = True
+                        allow_no_reply = False
+                        logger.info("[wx4] 群聊触发跟风复读 (chat=%s): %s", chat_name, echo_text)
+                    else:
+                        self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
+                        return
             else:
                 return
 
@@ -1642,6 +1711,10 @@ class WX4DesktopChannel(BaseChannel):
                 raw_meta: dict[str, Any] = {}
                 if allow_no_reply:
                     raw_meta["allow_no_reply"] = True
+                if chime_triggered:
+                    raw_meta["chime_in"] = True
+                if echo_text:
+                    raw_meta["group_echo"] = echo_text
                 raw_p = self._last_raw_media.get(chat_name)
                 if raw_p is not None and raw_p.is_file():
                     raw_meta["raw_media_path"] = str(raw_p)

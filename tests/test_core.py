@@ -885,13 +885,14 @@ class TestCore(unittest.TestCase):
         self.assertLessEqual(calc_dynamic_debounce(m_full, 0.6), 1.3)
         self.assertEqual(calc_dynamic_debounce(m_short, 0.05), 0.05)
 
-        # 2. 手滑错字 + 自纠
-        slipped, fix = maybe_inject_typo("本小姐当然知道你在想什么", prob=0.04, roll=0.01)
-        self.assertIn("纸道", slipped)
+        # 2. 手滑同音错字 + 自然自纠
+        slipped, fix = maybe_inject_typo("我当然知道你在想什么", prob=0.04, roll=0.01)
+        self.assertIn("直到", slipped)
         self.assertIsNotNone(fix)
         self.assertIn("知道", fix)
-        same, no_fix = maybe_inject_typo("本小姐当然知道你在想什么", prob=0.04, roll=0.5)
-        self.assertEqual(same, "本小姐当然知道你在想什么")
+        self.assertFalse(fix.startswith("*"))
+        same, no_fix = maybe_inject_typo("我当然知道你在想什么", prob=0.04, roll=0.5)
+        self.assertEqual(same, "我当然知道你在想什么")
         self.assertIsNone(no_fix)
 
         # 3. 斗图/极短调侃纯表情包回击，正经提问不误触发
@@ -2798,6 +2799,272 @@ class TestCore(unittest.TestCase):
             IncomingMessage("wx4", "g1", "u1", "xw", "x" * 1500, is_group=True),
         ])
         self.assertIn("帮我排轴", merged.text)
+
+    def test_batch1_humanize_anti_bot_suite(self) -> None:
+        import time
+        import unittest.mock as _mock
+        from bot.humanize import build_style_variety_hint, calc_shortcut_delay
+        from bot.memory import classify_user_sentiment
+
+        # 1. TTS 保留句号防连读 + 口语化预处理（时间/百分比/网语/空格分句）
+        raw_r = "&&happy&& 知道了。这就去。[meme:happy]"
+        self.assertEqual(clean_reply_text(raw_r), "知道了 这就去")
+        self.assertEqual(clean_reply_text(raw_r, strip_periods=False), "知道了。这就去。")
+        spoken = clean_text_for_tts("今晚8:30打cs2 胜率80% hhhh\n别鸽我~")
+        self.assertIn("8点30", spoken)
+        self.assertIn("百分之80", spoken)
+        self.assertIn("哈哈哈", spoken)
+        self.assertNotIn("~", spoken)
+        self.assertIn("，别鸽我", spoken)
+        self.assertEqual(clean_text_for_tts("知道了 这就去"), "知道了，这就去")
+        self.assertEqual(clean_text_for_tts("哈哈哈哈哈哈哈笑死"), "哈哈哈哈笑死")
+        self.assertEqual(clean_text_for_tts(spoken), spoken)
+        self.assertIn("99:10", clean_text_for_tts("记录99:10"))
+
+        # 2. 音色关键词防误触发（聊企鹅/耳机低音/夸温柔不切音色，显式切音色照常生效）
+        cfg_real = load_config(Path(__file__).resolve().parent.parent)
+        vconf = cfg_real.load_voice_config()
+        for casual in (
+            "哈哈哈这不丑企鹅吗",
+            "刚在B站刷到高松灯唱歌",
+            "灯宝好可爱啊",
+            "你今天好温柔一点都不凶",
+            "这耳机低音好重",
+            "她的御姐音好好听",
+        ):
+            self.assertIsNone(VoicePipeline.detect_timbre_request(casual, vconf), casual)
+        self.assertEqual(VoicePipeline.detect_timbre_request("用高松灯声音说一句", vconf), "高松灯")
+        self.assertEqual(VoicePipeline.detect_timbre_request("切回企鹅音色", vconf), "高松灯")
+        self.assertEqual(VoicePipeline.detect_timbre_request("换个低音说话", vconf), "低音")
+
+        # 3. 情绪防误判（吐槽队友/自嘲/夸猫不触发记仇或害羞）+ 每日好感增长封顶
+        for vent in (
+            "我今天打得像菜狗，烦死了",
+            "对面打野真垃圾，队友脑残",
+            "这破游戏有病吧",
+            "烦死了今天又要加班",
+            "这只小猫好可爱",
+            "你知道吗我队友真垃圾",
+            "你别听他狗叫",
+            "你看看这只小猫好可爱",
+        ):
+            self.assertEqual(classify_user_sentiment(vent), "neutral", vent)
+        for direct in ("傻猫闭嘴", "你有病吧", "你真蠢", "氢基米烦死了", "我觉得你真菜狗"):
+            self.assertEqual(classify_user_sentiment(direct), "insult", direct)
+        self.assertEqual(classify_user_sentiment("你好可爱啊"), "praise")
+        self.assertEqual(classify_user_sentiment("她确实不错但你更可爱"), "praise")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+            (root / "config/voice_style.json").write_text(
+                '{"enabled": true, "send_text_with_voice": true}', encoding="utf-8"
+            )
+            mem = MemoryStore(root / "rel.db")
+            t0 = 1764720000.0
+            st_v = mem.update_relationship_state("g1", "阿伟", user_text="我今天打得像菜狗，烦死了", now_ts=t0)
+            self.assertEqual(st_v["anger"], 0.0)
+            self.assertEqual(st_v["affinity"], 56)
+            # 当天连聊 10 句普通话，普通聊天封顶 +3（55 -> 58）
+            for i in range(10):
+                st_c = mem.update_relationship_state("g1", "阿伟", user_text=f"今天天气不错第{i}句", now_ts=t0 + i * 10)
+            self.assertEqual(st_c["affinity"], 58)
+            # 猛夸 10 句，当日总涨幅封顶 +6（55 -> 61）
+            for i in range(10):
+                st_p = mem.update_relationship_state("g1", "阿伟", user_text="你好可爱超棒的", now_ts=t0 + 200 + i * 10)
+            self.assertEqual(st_p["affinity"], 61)
+            # 隔天自动重置上限
+            st_next = mem.update_relationship_state("g1", "阿伟", user_text="早安今天干嘛去", now_ts=t0 + 90000)
+            self.assertEqual(st_next["affinity"], 62)
+
+            # 4. 反复读微调提示 + 快捷延迟 + 端到端语音保句号 + 群聊唱不动不露“宿主机”
+            self.assertIn("波浪号", build_style_variety_hint(["行吧~", "可以~"]))
+            self.assertIn("行吧", build_style_variety_hint(["行吧我去看看", "行吧那算了"]))
+            self.assertIn("啦", build_style_variety_hint(["好啦", "知道啦", "去睡啦"]))
+            self.assertEqual(build_style_variety_hint(["这就去", "笑死，真的假的", "没问题"]), "")
+            self.assertGreater(calc_shortcut_delay("好嘞，明天8点半喊你", 0.8, 2.8), 0.5)
+            self.assertEqual(calc_shortcut_delay("好嘞", 0.0, 0.0), 0.0)
+
+            seen_tts: list[str] = []
+
+            class CaptureVoice(VoicePipeline):
+                async def synthesize(self, *, session_id, user_text, reply_text, mood_tag=None, user_sent_audio=False):
+                    seen_tts.append(reply_text)
+                    return None
+
+            async def _run() -> None:
+                c = BotConfig(
+                    root_dir=root, db_path=root / "b1.db", debounce_seconds=0.0,
+                    min_reply_delay=0.0, max_reply_delay=0.0, admin_users=["xw"],
+                )
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=FakeLLM(reply="&&happy&& 知道了。这就去。"), voice=CaptureVoice(c))
+                await app.on_incoming(IncomingMessage("fake", "g1", "u2", "路人", "帮我记一下", is_group=True))
+                self.assertEqual(seen_tts[-1], "知道了。这就去。")
+                self.assertEqual(ch.sent_texts[-1][1], "知道了 这就去")
+                with _mock.patch.object(app, "_call_host_sing_sync", return_value=(False, b"", {}, "rvc_offline")):
+                    await app.on_incoming(IncomingMessage("fake", "g1", "u2", "路人", "唱首晴天", is_group=True))
+                self.assertNotIn("宿主机", ch.sent_texts[-1][1])
+                self.assertIn("嗓子", ch.sent_texts[-1][1])
+                await app.stop()
+
+            asyncio.run(_run())
+
+    def test_batch2_and_3_humanize_soul_suite(self) -> None:
+        import datetime
+        import json
+        import time
+        import numpy as np
+        from bot.bili_surf import BiliSurfScheduler
+        from bot.daily_brief import DailyBriefScheduler, daily_jitter_minute
+        from bot.daily_life import format_daily_life_prompt_hint, get_daily_life_state
+        from bot.memes import MemeManager
+        from bot.memory_extractor import anchor_memory_fact_date
+        from bot.voice.gateway import _polish_voice_bubble_wav
+        from bot.voice.sing import write_wav_pcm
+
+        # 1. 记忆日期锚点 + 语音智能决策（禁 1 秒短语音/网址/数字列表）+ 柔化室温底噪
+        d_now = datetime.datetime(2026, 12, 3, 15, 0)
+        self.assertEqual(anchor_memory_fact_date("明天要去面试", "event", now_dt=d_now), "(2026-12-03) 明天要去面试")
+        self.assertEqual(anchor_memory_fact_date("2026-12-04 去面试", "event", now_dt=d_now), "2026-12-04 去面试")
+
+        vp = VoicePipeline(BotConfig(root_dir=Path(__file__).resolve().parent.parent))
+        vconf = {"enabled": True, "probability": 1.0, "quiet_hours": [], "max_chars": 150, "force_keywords": ["发语音"]}
+        self.assertFalse(vp.should_synthesize(session_id="u1", user_text="哈哈", reply_text="笑死", conf=vconf))
+        self.assertFalse(vp.should_synthesize(session_id="u1", user_text="看链接", reply_text="看这个 https://b23.tv/abc 挺乐的", conf=vconf))
+        self.assertFalse(vp.should_synthesize(session_id="u1", user_text="给我列一下", reply_text="1. 先吃饭 2. 再睡觉", conf=vconf))
+        self.assertFalse(vp.should_synthesize(session_id="u1", user_text="多少钱", reply_text="RTX 4070 大概 4999 元，2026 款 12GB", conf=vconf))
+        self.assertTrue(vp.should_synthesize(session_id="u1", user_text="累了", reply_text="今天加班累死啦，快去吃点热乎的歇会儿", conf=vconf, mood_tag="tender"))
+        self.assertTrue(vp.should_synthesize(session_id="u1", user_text="发语音", reply_text="笑死", conf=vconf))
+        self.assertTrue(vp.should_synthesize(session_id="u1", user_text="[语音]", reply_text="笑死", conf=vconf, user_sent_audio=True))
+
+        silent_wav = write_wav_pcm(np.zeros(4000, dtype=np.float32), 16000)
+        polished = _polish_voice_bubble_wav(silent_wav)
+        self.assertEqual(len(polished), len(silent_wav))
+        self.assertNotEqual(polished, silent_wav)
+
+        # 2. 滑动旁听窗口不秒清空 + 去重 + 群聊跟风复读
+        wx = WX4DesktopChannel(BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["顶级被杀者"], wx4_group_chime_in=True))
+        wx.group_reply_mode = "smart"
+        wx._record_group_ambient("顶级被杀者", "甲", "刚刚那把翻盘太帅了", "", "text", object(), object())
+        amb1 = wx._pop_group_ambient("顶级被杀者")
+        amb2 = wx._pop_group_ambient("顶级被杀者")
+        self.assertEqual(len(amb1), 1)
+        self.assertEqual(amb2, amb1)
+        wx.restore_group_ambient("顶级被杀者", amb1, "甲", "刚刚那把翻盘太帅了")
+        self.assertEqual(len(wx._pop_group_ambient("顶级被杀者")), 1)
+
+        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "甲", "确实", now_ts=1000.0, roll=0.1), "")
+        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "甲", "确实", now_ts=1005.0, roll=0.1), "")
+        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "乙", "确实", now_ts=1010.0, roll=0.1), "确实")
+        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "丙", "确实", now_ts=1020.0, roll=0.01), "")  # 冷却期内不连刷
+        wx.set_group_mode("顶级被杀者", "at_only")
+        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "丁", "草", now_ts=2000.0, roll=0.01), "")
+
+        # 3. 每日微生活线 + 表情包语义描述 + 定时抖动避让热聊 + 全群认人 + 近期事件关心 + 0-LLM 跟风复读
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config/memes/angry").mkdir(parents=True)
+            (root / "config/memes/angry/a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+            (root / "config/daily_brief.json").write_text(
+                json.dumps({"group_newspaper_enabled": True, "group_newspaper_hour": 23, "group_newspaper_min_msgs": 2, "jitter_minutes": 10, "avoid_busy_minutes": 6}),
+                encoding="utf-8",
+            )
+            mm = MemeManager(BotConfig(root_dir=root))
+            self.assertIn("angry(气鼓鼓/炸毛吐槽)", mm.build_prompt_hint("u1"))
+
+            st_d1 = get_daily_life_state(root, now_dt=datetime.datetime(2026, 12, 3, 10, 0))
+            st_d1_again = get_daily_life_state(root, now_dt=datetime.datetime(2026, 12, 3, 16, 0))
+            self.assertEqual(st_d1["slots"], st_d1_again["slots"])
+            st_d2 = get_daily_life_state(root, now_dt=datetime.datetime(2026, 12, 4, 10, 0))
+            self.assertTrue(bool(st_d2.get("yesterday_note")))
+            life_hint = format_daily_life_prompt_hint(root, now_dt=datetime.datetime(2026, 12, 4, 15, 0))
+            self.assertIn("此刻状态", life_hint)
+            self.assertIn("昨天印象", life_hint)
+
+            # 每日抖动稳定 & 群报避让正在热聊的群
+            j1 = daily_jitter_minute("2026-12-03", "newspaper", 10)
+            self.assertTrue(0 <= j1 <= 10)
+            self.assertEqual(j1, daily_jitter_minute("2026-12-03", "newspaper", 10))
+            mem = MemoryStore(root / "soul.db")
+            dt_busy = datetime.datetime(2026, 12, 3, 23, 15)
+            with mem._connect() as conn:
+                conn.execute("INSERT INTO group_log(session_id, sender_name, content, created_at) VALUES (?, ?, ?, ?)", ("顶级被杀者", "甲", "还在热聊1", dt_busy.timestamp() - 90))
+                conn.execute("INSERT INTO group_log(session_id, sender_name, content, created_at) VALUES (?, ?, ?, ?)", ("顶级被杀者", "乙", "还在热聊2", dt_busy.timestamp() - 60))
+            np_sent: list[str] = []
+
+            async def _on_np(sid: str) -> None:
+                np_sent.append(sid)
+
+            brief = DailyBriefScheduler(BotConfig(root_dir=root, channel="wx4", wx4_listen_chats=["顶级被杀者"]), mem, on_newspaper=_on_np, on_weather=lambda *_: asyncio.sleep(0), on_subscription=lambda *_: asyncio.sleep(0))
+            self.assertEqual(asyncio.run(brief.check_once(now_dt=dt_busy))["newspaper"], 0)
+            self.assertEqual(asyncio.run(brief.check_once(now_dt=dt_busy + datetime.timedelta(minutes=8)))["newspaper"], 1)
+            self.assertEqual(np_sent, ["顶级被杀者"])
+
+            # B 站自动推视频避让热聊
+            (root / "data").mkdir(exist_ok=True)
+            (root / "data/bili_surf_cache.json").write_text(
+                json.dumps({"matched": [{"bvid": "BV1BUSY0001", "title": "测试视频", "owner": "UP"}], "general": [], "hot_words": [], "updated_at": time.time()}),
+                encoding="utf-8",
+            )
+            busy_flag = [True]
+            shared_b: list[dict] = []
+
+            async def _on_bs(v: dict) -> bool:
+                shared_b.append(v)
+                return True
+
+            bs = BiliSurfScheduler(root, memory=mem, on_auto_share=_on_bs, get_share_config=lambda: {"enabled": True, "daily_limit": 2}, is_chat_busy=lambda: busy_flag[0])
+            bs._started_at = 0.0
+            self.assertFalse(asyncio.run(bs._maybe_auto_share(datetime.datetime(2026, 12, 3, 14, 0))))
+            busy_flag[0] = False
+            self.assertTrue(asyncio.run(bs._maybe_auto_share(datetime.datetime(2026, 12, 3, 14, 10))))
+
+            # 全群熟人认人（遵守 call_in_chat）+ 近期事件关心一次后不再刷 + 0-LLM 复读
+            now_t = time.time()
+            with mem._connect() as conn:
+                conn.execute(
+                    "INSERT INTO memories(session_id, fact, created_at, scope, subject, category, importance, updated_at) VALUES (?, ?, ?, 'user', ?, 'event', 4, ?)",
+                    ("顶级被杀者", "(2026-12-02) 明天要去面试大厂", now_t - 86400, "(￢_￢)", now_t - 86400),
+                )
+                conn.execute(
+                    "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, 'user', '[群友 (￢_￢)]: 睡了', ?)",
+                    ("顶级被杀者", now_t - 7200),
+                )
+
+            async def _run() -> None:
+                cfg = BotConfig(root_dir=root, db_path=root / "soul.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0, admin_users=["xw"])
+                ch = FakeChannel()
+                llm = FakeLLM(reply="来啦，今天咋样")
+                app = BotApp(cfg, channel=ch, llm=llm, memory=mem)
+                app.apply_group_settings({
+                    "user_remarks": {"顶级被杀者::...": "萧启锋", "顶级被杀者::(￢_￢)": "叶启俊", "顶级被杀者::路人": "绝密备注"},
+                    "user_profiles": {
+                        "顶级被杀者::...": {"call_in_chat": True, "bio": "高中同学爱打瓦"},
+                        "顶级被杀者::(￢_￢)": {"call_in_chat": True, "bio": "大学室友"},
+                        "顶级被杀者::路人": {"call_in_chat": False, "bio": "普通路人"},
+                    },
+                    "updated_at": 999,
+                })
+                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "(￢_￢)", "锋哥今天人呢", is_group=True))
+                sp = llm.seen_system_prompts[-1]
+                self.assertIn("叶启俊", sp)
+                self.assertIn("萧启锋", sp)
+                self.assertNotIn("绝密备注", sp)
+                self.assertIn("明天要去面试大厂", sp)
+                self.assertIn("此刻状态", sp)
+                self.assertEqual(mem.get_recent_followup_events("顶级被杀者", sender_name="(￢_￢)", is_group=True, now_ts=now_t), [])
+
+                # 0-LLM 跟风复读直接发送不走模型
+                llm_before = len(llm.seen_system_prompts)
+                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u3", "丙", "确实", is_group=True, raw={"group_echo": "确实"}))
+                self.assertEqual(len(llm.seen_system_prompts), llm_before)
+                self.assertEqual(ch.sent_texts[-1], ("顶级被杀者", "确实"))
+                await app.stop()
+
+            asyncio.run(_run())
 
 
 if __name__ == "__main__":

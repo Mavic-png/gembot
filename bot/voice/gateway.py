@@ -900,10 +900,58 @@ def _probe_port(port: int) -> bool:
         return False
 
 
+def _polish_voice_bubble_wav(wav_bytes: bytes) -> bytes:
+    """为日常聊天语音加轻微首尾柔化淡入淡出与极微弱室温底噪(-60dBFS)，消解纯数字死寂的电台播音感。"""
+    import wave
+
+    try:
+        import numpy as np
+    except Exception:
+        return wav_bytes
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            nch, sw, sr, nframes = wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.getnframes()
+            if sw != 2 or sr < 8000 or nframes < 160:
+                return wav_bytes
+            raw = wf.readframes(nframes)
+        pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        if nch > 1:
+            pcm = pcm.reshape(-1, nch)
+        n = pcm.shape[0]
+        rng = np.random.default_rng()
+        noise = rng.normal(0.0, 0.0009, size=pcm.shape).astype(np.float32)
+        # 简易滑动平滑让底噪偏暖低频，避免高频白噪沙沙声
+        if n > 4:
+            noise[1:] = 0.65 * noise[1:] + 0.35 * noise[:-1]
+            noise[2:] = 0.70 * noise[2:] + 0.30 * noise[:-2]
+        out = pcm + noise
+        fi = min(int(sr * 0.008), n // 4)
+        fo = min(int(sr * 0.012), n // 4)
+        if fi > 1:
+            ramp = np.linspace(0.0, 1.0, fi, dtype=np.float32)
+            out[:fi] *= ramp if nch == 1 else ramp[:, None]
+        if fo > 1:
+            ramp = np.linspace(1.0, 0.0, fo, dtype=np.float32)
+            out[-fo:] *= ramp if nch == 1 else ramp[:, None]
+        out_i16 = np.clip(out * 32767.0, -32768.0, 32767.0).astype(np.int16)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wo:
+            wo.setnchannels(nch)
+            wo.setsampwidth(2)
+            wo.setframerate(sr)
+            wo.writeframes(out_i16.tobytes())
+        return buf.getvalue()
+    except Exception:
+        return wav_bytes
+
+
 def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, float]:
-    text = str(req_obj.get("text") or "").strip()
-    if not text:
+    from bot.voice.pipeline import clean_text_for_tts
+
+    raw_text = str(req_obj.get("text") or "").strip()
+    if not raw_text:
         raise ValueError("empty text")
+    text = clean_text_for_tts(raw_text) or raw_text
     if callable(on_progress):
         on_progress(18, "Breeze TTS 文本转语音")
     breeze_body = json.dumps(
@@ -942,6 +990,7 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
         except Exception:
             pass
 
+    wav = _polish_voice_bubble_wav(wav)
     dur_sec = _estimate_wav_sec(wav)
     if req_obj.get("convert_to_mp3", True):
         if callable(on_progress):

@@ -489,12 +489,14 @@ class BiliSurfScheduler:
         memory: Any = None,
         on_auto_share: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
         get_share_config: Callable[[], dict[str, Any]] | None = None,
+        is_chat_busy: Callable[[], bool] | None = None,
     ) -> None:
         self.root = root
         self.proxy = proxy
         self.memory = memory
         self.on_auto_share = on_auto_share
         self.get_share_config = get_share_config
+        self.is_chat_busy = is_chat_busy
         self._started_at = time.time()
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
@@ -535,10 +537,16 @@ class BiliSurfScheduler:
             return False
         now_ts = dt.timestamp()
         last_ts = float(self.memory.get_kv("bili_share_last_ts") or 0.0)
-        min_gap = 10800.0 if limit >= 3 else 12600.0
+        import hashlib
+
+        gap_jitter = int(hashlib.sha256(f"{day_key}:{sent_today}".encode("utf-8")).hexdigest()[:6], 16) % 2400
+        min_gap = (10800.0 if limit >= 3 else 12600.0) + float(gap_jitter)
         if last_ts > 0 and (now_ts - last_ts) < min_gap:
             return False
         if last_ts <= 0 and (now_ts - self._started_at) < 600.0:
+            return False
+        if self.is_chat_busy is not None and self.is_chat_busy():
+            logger.debug("[bili] 目标会话正在热聊，延后自动分享 B 站视频")
             return False
         sent_set = set(load_sent_bvids(self.memory))
         video = await asyncio.to_thread(

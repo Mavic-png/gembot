@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import logging
 import re
@@ -18,10 +19,13 @@ logger = logging.getLogger(__name__)
 
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 _GROUP_SPEAKER_RE = re.compile(r"^\[群友\s+([^\]]{1,40})\]:\s*")
+_ABS_DATE_RE = re.compile(r"(?:20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}月\d{1,2}[日号])")
+_REL_TIME_WORDS = ("今天", "今晚", "今早", "明天", "明早", "后天", "昨天", "昨晚", "前天", "这周", "下周", "周末", "最近", "刚", "待会")
 _EXTRACTOR_SYSTEM = (
     "[UTILITY_TASK]\n"
     "你是氢基米的后台长期记忆与「单人印象档案」提炼器。请从给定微信对话中同时完成两件事：\n"
     "A) 提取值得长期记住的客观事实 memories（偏好、常玩游戏/段位、重要近事、习惯、人际关系等，忽略「在吗/哈哈/好的」等水话，最多 3 条）。\n"
+    "   - 若涉及相对时间（如今天/明天/昨晚/周末/最近）的事件（category='event'），必须结合给定当天日期写明绝对日期（如「2026-12-04 去面试」或「2026-12-03 刚熬夜打上神话」），不要只写模糊的「明天/昨天」。\n"
     "B) 以氢基米自己的视角，为本次真正互动且展现出明显特点的发言人生成/渐进更新「专属个人档案」profiles：\n"
     "   - 每个人必须体现出**独一无二**的个性、说话风格、常聊话题、和氢基米的相处模式（严禁千人一面写“性格好/爱聊天”这种套话）；\n"
     "   - 若某人已有旧档案，保留仍成立的特点并自然融入新观察，不要丢掉旧亮点；\n"
@@ -30,6 +34,17 @@ _EXTRACTOR_SYSTEM = (
     '{"memories":[{"scope":"user|group|session","subject":"发言人原昵称(私聊可留空)","category":"preference|trait|event|relationship|fact","fact":"8~40字简明事实","importance":3,"replaces":""}],'
     '"profiles":[{"subject":"发言人原昵称","tags":["2~5字个性标签1","标签2","标签3"],"impression":"22~95字氢基米视角专属印象档案"}]}'
 )
+
+
+def anchor_memory_fact_date(fact: str, category: str, *, now_dt: datetime.datetime | None = None) -> str:
+    """若 event 类记忆或含相对时间词的事实缺少绝对日期，自动补上记录日期锚点防跨周错乱。"""
+    s = (fact or "").strip()
+    if not s or _ABS_DATE_RE.search(s):
+        return s
+    if category == "event" or any(w in s for w in _REL_TIME_WORDS):
+        dt = now_dt or datetime.datetime.now()
+        return f"({dt.strftime('%Y-%m-%d')}) {s}"[:80]
+    return s
 _REBUILD_PROFILE_SYSTEM = (
     "[UTILITY_TASK]\n"
     "你是氢基米的个人印象档案整理器。请根据下面的历史聊天记录，以氢基米自己的第一人称观察视角，"
@@ -373,7 +388,10 @@ class AutoMemoryExtractor:
                     sn = str(r.get("sender_name") or "").strip()
                     if sn and sn not in speakers:
                         speakers.append(sn)
-            lines = [f"场景：{'微信群聊' if is_group else '微信私聊'}（会话={session_id}，本轮发言人={'、'.join(speakers) or '未知'}）"]
+            now_dt = datetime.datetime.now()
+            lines = [
+                f"当前日期：{now_dt.strftime('%Y-%m-%d')} | 场景：{'微信群聊' if is_group else '微信私聊'}（会话={session_id}，本轮发言人={'、'.join(speakers) or '未知'}）"
+            ]
             if existing:
                 lines.append("【已有记忆（不要重复输出，如信息已变化请用 replaces 覆盖）】")
                 lines.extend(f"- {m}" for m in existing)
@@ -415,9 +433,10 @@ class AutoMemoryExtractor:
             for it in items:
                 subj = it["subject"] or (sender_name if (is_group and it["scope"] == "user") else "")
                 scope = it["scope"] if is_group else "session"
+                fact_anchored = anchor_memory_fact_date(it["fact"], it["category"], now_dt=now_dt)
                 status = self.memory.upsert_memory(
                     session_id,
-                    it["fact"],
+                    fact_anchored,
                     scope=scope,
                     subject=subj,
                     category=it["category"],
@@ -481,8 +500,9 @@ class AutoMemoryExtractor:
                 return 0
 
             existing = self.memory.list_memories(session_id, limit=25)
+            now_dt = datetime.datetime.fromtimestamp(now)
             lines = [
-                f"场景：微信群聊·氢基米潜水旁听（会话={session_id}，本次发言群友={'、'.join(speakers[:10])}）",
+                f"当前日期：{now_dt.strftime('%Y-%m-%d')} | 场景：微信群聊·氢基米潜水旁听（会话={session_id}，本次发言群友={'、'.join(speakers[:10])}）",
                 "说明：以下为群友之间互相聊天记录（未直接与氢基米对话），请只提炼确实有信息量的长期记忆与能明显看出特点的个人印象档案。",
             ]
             if existing:
@@ -522,9 +542,10 @@ class AutoMemoryExtractor:
                 subj = it["subject"]
                 if subj and subj not in speakers:
                     subj = next((s for s in speakers if s.lower() == subj.lower()), "")
+                fact_anchored = anchor_memory_fact_date(it["fact"], it["category"], now_dt=now_dt)
                 status = self.memory.upsert_memory(
                     session_id,
-                    it["fact"],
+                    fact_anchored,
                     scope=it["scope"],
                     subject=subj,
                     category=it["category"],

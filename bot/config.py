@@ -69,6 +69,7 @@ class BotConfig:
     max_reply_delay: float = 2.8
     split_reply: bool = True
     split_max_segments: int = 2
+    typo_probability: float = 0.0
     auto_memory_enabled: bool = True
     admin_users: list[str] = field(default_factory=list)
     wx4_group_chime_in: bool = True
@@ -148,6 +149,7 @@ def load_config(root_dir: Path | None = None) -> BotConfig:
         max_reply_delay=max(0.2, float(env.get("MAX_REPLY_DELAY", "2.8") or "2.8")),
         split_reply=_as_bool(env.get("SPLIT_REPLY"), True),
         split_max_segments=max(1, int(env.get("SPLIT_MAX_SEGMENTS", "2") or "2")),
+        typo_probability=min(1.0, max(0.0, float(env.get("TYPO_PROBABILITY", "0.0") or "0.0"))),
         auto_memory_enabled=_as_bool(env.get("AUTO_MEMORY"), True),
         admin_users=_as_csv(env.get("ADMIN_USERS")),
         wx4_group_chime_in=_as_bool(env.get("WX4_GROUP_CHIME_IN"), True),

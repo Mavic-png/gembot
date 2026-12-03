@@ -159,6 +159,7 @@ class MemeManager:
         user_text: str,
         reply_text: str,
         mood_tag: str | None = None,
+        exclude_categories: set[str] | None = None,
     ) -> Path | None:
         settings = self.load_settings()
         if not self.is_enabled(session_id, settings):
@@ -167,6 +168,9 @@ class MemeManager:
         self._turn_counter[session_id] = turn
 
         catalog = self.scan_catalog(settings)
+        if exclude_categories:
+            ex_low = {str(c).strip().lower() for c in exclude_categories if c}
+            catalog = {k: v for k, v in catalog.items() if k.lower() not in ex_low}
         if not catalog:
             return None
 

@@ -85,6 +85,36 @@ def needs_image_gen(text: str) -> bool:
     return "[allow_image_gen]" in low or any(h in low for h in _IMAGE_GEN_HINTS)
 
 
+_PACING_RE = re.compile(r"\[\s*PACING\s*[:：]\s*([a-z_]+)\s*\]", re.IGNORECASE)
+
+
+def _extract_pacing_mode(text: str, *, want_guide: bool = False) -> str:
+    if want_guide:
+        return "guide"
+    m = _PACING_RE.search(text or "")
+    if m:
+        mode = m.group(1).strip().lower()
+        if mode in {"minimal", "empathy", "deep_talk", "guide", "casual"}:
+            return mode
+    return "casual"
+
+
+def _pacing_tail_instruction(mode: str, *, has_no_reply_rule: bool, is_followup: bool = False) -> str:
+    prefix = "若判断群友并非在跟你说话、无需你插嘴，请只回复 `[NO_REPLY]`；否则" if has_no_reply_rule else (
+        "本条直接发给你，请" if is_followup else "请"
+    )
+    suffix = "（不要输出 [NO_REPLY]）：" if (is_followup and not has_no_reply_rule) else "："
+    if mode == "guide":
+        return "请保留人设语气但认真作答，给出清晰精炼的分步排轴/配队要点（起手→连携循环→爆发收尾，约 120~320 字，不要贴网址，不敷衍催睡，不编造没看到的画面）："
+    if mode == "minimal":
+        return f"{prefix}随手接半句极短微信口语（2~14 字，可带合适表情包标签）直接回复正文{suffix}"
+    if mode == "empathy":
+        return f"{prefix}收起毒舌抬杠与嘲讽，用温柔真诚、有陪伴感的口语（约 30~100 字）耐心接住对方情绪并回应正文{suffix}"
+    if mode == "deep_talk":
+        return f"{prefix}自然展开你自己的主观想法、细节或回忆（约 35~130 字，保持口语感不写论文）直接回复正文{suffix}"
+    return f"{prefix}用 1~2 句轻快微信口语（约 10~38 字，最多 2 行）直接回复正文{suffix}"
+
+
 def _split_persona_and_dynamic(system_prompt: str) -> tuple[str, str]:
     idx = (system_prompt or "").find("\n## ")
     if idx < 0:
@@ -310,12 +340,8 @@ class AgyCLILLM(BaseLLM):
                 lines.append(f"- {rel}")
         lines.append("")
         has_no_reply_rule = "[NO_REPLY]" in (system_prompt or "")
-        if want_guide:
-            lines.append("请保留人设语气但认真作答，给出清晰精炼的分步排轴/配队要点（起手→连携循环→爆发收尾，约 120~320 字，不要贴网址，不敷衍催睡，不编造没看到的画面）：")
-        elif has_no_reply_rule:
-            lines.append("若判断群友并非在跟你说话、无需你插嘴，请只回复 `[NO_REPLY]`；否则用 1~2 句简短微信口语（12~35 字）回复正文：")
-        else:
-            lines.append("请用 1~2 句简短微信口语（总字数尽量 12~35 字，最多 2 行）直接回复正文：")
+        pacing_mode = _extract_pacing_mode(system_prompt, want_guide=want_guide)
+        lines.append(_pacing_tail_instruction(pacing_mode, has_no_reply_rule=has_no_reply_rule, is_followup=False))
         return "\n".join(lines)
 
     def _ordered_candidates(self) -> list[str]:
@@ -483,12 +509,8 @@ class AgyCLILLM(BaseLLM):
             for rel in staged_auds:
                 lines.append(f"- {rel}")
         has_no_reply_rule = "[NO_REPLY]" in (dynamic_ctx or "")
-        if want_guide:
-            lines.extend(["", "请保留人设语气但认真作答，给出清晰精炼的分步排轴/配队要点（起手→连携循环→爆发收尾，约 120~320 字，不要贴网址，不敷衍催睡，不编造没看到的画面）："])
-        elif has_no_reply_rule:
-            lines.extend(["", "若判断群友并非在跟你说话、无需你插嘴，请只回复 `[NO_REPLY]`；否则用 1~2 句简短微信口语（12~35 字）回复正文："])
-        else:
-            lines.extend(["", "本条直接发给你，请正常用 1~2 句简短微信口语（总字数 12~35 字，最多 2 行）直接回复正文（不要输出 [NO_REPLY]）："])
+        pacing_mode = _extract_pacing_mode(dynamic_ctx, want_guide=want_guide)
+        lines.extend(["", _pacing_tail_instruction(pacing_mode, has_no_reply_rule=has_no_reply_rule, is_followup=True)])
         return "\n".join(lines)
 
     def _ask_stream_sync(

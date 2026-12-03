@@ -3628,6 +3628,99 @@ class TestCore(unittest.TestCase):
             self.assertEqual(ms_flt["keyword"], "显卡")
             asyncio.run(app.stop())
 
+    def test_v1_phase1_soul_episodic_pacing_and_typo_default(self) -> None:
+        import json, time
+        from bot.humanize import clean_reply_text
+        from bot.llm.agy_cli import AgyCLILLM
+        from bot.memes import MemeManager
+        from bot.memory_extractor import parse_extraction_bundle, parse_extraction_bundle_v2
+        from bot.soul import SoulEngine, classify_dialogue_pacing, decay_bot_mood, detect_user_emotion
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config" / "memes" / "smug").mkdir(parents=True)
+            (root / "config" / "memes" / "comfort").mkdir(parents=True)
+            (root / "config" / "memes" / "smug" / "s.gif").write_bytes(b"GIF89a")
+            (root / "config" / "memes" / "comfort" / "c.gif").write_bytes(b"GIF89a")
+            (root / "config" / "memes_config.json").write_text(
+                json.dumps({"enabled": True, "memes_dir": "config/memes", "tag_probability": 1.0, "cooldown_turns": 0}),
+                encoding="utf-8",
+            )
+            cfg = BotConfig(root_dir=root, db_path=root / "v1.db")
+            self.assertEqual(cfg.typo_probability, 0.0)
+            mem = MemoryStore(cfg.db_path)
+
+            # 1. hit_count 加权生效
+            mem.upsert_memory("s1", "喜欢吃重庆火锅", importance=3)
+            mem.upsert_memory("s1", "喜欢吃成都火锅", importance=3)
+            with mem._connect() as conn:
+                conn.execute("UPDATE memories SET hit_count = 15 WHERE fact LIKE '%重庆%'")
+            recalled = mem.recall_memories("s1", "火锅", limit=2)
+            self.assertIn("重庆", recalled[0])
+
+            # 2. episodic_memories 去重、追忆召回、上限淘汰与严格隐私隔离
+            now = time.time()
+            id1 = mem.upsert_episodic_memory("u_dm", title="深夜连跪破防", narrative="对方打瓦连跪五把心态崩了，我陪聊安慰了好久", subject="小明", date_str="2026-12-03", importance=4, now_ts=now)
+            id2 = mem.upsert_episodic_memory("u_dm", title="深夜连跪破防", narrative="对方打瓦连跪五把心态崩了，我陪聊安慰了好久才缓过来", subject="小明", date_str="2026-12-03", importance=5, now_ts=now + 10)
+            self.assertEqual(id1, id2)
+            for i in range(6):
+                mem.upsert_episodic_memory("u_cap", title=f"事件{i}", narrative=f"完全不同的独立回忆内容编号{i}号记录", date_str=f"2026-11-0{i+1}", importance=1 if i == 0 else 3, max_per_session=5)
+            self.assertEqual(len(mem.list_episodic_memories("u_cap", limit=10)), 5)
+            # 群聊绝不泄露私聊回忆
+            mem.touch_user_activity("g_pub", is_group=True, sender_name="小明")
+            self.assertEqual(mem.recall_episodic_memories("g_pub", "还记得上次连跪破防吗", sender_name="小明", is_group=True), [])
+            # 私聊追忆词可召回
+            dm_eps = mem.recall_episodic_memories("u_dm", "还记得上次那事吗", sender_name="小明", is_group=False)
+            self.assertEqual(len(dm_eps), 1)
+            self.assertEqual(dm_eps[0]["title"], "深夜连跪破防")
+
+            # 3. SoulEngine 持续情绪衰减 + empathy 屏蔽嘲讽表情包
+            self.assertEqual(detect_user_emotion("气死我了哈哈哈太搞笑了"), "neutral")
+            self.assertEqual(detect_user_emotion("今天面试凉了又加班到十点，真的好崩溃"), "distressed")
+            self.assertEqual(detect_user_emotion("哈哈我上神话了太爽了"), "excited")
+            self.assertEqual(decay_bot_mood("happy", 5.5, 1.0), ("happy", 2.3))
+            self.assertEqual(decay_bot_mood("happy", 5.5, 2.0), ("neutral", 0.0))
+
+            soul = SoulEngine(cfg, mem)
+            soul.after_turn(session_id="u_dm", subject="小明", user_text="今天好开心", reply_mood="smug", now_ts=now)
+            plan_keep = soul.prepare_turn(session_id="u_dm", subject="小明", user_text="吃啥好呢", now_ts=now + 1800)
+            self.assertEqual(plan_keep.bot_mood, "smug")
+            self.assertGreater(plan_keep.bot_mood_intensity, 1.5)
+
+            plan_emp = soul.prepare_turn(session_id="u_dm", subject="小明", user_text="今天考砸了心态炸了真的好难受", now_ts=now + 1900)
+            self.assertEqual(plan_emp.pacing, "empathy")
+            self.assertIn("smug", plan_emp.exclude_meme_categories)
+            mm = MemeManager(cfg)
+            self.assertIsNone(
+                mm.pick_meme(session_id="u_dm", raw_reply="哈哈[meme:smug]", user_text="难受", reply_text="哈哈", exclude_categories=plan_emp.exclude_meme_categories)
+            )
+
+            # 4. 五档 pacing 与 AgyCLILLM 动态尾提示 + clean_reply_text 剥离 [PACING:...]
+            self.assertEqual(classify_dialogue_pacing("666"), "minimal")
+            self.assertEqual(classify_dialogue_pacing("晚上吃啥"), "casual")
+            self.assertEqual(classify_dialogue_pacing("其实我最近一直在想这部番的结局到底想表达什么意义，你觉得呢"), "deep_talk")
+            self.assertEqual(classify_dialogue_pacing("帮我排个冰队输出轴"), "guide")
+            self.assertEqual(clean_reply_text("[PACING:empathy] 抱抱你别难过"), "抱抱你别难过")
+            agy = AgyCLILLM(cfg)
+            p_emp = agy._build_prompt("你是氢基米\n[PACING:empathy]", [], ChatMessage(role="user", content="好难受"))
+            p_min = agy._build_prompt("你是氢基米\n[PACING:minimal]", [], ChatMessage(role="user", content="6"))
+            self.assertIn("30~100", p_emp)
+            self.assertIn("2~14", p_min)
+
+            # 5. parse_extraction_bundle 向后兼容二元组 & v2 解析 episodes/bond_lores
+            raw_v2 = json.dumps({
+                "memories": [{"scope": "session", "subject": "", "category": "preference", "fact": "爱喝冰美式", "importance": 3}],
+                "profiles": [],
+                "episodes": [{"subject": "小明", "scope": "session", "title": "一起通宵打瓦", "narrative": "昨晚两人连排四把终于翻盘上分，互损了一整晚气氛贼好", "user_emotion": "开心", "bot_stance": "得意", "importance": 4}],
+                "bond_lores": [{"subject": "小明", "lore": "每次打瓦翻盘都要互称冠军级大腿"}],
+            }, ensure_ascii=False)
+            mems_old, profs_old = parse_extraction_bundle(raw_v2)
+            self.assertEqual(len(mems_old), 1)
+            self.assertEqual(profs_old, [])
+            v2 = parse_extraction_bundle_v2(raw_v2)
+            self.assertEqual(len(v2["episodes"]), 1)
+            self.assertEqual(len(v2["bond_lores"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

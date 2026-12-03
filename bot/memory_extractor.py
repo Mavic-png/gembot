@@ -23,16 +23,17 @@ _ABS_DATE_RE = re.compile(r"(?:20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}月\d{
 _REL_TIME_WORDS = ("今天", "今晚", "今早", "明天", "明早", "后天", "昨天", "昨晚", "前天", "这周", "下周", "周末", "最近", "刚", "待会")
 _EXTRACTOR_SYSTEM = (
     "[UTILITY_TASK]\n"
-    "你是氢基米的后台长期记忆与「单人印象档案」提炼器。请从给定微信对话中同时完成两件事：\n"
-    "A) 提取值得长期记住的客观事实 memories（偏好、常玩游戏/段位、重要近事、习惯、人际关系等，忽略「在吗/哈哈/好的」等水话，最多 3 条）。\n"
-    "   - 若涉及相对时间（如今天/明天/昨晚/周末/最近）的事件（category='event'），必须结合给定当天日期写明绝对日期（如「2026-12-04 去面试」或「2026-12-03 刚熬夜打上神话」），不要只写模糊的「明天/昨天」。\n"
-    "B) 以氢基米自己的视角，为本次真正互动且展现出明显特点的发言人生成/渐进更新「专属个人档案」profiles：\n"
-    "   - 每个人必须体现出**独一无二**的个性、说话风格、常聊话题、和氢基米的相处模式（严禁千人一面写“性格好/爱聊天”这种套话）；\n"
-    "   - 若某人已有旧档案，保留仍成立的特点并自然融入新观察，不要丢掉旧亮点；\n"
-    "   - 若某人本轮只说了 1~2 句无信息水话，不要硬编，直接省略。\n"
+    "你是氢基米的后台长期记忆、单人印象档案与「共同情景回忆」提炼器。请从给定微信对话中按需完成以下任务：\n"
+    "A) 提取值得长期记住的客观事实 memories（偏好、常玩游戏/段位、重要近事、习惯、人际关系等，忽略水话，最多 3 条）。\n"
+    "   - 若涉及相对时间（如今天/明天/昨晚/周末/最近）的事件（category='event'），必须结合给定当天日期写明绝对日期。\n"
+    "B) 以氢基米自己的视角，为本次真正互动且展现出明显特点的发言人生成/渐进更新「专属个人档案」profiles（无信息水话省略）。\n"
+    "C) 提炼「共同情景回忆」episodes（宁缺毋滥，0~1 条）：仅当本段对话发生了有明显情绪起伏或纪念意义的事件（用户吐槽受挫、分享喜讯、拌嘴和好、聊透深刻话题、立下约定）时输出 1 条 60~140 字完整叙事；日常水话严格输出 []。\n"
+    "D) 提炼「专属默契/共同梗」bond_lores（0~1 条）：仅当双方形成了特有互损默契、共同梗或相处约定时输出渐进融合后的 20~90 字描述；否则输出 []。\n"
     "只输出严格 JSON 对象，不要任何解释或 Markdown 之外文字：\n"
     '{"memories":[{"scope":"user|group|session","subject":"发言人原昵称(私聊可留空)","category":"preference|trait|event|relationship|fact","fact":"8~40字简明事实","importance":3,"replaces":""}],'
-    '"profiles":[{"subject":"发言人原昵称","tags":["2~5字个性标签1","标签2","标签3"],"impression":"22~95字氢基米视角专属印象档案"}]}'
+    '"profiles":[{"subject":"发言人原昵称","tags":["2~5字个性标签1","标签2","标签3"],"impression":"22~95字氢基米视角专属印象档案"}],'
+    '"episodes":[{"subject":"发言人原昵称","scope":"user|group|session","title":"4~12字小标题","narrative":"60~140字含起因、情绪与互动细节的回忆片段","user_emotion":"对方当时情绪","bot_stance":"氢基米当时态度","importance":4}],'
+    '"bond_lores":[{"subject":"发言人原昵称","lore":"20~90字双方专属默契或共同梗"}]}'
 )
 
 
@@ -146,6 +147,44 @@ def parse_extraction_bundle(raw_text: str) -> tuple[list[dict[str, Any]], list[d
         except json.JSONDecodeError:
             pass
     return [], []
+
+
+def parse_extraction_bundle_v2(raw_text: str) -> dict[str, list[dict[str, Any]]]:
+    """解析完整提炼包：memories + profiles + episodes + bond_lores（向后兼容旧格式）。"""
+    mems, profs = parse_extraction_bundle(raw_text)
+    episodes: list[dict[str, Any]] = []
+    bond_lores: list[dict[str, Any]] = []
+    obj = _decode_first_json(raw_text)
+    if isinstance(obj, dict):
+        for ep in (obj.get("episodes") or [])[:2]:
+            if not isinstance(ep, dict):
+                continue
+            ttl = str(ep.get("title") or "").strip()[:32]
+            nar = str(ep.get("narrative") or "").strip()[:200]
+            if len(ttl) >= 2 and len(nar) >= 12:
+                try:
+                    imp = max(1, min(5, int(ep.get("importance") or 4)))
+                except (TypeError, ValueError):
+                    imp = 4
+                episodes.append({
+                    "subject": str(ep.get("subject") or "").strip()[:40],
+                    "scope": str(ep.get("scope") or "session").strip().lower(),
+                    "title": ttl,
+                    "narrative": nar,
+                    "user_emotion": str(ep.get("user_emotion") or "").strip()[:40],
+                    "bot_stance": str(ep.get("bot_stance") or "").strip()[:40],
+                    "importance": imp,
+                })
+        for bl in (obj.get("bond_lores") or [])[:3]:
+            if not isinstance(bl, dict):
+                continue
+            lore = str(bl.get("lore") or "").strip()[:120]
+            if len(lore) >= 6:
+                bond_lores.append({
+                    "subject": str(bl.get("subject") or "").strip()[:40],
+                    "lore": lore,
+                })
+    return {"memories": mems, "profiles": profs, "episodes": episodes, "bond_lores": bond_lores}
 
 
 def parse_extracted_memories(raw_text: str) -> list[dict[str, Any]]:
@@ -422,7 +461,8 @@ class AutoMemoryExtractor:
                 history=[],
                 user_message=ChatMessage(role="user", content="\n".join(lines)),
             )
-            items, profiles = parse_extraction_bundle(res.text)
+            bundle = parse_extraction_bundle_v2(res.text)
+            items, profiles = bundle["memories"], bundle["profiles"]
             self._pending_turns[session_id] = 0
             if extra_glogs:
                 max_ts = max(float(r.get("created_at") or 0.0) for r in extra_glogs)
@@ -451,10 +491,30 @@ class AutoMemoryExtractor:
                 is_group=is_group,
                 allowed_speakers=set(speakers),
             )
-            if changed or prof_changed:
+            ep_changed = 0
+            day_s = now_dt.strftime("%Y-%m-%d")
+            for ep in bundle.get("episodes") or []:
+                ep_subj = ep["subject"] or (sender_name if is_group else "")
+                ep_scope = ep["scope"] if is_group else "session"
+                if self.memory.upsert_episodic_memory(
+                    session_id,
+                    title=ep["title"],
+                    narrative=ep["narrative"],
+                    subject=ep_subj,
+                    scope=ep_scope,
+                    date_str=day_s,
+                    user_emotion=ep["user_emotion"],
+                    bot_stance=ep["bot_stance"],
+                    importance=ep["importance"],
+                ):
+                    ep_changed += 1
+            for bl in bundle.get("bond_lores") or []:
+                bl_subj = bl["subject"] or sender_name or session_id
+                self.memory.update_soul_state(session_id, bl_subj, bond_lore=bl["lore"])
+            if changed or prof_changed or ep_changed:
                 logger.info(
-                    "[memory] 后台提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份",
-                    session_id, changed, prof_changed,
+                    "[memory] 后台提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份, 情景回忆 %d 条",
+                    session_id, changed, prof_changed, ep_changed,
                 )
             if prof_changed and self._on_profiles_updated:
                 try:
@@ -531,7 +591,8 @@ class AutoMemoryExtractor:
                 history=[],
                 user_message=ChatMessage(role="user", content="\n".join(lines)),
             )
-            items, profiles = parse_extraction_bundle(res.text)
+            bundle = parse_extraction_bundle_v2(res.text)
+            items, profiles = bundle["memories"], bundle["profiles"]
             max_ts = max(float(r.get("created_at") or 0.0) for r in glogs)
             with self._ambient_lock:
                 self._ambient_since_ts[session_id] = max(self._ambient_since_ts.get(session_id, 0.0), max_ts)
@@ -557,6 +618,25 @@ class AutoMemoryExtractor:
             prof_changed = self._apply_extracted_profiles(
                 session_id, profiles, is_group=True, allowed_speakers=set(speakers)
             )
+            day_s = now_dt.strftime("%Y-%m-%d")
+            for ep in bundle.get("episodes") or []:
+                ep_subj = ep["subject"]
+                if ep_subj and ep_subj not in speakers:
+                    ep_subj = next((s for s in speakers if s.lower() == ep_subj.lower()), "")
+                self.memory.upsert_episodic_memory(
+                    session_id,
+                    title=ep["title"],
+                    narrative=ep["narrative"],
+                    subject=ep_subj,
+                    scope=ep["scope"] if ep["scope"] in {"user", "group"} else "group",
+                    date_str=day_s,
+                    user_emotion=ep["user_emotion"],
+                    bot_stance=ep["bot_stance"],
+                    importance=ep["importance"],
+                )
+            for bl in bundle.get("bond_lores") or []:
+                if bl["subject"]:
+                    self.memory.update_soul_state(session_id, bl["subject"], bond_lore=bl["lore"])
             if changed or prof_changed:
                 logger.info(
                     "[memory] 群聊静默窥屏提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份",

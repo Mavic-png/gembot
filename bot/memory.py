@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import datetime
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -260,6 +261,25 @@ class MemoryStore:
                     v TEXT NOT NULL,
                     updated_at REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS episodic_memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    subject TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'session',
+                    date_str TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    narrative TEXT NOT NULL,
+                    user_emotion TEXT NOT NULL DEFAULT '',
+                    bot_stance TEXT NOT NULL DEFAULT '',
+                    importance INTEGER NOT NULL DEFAULT 3,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    last_recalled_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_episodic_session
+                    ON episodic_memories(session_id, updated_at DESC);
                 """
             )
             # 无损迁移旧版 data/memory.db
@@ -285,6 +305,11 @@ class MemoryStore:
                 ("ai_updated_at", "REAL NOT NULL DEFAULT 0"),
                 ("chat_gain_date", "TEXT NOT NULL DEFAULT ''"),
                 ("chat_gain_today", "INTEGER NOT NULL DEFAULT 0"),
+                ("mood_intensity", "REAL NOT NULL DEFAULT 0.0"),
+                ("mood_updated_at", "REAL NOT NULL DEFAULT 0.0"),
+                ("user_mood", "TEXT NOT NULL DEFAULT 'neutral'"),
+                ("user_mood_until", "REAL NOT NULL DEFAULT 0.0"),
+                ("bond_lore", "TEXT NOT NULL DEFAULT ''"),
             ]
             for col_name, col_def in rel_migrations:
                 if col_name not in rel_cols:
@@ -453,7 +478,7 @@ class MemoryStore:
             rows = list(
                 conn.execute(
                     """
-                    SELECT id, session_id, scope, subject, category, fact, importance, updated_at
+                    SELECT id, session_id, scope, subject, category, fact, importance, updated_at, hit_count
                     FROM memories WHERE session_id = ? ORDER BY updated_at DESC, id DESC LIMIT 100
                     """,
                     (session_id,),
@@ -463,7 +488,7 @@ class MemoryStore:
             if not is_group and subj:
                 extra = conn.execute(
                     """
-                    SELECT m.id, m.session_id, m.scope, m.subject, m.category, m.fact, m.importance, m.updated_at
+                    SELECT m.id, m.session_id, m.scope, m.subject, m.category, m.fact, m.importance, m.updated_at, m.hit_count
                     FROM memories m
                     JOIN session_meta s ON m.session_id = s.session_id
                     WHERE s.is_group = 1 AND m.session_id != ? AND m.subject = ? AND m.scope = 'user'
@@ -489,7 +514,8 @@ class MemoryStore:
                 decay = 1.0 / (1.0 + age_days / 21.0)
                 r_subj = str(r["subject"] or "").strip()
                 subj_boost = 1.8 if (subj and r_subj == subj) else (0.5 if r["scope"] == "group" else 0.0)
-                total = rel + imp * 0.45 + decay + subj_boost
+                freq_boost = min(1.5, math.log1p(max(0, int(r["hit_count"] or 0))) * 0.45)
+                total = rel + imp * 0.45 + decay + subj_boost + freq_boost
                 scored.append((total, float(r["updated_at"] or 0), r))
 
             scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -641,6 +667,11 @@ class MemoryStore:
                 "ai_profile": "",
                 "ai_tags": [],
                 "ai_updated_at": 0.0,
+                "mood_intensity": 0.0,
+                "mood_updated_at": 0.0,
+                "user_mood": "neutral",
+                "user_mood_until": 0.0,
+                "bond_lore": "",
             }
         elapsed_h = max(0.0, (now - float(row["updated_at"] or now)) / 3600.0)
         decayed_anger = max(0.0, round(float(row["anger"] or 0.0) - elapsed_h * 2.0, 2))
@@ -648,6 +679,7 @@ class MemoryStore:
         mood = str(row["mood"] or "neutral")
         if decayed_anger <= 0.5 and mood == "angry":
             mood = "neutral"
+        rk = set(row.keys())
         return {
             "subject": subj,
             "affinity": aff,
@@ -658,7 +690,56 @@ class MemoryStore:
             "ai_profile": str(row["ai_profile"] or "").strip(),
             "ai_tags": self._parse_tags(row["ai_tags"]),
             "ai_updated_at": float(row["ai_updated_at"] or 0.0),
+            "mood_intensity": float(row["mood_intensity"] or 0.0) if "mood_intensity" in rk else 0.0,
+            "mood_updated_at": float(row["mood_updated_at"] or 0.0) if "mood_updated_at" in rk else 0.0,
+            "user_mood": str(row["user_mood"] or "neutral") if "user_mood" in rk else "neutral",
+            "user_mood_until": float(row["user_mood_until"] or 0.0) if "user_mood_until" in rk else 0.0,
+            "bond_lore": str(row["bond_lore"] or "").strip() if "bond_lore" in rk else "",
         }
+
+    def update_soul_state(
+        self,
+        session_id: str,
+        subject: str,
+        *,
+        mood: str | None = None,
+        mood_intensity: float | None = None,
+        user_mood: str | None = None,
+        user_mood_until: float | None = None,
+        bond_lore: str | None = None,
+        now_ts: float | None = None,
+    ) -> None:
+        """持久化双向情绪余韵、对方情绪关怀窗口与双方专属默契 bond_lore。"""
+        sid = (session_id or "").strip()
+        subj = (subject or sid or "对方").strip()
+        if not sid:
+            return
+        now = now_ts if now_ts is not None else time.time()
+        cur = self.get_relationship_state(sid, subj, now_ts=now)
+        new_mood = (mood or cur["mood"]).strip() or "neutral"
+        new_int = max(0.0, min(10.0, float(cur["mood_intensity"] if mood_intensity is None else mood_intensity)))
+        new_m_ts = now if (mood is not None or mood_intensity is not None) else float(cur["mood_updated_at"] or 0.0)
+        new_um = (user_mood if user_mood is not None else cur["user_mood"]).strip() or "neutral"
+        new_um_until = float(cur["user_mood_until"] if user_mood_until is None else user_mood_until)
+        new_lore = (str(bond_lore).strip()[:120] if bond_lore is not None else cur["bond_lore"])
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO relationship_state(
+                    session_id, subject, affinity, anger, mood, last_event, updated_at,
+                    mood_intensity, mood_updated_at, user_mood, user_mood_until, bond_lore
+                )
+                VALUES (?, ?, 55, 0.0, ?, '', ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, subject) DO UPDATE SET
+                    mood = excluded.mood,
+                    mood_intensity = excluded.mood_intensity,
+                    mood_updated_at = excluded.mood_updated_at,
+                    user_mood = excluded.user_mood,
+                    user_mood_until = excluded.user_mood_until,
+                    bond_lore = excluded.bond_lore
+                """,
+                (sid, subj, new_mood, now, new_int, new_m_ts, new_um, new_um_until, new_lore),
+            )
 
     def update_relationship_state(
         self,
@@ -1248,3 +1329,172 @@ class MemoryStore:
     def mark_event_followed(self, mem_id: int, *, now_ts: float | None = None) -> None:
         ts = now_ts if now_ts is not None else time.time()
         self.set_kv(f"event_followed:{int(mem_id)}", f"{ts:.0f}")
+
+
+    @staticmethod
+    def _bigram_similarity(a: str, b: str) -> float:
+        _wa, ba = _extract_features(a or "")
+        _wb, bb = _extract_features(b or "")
+        if not ba or not bb:
+            return 1.0 if (a or "").strip() == (b or "").strip() and (a or "").strip() else 0.0
+        inter = len(ba & bb)
+        union = len(ba | bb)
+        return inter / float(union) if union else 0.0
+
+    def upsert_episodic_memory(
+        self,
+        session_id: str,
+        *,
+        title: str,
+        narrative: str,
+        subject: str = "",
+        scope: str = "session",
+        date_str: str = "",
+        user_emotion: str = "",
+        bot_stance: str = "",
+        importance: int = 3,
+        max_per_session: int = 60,
+        now_ts: float | None = None,
+    ) -> int:
+        """写入或合并情景回忆：同会话同日 2-gram 相似度 >= 0.65 合并更新，单会话上限 60 条自动淘汰低优旧条。"""
+        sid = (session_id or "").strip()
+        ttl = (title or "").strip()[:32]
+        nar = (narrative or "").strip()[:220]
+        if not sid or not ttl or not nar:
+            return 0
+        now = now_ts if now_ts is not None else time.time()
+        dstr = (date_str or "").strip() or datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        imp = max(1, min(5, int(importance or 3)))
+        sc = (scope or "session").strip().lower()
+        if sc not in {"user", "group", "session"}:
+            sc = "session"
+        subj = (subject or "").strip()[:40]
+        with self._lock, self._connect() as conn:
+            same_day = conn.execute(
+                "SELECT id, title, narrative, importance FROM episodic_memories WHERE session_id = ? AND date_str = ?",
+                (sid, dstr),
+            ).fetchall()
+            for r in same_day:
+                sim = self._bigram_similarity(f"{ttl} {nar}", f"{r['title']} {r['narrative']}")
+                if sim >= 0.65:
+                    new_imp = max(imp, int(r["importance"] or 3))
+                    conn.execute(
+                        """
+                        UPDATE episodic_memories
+                        SET title = ?, narrative = ?, subject = CASE WHEN ? != '' THEN ? ELSE subject END,
+                            user_emotion = CASE WHEN ? != '' THEN ? ELSE user_emotion END,
+                            bot_stance = CASE WHEN ? != '' THEN ? ELSE bot_stance END,
+                            importance = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (ttl, nar, subj, subj, user_emotion, user_emotion, bot_stance, bot_stance, new_imp, now, int(r["id"])),
+                    )
+                    return int(r["id"])
+            cur = conn.execute(
+                """
+                INSERT INTO episodic_memories(
+                    session_id, subject, scope, date_str, title, narrative,
+                    user_emotion, bot_stance, importance, hit_count, created_at, updated_at, last_recalled_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)
+                """,
+                (sid, subj, sc, dstr, ttl, nar, (user_emotion or "")[:40], (bot_stance or "")[:40], imp, now, now),
+            )
+            new_id = int(cur.lastrowid or 0)
+            cap = max(5, int(max_per_session))
+            cnt_row = conn.execute("SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ?", (sid,)).fetchone()
+            extra = int(cnt_row["c"] or 0) - cap if cnt_row else 0
+            if extra > 0:
+                conn.execute(
+                    """
+                    DELETE FROM episodic_memories WHERE id IN (
+                        SELECT id FROM episodic_memories WHERE session_id = ?
+                        ORDER BY importance ASC, hit_count ASC, updated_at ASC LIMIT ?
+                    )
+                    """,
+                    (sid, extra),
+                )
+            return new_id
+
+    def list_episodic_memories(self, session_id: str, limit: int = 5) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, session_id, subject, scope, date_str, title, narrative,
+                       user_emotion, bot_stance, importance, hit_count, updated_at
+                FROM episodic_memories WHERE session_id = ?
+                ORDER BY updated_at DESC, id DESC LIMIT ?
+                """,
+                (session_id, max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def recall_episodic_memories(
+        self,
+        session_id: str,
+        query: str,
+        *,
+        sender_name: str = "",
+        is_group: bool = False,
+        limit: int = 2,
+        now_ts: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """情景回忆混合召回（严格隔离群聊不读私聊回忆；命中追忆词放宽阈值，无关闲聊返回空）。"""
+        q = (query or "").strip()
+        if not q:
+            return []
+        now = now_ts if now_ts is not None else time.time()
+        subj = (sender_name or "").strip()
+        reminisce_cues = ("还记得", "上次", "之前", "那次", "那天", "那回", "记得吗", "以前")
+        is_reminisce = any(c in q for c in reminisce_cues)
+        with self._lock, self._connect() as conn:
+            rows = list(
+                conn.execute(
+                    """
+                    SELECT id, session_id, subject, scope, date_str, title, narrative,
+                           user_emotion, bot_stance, importance, hit_count, updated_at
+                    FROM episodic_memories WHERE session_id = ?
+                    ORDER BY updated_at DESC, id DESC LIMIT 60
+                    """,
+                    (session_id,),
+                ).fetchall()
+            )
+            if not is_group and subj:
+                extra = conn.execute(
+                    """
+                    SELECT e.id, e.session_id, e.subject, e.scope, e.date_str, e.title, e.narrative,
+                           e.user_emotion, e.bot_stance, e.importance, e.hit_count, e.updated_at
+                    FROM episodic_memories e
+                    JOIN session_meta s ON e.session_id = s.session_id
+                    WHERE s.is_group = 1 AND e.session_id != ? AND e.subject = ? AND e.scope IN ('user', 'group')
+                    ORDER BY e.updated_at DESC LIMIT 15
+                    """,
+                    (session_id, subj),
+                ).fetchall()
+                rows.extend(extra)
+            if not rows:
+                return []
+
+            qw, qb = _extract_features(q)
+            scored: list[tuple[float, float, sqlite3.Row]] = []
+            for r in rows:
+                blob = f"{r['title']} {r['narrative']} {r['user_emotion']}"
+                ew, eb = _extract_features(blob)
+                rel = len(qw & ew) * 2.5 + len(qb & eb) * 1.5
+                if not is_reminisce and rel < 2.5:
+                    continue
+                imp = int(r["importance"] or 3)
+                freq_b = min(1.2, math.log1p(max(0, int(r["hit_count"] or 0))) * 0.4)
+                subj_b = 1.2 if (subj and str(r["subject"] or "") == subj) else 0.0
+                score = rel + imp * 0.5 + freq_b + subj_b
+                scored.append((score, float(r["updated_at"] or 0.0), r))
+            if not scored:
+                return []
+            scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            picked = [r for _, _, r in scored[: max(1, int(limit))]]
+            for r in picked:
+                conn.execute(
+                    "UPDATE episodic_memories SET last_recalled_at = ?, hit_count = hit_count + 1 WHERE id = ?",
+                    (now, int(r["id"])),
+                )
+            return [dict(r) for r in picked]

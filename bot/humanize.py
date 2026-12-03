@@ -23,6 +23,7 @@ _MEME_TAG_RE = re.compile(r"\[\s*meme\s*:\s*([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*\]"
 _SING_TAG_RE = re.compile(r"\[\s*SING(?:\s*[:：]\s*([^\[\]\n]{0,60})|\s*)\]", re.IGNORECASE)
 _SING_TAG_PITCH_RE = re.compile(r"\s+([+-]\d{1,2})\s*$")
 _BILI_TAG_RE = re.compile(r"\[\s*BILI\s*[:：]\s*([^\[\]\n]{1,40})\]", re.IGNORECASE)
+_PACING_TAG_RE = re.compile(r"\[\s*PACING\s*[:：]\s*[A-Za-z_]+\s*\]", re.IGNORECASE)
 _NO_REPLY_RE = re.compile(r"^\s*\[?\s*(?:NO_REPLY|SKIP_REPLY|SILENT)\s*\]?\s*$", re.IGNORECASE)
 _SPLIT_PAT = re.compile(r"(?:(?<=[。！？!?~～\n])|(?<=……)|(?<=\.\.\.))\s*")
 _CLAUSE_PAT = re.compile(r"(?<=[，；：,;])\s*")
@@ -152,6 +153,7 @@ def clean_reply_text(text: str, *, strip_periods: bool = True) -> str:
     cleaned = _MEME_TAG_RE.sub("", cleaned)
     cleaned = _SING_TAG_RE.sub("", cleaned)
     cleaned = _BILI_TAG_RE.sub("", cleaned)
+    cleaned = _PACING_TAG_RE.sub("", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return strip_casual_periods(cleaned) if strip_periods else cleaned
 

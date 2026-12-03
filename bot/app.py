@@ -71,6 +71,7 @@ from .memory_extractor import AutoMemoryExtractor
 from .models import ChatMessage, IncomingMessage
 from .proactive import ProactiveScheduler
 from .reminders import ReminderScheduler, format_natural_time, parse_reminder_request
+from .soul import SoulEngine
 from .voice import VoicePipeline
 from .voice.sing import parse_sing_request
 
@@ -111,6 +112,7 @@ class BotApp:
         self.channel = channel or create_channel(config)
         self.llm = llm or create_llm(config)
         self.memory = memory or MemoryStore(config.resolve_path(config.db_path))
+        self.soul = SoulEngine(config, self.memory)
         self.voice = voice or VoicePipeline(config)
         self.memes = memes or MemeManager(config)
         self.proactive = ProactiveScheduler(
@@ -1117,6 +1119,16 @@ class BotApp:
         life_hint = format_daily_life_prompt_hint(self.config.root_dir)
         if life_hint:
             extra_parts.append(life_hint)
+        soul_plan = self.soul.prepare_turn(
+            session_id=msg.session_id,
+            subject=rel_subject,
+            user_text=user_text,
+            is_group=msg.is_group,
+            allow_no_reply=allow_no_reply,
+            now_ts=now_ts,
+        )
+        if soul_plan.prompt_block:
+            extra_parts.append(soul_plan.prompt_block)
         deferred_imp = self.proactive.peek_deferred_impulse(msg.session_id)
         if deferred_imp and not is_sys_event:
             d_beat = deferred_imp.get("beat") if isinstance(deferred_imp.get("beat"), dict) else {}
@@ -1356,6 +1368,7 @@ class BotApp:
             extra_images=gen_images,
             allow_casual_quirks=(not is_guide_reply),
             skip_voice=is_guide_reply,
+            exclude_meme_categories=soul_plan.exclude_meme_categories,
             llm_elapsed=llm_elapsed,
         )
         if msg.is_group and hasattr(self.channel, "mark_group_engaged"):
@@ -1381,6 +1394,9 @@ class BotApp:
         self.memory.update_relationship_state(
             msg.session_id, rel_subject, user_text=rel_user_text, reply_mood=mood
         )
+        self.soul.after_turn(
+            session_id=msg.session_id, subject=rel_subject, user_text=rel_user_text, reply_mood=mood
+        )
         if msg.channel not in {"cli", "fake"} and self._has_host_gateway():
             asyncio.create_task(asyncio.to_thread(self._sync_relationships_sync))
         self.memory_extractor.record_turn(
@@ -1401,6 +1417,7 @@ class BotApp:
         allow_casual_quirks: bool = True,
         skip_voice: bool = False,
         force_voice: bool = False,
+        exclude_meme_categories: set[str] | None = None,
         llm_elapsed: float | None = None,
     ) -> str:
         vconf = self.config.load_voice_config()
@@ -1429,6 +1446,7 @@ class BotApp:
                 user_text=user_text,
                 reply_text=reply_text,
                 mood_tag=effective_mood,
+                exclude_categories=exclude_meme_categories,
             )
         )
 
@@ -1493,7 +1511,7 @@ class BotApp:
                 and not extra_images
                 and segments
             ):
-                slipped, typo_fix = maybe_inject_typo(segments[-1], prob=0.04)
+                slipped, typo_fix = maybe_inject_typo(segments[-1], prob=self.config.typo_probability)
                 segments[-1] = slipped
             for idx, seg in enumerate(segments):
                 if idx == 0 and llm_elapsed is not None and self._can_human_delay() and not self._pending_inbox.get(session_id):

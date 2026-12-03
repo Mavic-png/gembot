@@ -205,7 +205,8 @@ def handle_command(
         return f"记住啦：{arg}" if added else "这条记忆我已经记着啦。"
     if cmd == "/memories":
         entries = memory.list_memory_entries(session_id, limit=25)
-        if not entries:
+        episodes = memory.list_episodic_memories(session_id, limit=3) if hasattr(memory, "list_episodic_memories") else []
+        if not entries and not episodes:
             return "目前记忆池还是空的，聊天时我会自动提炼记住，也可以用 `/remember 内容` 手动写入。"
         cat_zh = {"preference": "偏好", "trait": "特点", "event": "事件", "relationship": "关系", "fact": "记忆"}
         lines = []
@@ -215,7 +216,15 @@ def handle_command(
             imp = int(e.get("importance") or 3)
             tag = f"[{subj} · {cat} ★{imp}] " if subj else f"[{cat} ★{imp}] "
             lines.append(f"{i}. {tag}{e['fact']}")
-        return f"当前记忆池（共 {memory.count_memories(session_id)} 条，展示最近 {len(entries)} 条）：\n" + "\n".join(lines)
+        out = (
+            f"当前记忆池（共 {memory.count_memories(session_id)} 条，展示最近 {len(entries)} 条）：\n" + "\n".join(lines)
+            if lines
+            else "当前事实记忆池为空。"
+        )
+        if episodes:
+            ep_lines = [f"- [{ep['date_str']}] 《{ep['title']}》：{ep['narrative'][:75]}" for ep in episodes]
+            out += "\n\n共同回忆录（最近 3 条）：\n" + "\n".join(ep_lines)
+        return out
     if cmd == "/forget":
         if arg:
             n = memory.delete_memory(session_id, arg)

@@ -26,14 +26,18 @@ class ProactiveScheduler:
         config: BotConfig,
         memory: MemoryStore,
         on_trigger: ProactiveTrigger,
+        *,
+        on_daily_life_refresh: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.config = config
         self.memory = memory
         self.on_trigger = on_trigger
+        self.on_daily_life_refresh = on_daily_life_refresh
         self.config_file = config.resolve_path("config/proactive.json")
         self._session_override: dict[str, bool] = {}
         self._next_idle_sec: dict[str, float] = {}
         self._pending_impulse: dict[str, dict[str, Any]] = {}
+        self._deferred_impulses: dict[str, tuple[float, dict[str, Any]]] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
@@ -84,6 +88,61 @@ class ProactiveScheduler:
 
     def pop_pending_impulse(self, session_id: str) -> dict[str, Any] | None:
         return self._pending_impulse.pop(session_id, None)
+
+    def stash_deferred_impulse(
+        self, session_id: str, impulse: dict[str, Any], *, ttl_sec: float = 2700.0, now_ts: float | None = None
+    ) -> None:
+        """两段式「先甩图戳人，回话再倒苦水」：暂存待续冲动，超时自动作废。"""
+        now = now_ts if now_ts is not None else time.time()
+        self._deferred_impulses[session_id] = (now + max(60.0, float(ttl_sec)), dict(impulse))
+
+    def pop_deferred_impulse(
+        self, session_id: str, *, now_ts: float | None = None
+    ) -> dict[str, Any] | None:
+        item = self._deferred_impulses.pop(session_id, None)
+        if not item:
+            return None
+        exp_ts, imp = item
+        now = now_ts if now_ts is not None else time.time()
+        return imp if now <= exp_ts else None
+
+    def _pick_memory_surf_target(self, session_id: str, is_group: bool) -> dict[str, str] | None:
+        """从好友印象标签（优先好感度>=60）或 preference/event 记忆里抽一个具体兴趣词，用于顺着记忆野生安利 B 站视频。"""
+        stop = {"喜欢", "经常", "平时", "最近", "群友", "视频", "这个", "那个", "聊天", "熬夜", "摸鱼", "开心", "无聊"}
+        cands: list[tuple[int, str, str]] = []
+        try:
+            for rel in self.memory.list_all_relationships(limit=40):
+                if str(rel.get("session_id") or "") != session_id:
+                    continue
+                aff = int(rel.get("affinity") or 55)
+                subj = str(rel.get("subject") or "").strip()
+                for tag in (rel.get("ai_tags") or []):
+                    t = str(tag or "").strip()
+                    if 2 <= len(t) <= 10 and t not in stop:
+                        cands.append((aff + 15 if aff >= 60 else aff, t, subj))
+        except Exception:
+            pass
+        if not cands:
+            try:
+                import re
+
+                for entry in self.memory.list_memory_entries(session_id, limit=25):
+                    if str(entry.get("category") or "") not in {"preference", "event"}:
+                        continue
+                    fact = str(entry.get("fact") or "")
+                    subj = str(entry.get("subject") or "").strip()
+                    for tok in re.findall(r"[A-Za-z0-9]{3,12}|[\u4e00-\u9fff]{2,5}", fact):
+                        if tok not in stop:
+                            cands.append((55, tok, subj))
+                            break
+            except Exception:
+                pass
+        if not cands:
+            return None
+        cands.sort(key=lambda x: -x[0])
+        top = cands[: min(5, len(cands))]
+        _sc, kw, subj = random.choice(top)
+        return {"keyword": kw, "target_user": subj if is_group else ""}
 
     def _pick_hot_gossip(self, session_id: str, *, now_ts: float) -> dict[str, str] | None:
         try:
@@ -200,6 +259,22 @@ class ProactiveScheduler:
                     },
                 ))
 
+        if bool(conf.get("memory_surf_enabled", True)):
+            last_ms_ts = float(self.memory.get_kv(f"proactive_mem_surf_ts:{session_id}") or 0.0)
+            if (ts - last_ms_ts) >= 18 * 3600:
+                ms_target = self._pick_memory_surf_target(session_id, is_group)
+                if ms_target:
+                    pool.append((
+                        2.3,
+                        {
+                            "kind": "memory_surf",
+                            "excuse": excuse,
+                            "keyword": ms_target["keyword"],
+                            "target_user": ms_target["target_user"],
+                            "mood": "happy",
+                        },
+                    ))
+
         # 3. 偶发练歌小片段（白天/傍晚，最多每 2 天 1 次）
         sing_prob = max(0.0, min(0.35, float(conf.get("sing_share_probability", 0.08))))
         last_sing_ts = float(self.memory.get_kv(f"proactive_sing_ts:{session_id}") or 0.0)
@@ -224,7 +299,7 @@ class ProactiveScheduler:
                 chosen = item
                 break
 
-        # 5. 白天/傍晚按概率升级为「突发短语音碎碎念」
+        # 5. 白天/傍晚按概率升级为「突发短语音碎碎念」或「两段式先甩图戳人」
         v_prob = max(0.0, min(0.6, float(conf.get("voice_share_probability", 0.25))))
         chosen["prefer_voice"] = bool(
             v_prob > 0
@@ -232,7 +307,34 @@ class ProactiveScheduler:
             and chosen.get("kind") in {"life_arc", "casual", "followup"}
             and random.random() < v_prob
         )
+        poke_prob = max(0.0, min(0.5, float(conf.get("poke_first_probability", 0.22))))
+        chosen["poke_first"] = bool(
+            poke_prob > 0
+            and not chosen["prefer_voice"]
+            and chosen.get("kind") in {"life_arc", "casual"}
+            and random.random() < poke_prob
+        )
         return chosen
+
+    @staticmethod
+    def _in_morning_stagger(
+        conf: dict[str, Any], session_id: str, now_dt: datetime.datetime
+    ) -> bool:
+        """quiet_hours 刚结束后的早间错峰：按日期+会话稳定生成 15~95 分钟起床偏移，避免早八整点群发感。"""
+        hours = conf.get("quiet_hours")
+        if not isinstance(hours, list) or len(hours) != 2:
+            return False
+        end_h = int(hours[1])
+        cur_min = now_dt.hour * 60 + now_dt.minute
+        end_min = end_h * 60
+        if not (end_min <= cur_min < end_min + 95):
+            return False
+        import hashlib
+
+        day_str = now_dt.strftime("%Y-%m-%d")
+        digest = hashlib.sha256(f"{day_str}:{session_id}".encode("utf-8")).hexdigest()
+        offset_min = 15 + (int(digest[:6], 16) % 81)  # 15 ~ 95 分钟
+        return cur_min < end_min + offset_min
 
     def evaluate_due_sessions(
         self, *, now_ts: float | None = None, now_dt: datetime.datetime | None = None
@@ -285,7 +387,65 @@ class ProactiveScheduler:
                 grp_recent = self.memory.get_last_chat_activity_ts(sid)
                 if grp_recent > 0 and 0.0 <= (ts - grp_recent) < grp_avoid_busy:
                     continue
+            if self._in_morning_stagger(conf, sid, dt):
+                continue
             if ts - last_act >= self._pick_idle_threshold(sid, conf, is_group=is_group):
+                due.append(meta)
+        return due
+
+    def evaluate_afterthought_sessions(
+        self,
+        *,
+        now_ts: float | None = None,
+        now_dt: datetime.datetime | None = None,
+        roll: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """第一层「余温回马枪」：刚热聊完 4~12 分钟内，每天最多 1 次自然补一句回过味来的短话。"""
+        conf = self.load_settings()
+        dt = now_dt or datetime.datetime.now()
+        ts = now_ts if now_ts is not None else time.time()
+        if self._in_quiet_hours(conf, dt):
+            return []
+        prob = max(0.0, min(1.0, float(conf.get("afterthought_probability", 0.18))))
+        if prob <= 0:
+            return []
+        day_str = dt.strftime("%Y-%m-%d")
+        allow_groups = bool(conf.get("allow_groups", False))
+        targets = set(conf.get("target_sessions") or [])
+        wx4_whitelist = (
+            set(self.config.wx4_listen_chats)
+            if (self.config.channel == "wx4" and self.config.wx4_listen_chats)
+            else set()
+        )
+        due: list[dict[str, Any]] = []
+        for meta in self.memory.list_sessions_meta():
+            sid = str(meta["session_id"])
+            if sid.strip().lower() in _NON_WECHAT_SESSIONS:
+                continue
+            if wx4_whitelist and sid not in wx4_whitelist:
+                continue
+            if not self.is_enabled(sid, conf):
+                continue
+            is_group = bool(meta["is_group"])
+            if targets and sid not in targets:
+                continue
+            if is_group and not allow_groups and sid not in targets:
+                continue
+            if int(meta["unreplied_proactive"]) > 0:
+                continue
+            if self.memory.get_kv(f"afterthought_day:{sid}") == day_str:
+                continue
+            last_user = float(meta["last_user_at"] or 0.0)
+            if last_user <= 0 or not (240.0 <= (ts - last_user) <= 720.0):
+                continue
+            recent = self.memory.get_recent_messages(sid, max_turns=6)
+            user_recent_20m = sum(
+                1 for m in recent if m.role == "user" and m.created_at > 0 and (ts - m.created_at) <= 1200.0
+            )
+            if user_recent_20m < 2:
+                continue
+            r = roll if roll is not None else random.random()
+            if r < prob:
                 due.append(meta)
         return due
 
@@ -294,10 +454,32 @@ class ProactiveScheduler:
         now_dt = datetime.datetime.now()
         now_ts = time.time()
         day_str = now_dt.strftime("%Y-%m-%d")
-        due = self.evaluate_due_sessions(now_ts=now_ts, now_dt=now_dt)
+        if self.on_daily_life_refresh is not None and 8 <= now_dt.hour <= 22:
+            try:
+                await self.on_daily_life_refresh()
+            except Exception as exc:
+                logger.debug("[proactive] LLM 日常微剧本后台生成跳过: %s", exc)
         sent = 0
+        fired_sids: set[str] = set()
+        for meta in self.evaluate_afterthought_sessions(now_ts=now_ts, now_dt=now_dt):
+            sid = str(meta["session_id"])
+            sender = str(meta["sender_name"])
+            is_group = bool(meta["is_group"])
+            self._pending_impulse[sid] = {"kind": "afterthought", "excuse": "刚才聊着聊着突然回过味来"}
+            try:
+                await self.on_trigger(sid, sender, is_group, "刚才聊着聊着突然回过味来")
+                self.memory.set_kv(f"afterthought_day:{sid}", day_str)
+                self.memory.record_proactive_sent(sid, day_str)
+                fired_sids.add(sid)
+                sent += 1
+            except Exception as exc:
+                self._pending_impulse.pop(sid, None)
+                logger.warning("[proactive] 余温回马枪发送失败 session=%s: %s", sid, exc)
+        due = self.evaluate_due_sessions(now_ts=now_ts, now_dt=now_dt)
         for meta in due:
             sid = str(meta["session_id"])
+            if sid in fired_sids:
+                continue
             sender = str(meta["sender_name"])
             is_group = bool(meta["is_group"])
             impulse = self.pick_impulse(

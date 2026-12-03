@@ -127,7 +127,7 @@ _REACTION_MOOD_CATS: dict[str, tuple[str, ...]] = {
 
 
 def pick_reaction_base_image(memes_mgr: object, mood_tag: str | None = None) -> Path | None:
-    """从现有表情包库里挑一张静态图作为底图，供群聊偷听现场压字做梗图。"""
+    """从现有表情包库里挑一张底图（优先静态图，无静态图则取 GIF 首帧），供群聊偷听现场压字做梗图。"""
     import random
 
     scan = getattr(memes_mgr, "scan_catalog", None)
@@ -137,13 +137,17 @@ def pick_reaction_base_image(memes_mgr: object, mood_tag: str | None = None) -> 
     if not catalog:
         return None
     static_exts = {".png", ".jpg", ".jpeg", ".webp"}
+    all_exts = static_exts | {".gif"}
     prefs = _REACTION_MOOD_CATS.get((mood_tag or "").strip().lower(), ("disdain", "smug", "happy", "collected"))
-    for cat in prefs:
-        cands = [p for p in (catalog.get(cat) or []) if p.suffix.lower() in static_exts]
-        if cands:
-            return random.choice(cands)
-    all_static = [p for files in catalog.values() for p in files if p.suffix.lower() in static_exts]
-    return random.choice(all_static) if all_static else None
+    for exts in (static_exts, all_exts):
+        for cat in prefs:
+            cands = [p for p in (catalog.get(cat) or []) if p.suffix.lower() in exts]
+            if cands:
+                return random.choice(cands)
+        pool = [p for files in catalog.values() for p in files if p.suffix.lower() in exts]
+        if pool:
+            return random.choice(pool)
+    return None
 
 
 def make_auto_reaction_meme(

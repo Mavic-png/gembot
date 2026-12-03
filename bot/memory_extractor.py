@@ -288,7 +288,7 @@ class AutoMemoryExtractor:
 
         if cnt >= self.batch_turns:
             asyncio.create_task(self._run_bg(session_id))
-        elif cnt >= 2:
+        elif cnt >= 1:
             self._idle_tasks[session_id] = asyncio.create_task(self._idle_flush(session_id))
 
     def record_ambient_message(
@@ -352,7 +352,7 @@ class AutoMemoryExtractor:
         except asyncio.CancelledError:
             return
         self._idle_tasks.pop(session_id, None)
-        if self._pending_turns.get(session_id, 0) >= 2:
+        if self._pending_turns.get(session_id, 0) >= 1:
             await self._run_bg(session_id)
 
     async def _run_bg(self, session_id: str) -> None:

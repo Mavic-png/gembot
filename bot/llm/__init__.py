@@ -46,6 +46,14 @@ class FallbackLLM(BaseLLM):
                 user_message=user_message,
             )
 
+    def reset_session(self, session_id: str) -> None:
+        for backend in (self.primary, self.fallback):
+            if hasattr(backend, "reset_session"):
+                try:
+                    backend.reset_session(session_id)
+                except Exception:
+                    pass
+
     async def close(self) -> None:
         await self.primary.close()
         await self.fallback.close()

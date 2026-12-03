@@ -192,6 +192,11 @@ def handle_command(
         return f"已订阅「{topic}」（每天 {hour:02d}:00 联网检查，有新动态就喊你，没消息不刷屏）~"
     if cmd == "/clear":
         n = memory.clear_history(session_id)
+        if llm is not None and hasattr(llm, "reset_session"):
+            try:
+                llm.reset_session(session_id)
+            except Exception:
+                pass
         return f"已清空当前会话上下文（共清理 {n} 条消息）。"
     if cmd == "/remember":
         if not arg:

@@ -35,32 +35,10 @@ _BILI_COOKIE_CACHE: dict[str, Any] = {"cookie": "", "ts": 0.0}
 
 
 def _get_bili_headers(*, force_refresh: bool = False) -> dict[str, str]:
-    """获取带有效访客 buvid3/buvid4 的 B 站请求头（走官方公开 finger/spi 端点，降低搜索/下载 412 概率）。"""
-    now = time.time()
-    with _BILI_COOKIE_LOCK:
-        need_fetch = force_refresh or not _BILI_COOKIE_CACHE["cookie"] or (now - float(_BILI_COOKIE_CACHE["ts"])) > 21600.0
-    if need_fetch:
-        try:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            req = urllib.request.Request(
-                "https://api.bilibili.com/x/frontend/finger/spi",
-                headers={"User-Agent": _BILI_HEADERS["User-Agent"], "Referer": _BILI_HEADERS["Referer"]},
-            )
-            with opener.open(req, timeout=5.0) as resp:
-                d = json.loads(resp.read().decode("utf-8", errors="replace")).get("data") or {}
-            b3 = str(d.get("b_3") or "").strip()
-            b4 = str(d.get("b_4") or "").strip()
-            if b3:
-                with _BILI_COOKIE_LOCK:
-                    _BILI_COOKIE_CACHE["cookie"] = f"buvid3={b3}; buvid4={b4}" if b4 else f"buvid3={b3}"
-                    _BILI_COOKIE_CACHE["ts"] = now
-        except Exception:
-            pass
-    hdr = dict(_BILI_HEADERS)
-    with _BILI_COOKIE_LOCK:
-        if _BILI_COOKIE_CACHE["cookie"]:
-            hdr["Cookie"] = str(_BILI_COOKIE_CACHE["cookie"])
-    return hdr
+    """复用 bot.link_preview 的 B 站访客 buvid3/buvid4 缓存请求头。"""
+    from ..link_preview import get_bili_headers
+
+    return get_bili_headers(force_refresh=force_refresh)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _SING_CMD_RE = re.compile(r"^/(?:sing|唱歌|点歌)(?:\s+(.*))?$", re.IGNORECASE)
 _SING_PREFIX_RE = re.compile(

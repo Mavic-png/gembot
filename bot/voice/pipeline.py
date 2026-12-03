@@ -281,20 +281,18 @@ class VoicePipeline:
         return hit
 
     def _effective_voice_conf(self, conf: dict[str, Any]) -> dict[str, Any]:
-        """若在 VM 里误拷了宿主机 127.0.0.1:8137 配置，自动切换到 OPENAI_API_BASE 同源的宿主机语音网关。"""
+        """若在 VM 里误拷了宿主机 127.0.0.1:8137 配置，自动切换到合法私网宿主机语音网关（拒绝公网 API 域名）。"""
+        from ..sync_client import derive_gateway_origin
+
         provider = str(conf.get("provider") or "openai_tts").lower()
         tts_url = str(conf.get("tts_url") or "")
-        api_base = (self.config.openai_api_base or "").strip()
-        if provider == "voice_gateway" or not api_base:
+        if provider == "voice_gateway":
             return conf
         if not any(h in tts_url for h in ("127.0.0.1", "localhost")):
             return conf
-        from urllib.parse import urlparse
-
-        parsed = urlparse(api_base)
-        host = (parsed.hostname or "").lower()
-        if host and host not in {"127.0.0.1", "localhost", "::1"} and parsed.scheme in {"http", "https"}:
-            gw_url = f"{parsed.scheme}://{parsed.netloc}/synthesize"
+        origin = derive_gateway_origin(self.config.openai_api_base)
+        if origin:
+            gw_url = f"{origin}/synthesize"
             patched = dict(conf)
             patched["provider"] = "voice_gateway"
             patched["tts_url"] = gw_url
@@ -459,6 +457,9 @@ class VoicePipeline:
             return wav_bytes
 
     async def _maybe_to_mp3(self, wav_path: Path, conf: dict[str, Any]) -> Path:
+        mode = str(conf.get("voice_send_mode") or "auto").strip().lower()
+        if self.config.channel == "wx4" and mode != "file" and conf.get("convert_to_mp3") is not True:
+            return wav_path
         if not conf.get("convert_to_mp3", True):
             return wav_path
         ffmpeg = _find_ffmpeg()

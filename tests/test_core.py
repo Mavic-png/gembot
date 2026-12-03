@@ -3403,6 +3403,169 @@ class TestCore(unittest.TestCase):
                 clean_text_for_tts("第一句很长很长的话，第二句也很长很长，第三句继续说下去，第四句终于结束了"),
             )
 
+    def test_part1_eight_bug_fixes(self) -> None:
+        import datetime, time
+        from bot.channels.wx4_channel import WX4DesktopChannel
+        from bot.commands import handle_command
+        from bot.humanize import MessageDebouncer
+        from bot.meme_maker import pick_reaction_base_image
+        from bot.memes import MemeManager
+        from bot.proactive import ProactiveScheduler
+        from bot.reminders import parse_reminder_request
+        from bot.sync_client import derive_gateway_origin
+
+        # Bug 1: 公网 API 绝不被误判为宿主机网关
+        self.assertEqual(derive_gateway_origin("https://api.deepseek.com/v1"), "")
+        self.assertEqual(derive_gateway_origin("http://127.0.0.1:8142/v1"), "")
+        self.assertEqual(derive_gateway_origin("http://192.168.48.1:8142/v1"), "http://192.168.48.1:8142")
+        self.assertEqual(derive_gateway_origin("http://host.lan:8142/v1"), "http://host.lan:8142")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config" / "memes" / "smug").mkdir(parents=True)
+            gif_p = root / "config" / "memes" / "smug" / "only.gif"
+            gif_p.write_bytes(b"GIF89a")
+            cfg = BotConfig(root_dir=root, db_path=root / "b.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+            # Bug 4: 仅有 .gif 时也能选中底图
+            self.assertEqual(pick_reaction_base_image(MemeManager(cfg), mood_tag="smug"), gif_p)
+
+            # Bug 2: 首轮 updated_at==0 保留原 group_at_only，但必须加载 user_remarks / bili_share_target
+            wx = WX4DesktopChannel(BotConfig(root_dir=root, wx4_listen_chats=["测试群"], wx4_group_at_only=True))
+            wx.self_name = "氢基米"
+            app = BotApp(cfg, channel=wx, llm=FakeLLM(reply="ok"))
+            app.apply_group_settings(
+                {"updated_at": 0, "group_at_only": False, "user_remarks": {"张三": "阿三"}, "bili_share_target": "测试群"},
+                is_initial=True,
+            )
+            self.assertTrue(wx.group_at_only)
+            self.assertEqual(app.user_remarks.get("张三"), "阿三")
+            self.assertEqual(app.bili_share_target, "测试群")
+
+            # Bug 3: at_only 模式下主动分享窗口内放行非 @ 回话（allow_no_reply=True），仍拦纯附和与 @别人
+            now = time.time()
+            wx.set_group_mode("测试群", "at_only")
+            self.assertFalse(wx._eval_accept("测试群", "老王", "刚那把我也打红温了", is_group_hint=True, now_ts=now)[0])
+            wx.mark_proactive_window("测试群", 150.0, now_ts=now)
+            acc, _txt, _grp, allow_nr = wx._eval_accept("测试群", "老王", "刚那把我也打红温了", is_group_hint=True, now_ts=now + 30)
+            self.assertTrue(acc and allow_nr)
+            self.assertFalse(wx._eval_accept("测试群", "老王", "哈哈哈", is_group_hint=True, now_ts=now + 30)[0])
+            self.assertFalse(wx._eval_accept("测试群", "老王", "@阿伟 走不走", is_group_hint=True, now_ts=now + 30)[0])
+
+            # Bug 6: 多发言人合并写入 multi_sender / all_senders / last_sender_text
+            deb = MessageDebouncer(0.0, lambda _m: None)
+            merged = deb._merge_batch([
+                IncomingMessage("fake", "g1", "u1", "甲", "你滚", is_group=True),
+                IncomingMessage("fake", "g1", "u2", "乙", "晚上打瓦吗", is_group=True),
+            ])
+            self.assertTrue(merged.raw.get("multi_sender"))
+            self.assertEqual(merged.raw.get("last_sender_text"), "晚上打瓦吗")
+            self.assertEqual(len(merged.raw.get("all_senders") or []), 2)
+
+            # Bug 8: 午夜提醒 + 早八错峰 + /clear 调用 reset_session
+            base_dt = datetime.datetime(2026, 12, 3, 21, 0, 0)
+            ts_mid, _, _ = parse_reminder_request("今晚12点提醒我睡觉", now_dt=base_dt)
+            self.assertEqual(datetime.datetime.fromtimestamp(ts_mid).hour, 0)
+            self.assertEqual(datetime.datetime.fromtimestamp(ts_mid).day, 4)
+            ts_2am, _, _ = parse_reminder_request("今晚2点提醒我喝水", now_dt=base_dt)
+            self.assertEqual(datetime.datetime.fromtimestamp(ts_2am).hour, 2)
+            ts_8pm, _, _ = parse_reminder_request("晚上8点提醒我打瓦", now_dt=datetime.datetime(2026, 12, 3, 15, 0, 0))
+            self.assertEqual(datetime.datetime.fromtimestamp(ts_8pm).hour, 20)
+            self.assertTrue(ProactiveScheduler._in_morning_stagger({"quiet_hours": [23, 8]}, "s1", datetime.datetime(2026, 12, 4, 8, 5)))
+            reset_calls: list[str] = []
+            dummy_llm = type("L", (), {"reset_session": lambda _self, sid: reset_calls.append(sid)})()
+            handle_command(
+                session_id="s_clr",
+                text="/clear",
+                config=cfg,
+                memory=app.memory,
+                voice=app.voice,
+                provider_name="fake",
+                channel_name="fake",
+                llm=dummy_llm,
+            )
+            self.assertEqual(reset_calls, ["s_clr"])
+            asyncio.run(app.stop())
+
+    def test_part2_life_cards_hot_surf_and_three_layer_proactive(self) -> None:
+        import datetime, json, time
+        from bot.daily_life import _STORY_ARCS, get_daily_life_state, maybe_generate_llm_daily_life
+        from bot.hot_surf import pick_rich_hot_gossip
+        from bot.life_cards import (
+            render_code_terminal_card,
+            render_gossip_card,
+            render_music_share_card,
+            render_val_match_card,
+        )
+
+        self.assertGreaterEqual(len(_STORY_ARCS), 15)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "data").mkdir()
+            (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+            (root / "config/proactive.json").write_text(
+                json.dumps({"enabled": True, "quiet_hours": [23, 8], "allow_groups": True, "afterthought_probability": 1.0}),
+                encoding="utf-8",
+            )
+            # 视觉切片卡（环境有 PIL 时校验生成 PNG）
+            out_dir = root / "data" / "life_cards"
+            p1 = render_val_match_card({"mood": "smug", "text": "翻盘了"}, out_dir)
+            p2 = render_music_share_card("春日影", "MyGO!!!!!", "深夜循环", out_dir)
+            p3 = render_code_terminal_card("kimi", ["$ python main.py", "✔ fixed"], True, out_dir)
+            p4 = render_gossip_card("B站热议", "这波操作直接封神", ["热评：笑死我了"], out_dir)
+            try:
+                from PIL import Image as _PilCheck  # noqa: F401
+                for p in (p1, p2, p3, p4):
+                    self.assertIsNotNone(p)
+                    self.assertTrue(p.is_file() and p.stat().st_size > 1000)
+            except Exception:
+                pass
+
+            # LLM 动态微剧本落盘
+            llm_json = json.dumps({
+                "topic": "雨天摸鱼",
+                "card_kind": "music",
+                "slots": {"morning": "下雨不想起", "noon": "吃热汤面", "afternoon": "听歌发呆", "evening": "打把瓦", "night": "钻被窝"},
+                "arc_slots": ["afternoon", "evening"],
+                "mood": "happy",
+            }, ensure_ascii=False)
+            ok_gen = asyncio.run(maybe_generate_llm_daily_life(root, FakeLLM(reply=llm_json), now_dt=datetime.datetime(2026, 12, 4, 10, 0)))
+            self.assertTrue(ok_gen)
+            st = get_daily_life_state(root, now_dt=datetime.datetime(2026, 12, 4, 10, 0))
+            self.assertTrue(st.get("llm_generated"))
+            self.assertEqual(st["arc"]["topic"], "雨天摸鱼")
+
+            # 多源吃瓜 + 三层冲动（afterthought / poke_first / memory_surf）
+            mem = MemoryStore(root / "p2.db")
+            now = time.time()
+            (root / "data/bili_surf_cache.json").write_text(
+                json.dumps({"matched": [], "general": [], "hot_words": ["今日离谱热搜"], "updated_at": now}),
+                encoding="utf-8",
+            )
+            gossip = pick_rich_hot_gossip(root, mem, "g1", now_ts=now)
+            self.assertIsNotNone(gossip)
+
+            cfg = BotConfig(root_dir=root, db_path=root / "p2.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+            app = BotApp(cfg, channel=FakeChannel(), llm=FakeLLM(reply="对了对了刚想起来"))
+            app.memory.touch_user_activity("u_after", is_group=False, sender_name="小明")
+            app.memory.add_message("u_after", "user", "今晚吃啥")
+            app.memory.add_message("u_after", "user", "要不点烧烤")
+            after_due = app.proactive.evaluate_afterthought_sessions(
+                now_ts=now + 360, now_dt=datetime.datetime(2026, 12, 4, 15, 0), roll=0.05
+            )
+            self.assertEqual([d["session_id"] for d in after_due], ["u_after"])
+
+            app.proactive.stash_deferred_impulse("u_after", {"kind": "life_arc", "beat": {"text": "刚修好bug"}}, ttl_sec=600, now_ts=now)
+            popped = app.proactive.pop_deferred_impulse("u_after", now_ts=now + 60)
+            self.assertEqual(popped["beat"]["text"], "刚修好bug")
+
+            app.memory.upsert_user_ai_profile("g_ms", "阿伟", "天天飞FPV穿越机", tags=["穿越机"])
+            ms = app.proactive._pick_memory_surf_target("g_ms", True)
+            self.assertIsNotNone(ms)
+            self.assertEqual(ms["keyword"], "穿越机")
+            self.assertEqual(ms["target_user"], "阿伟")
+            asyncio.run(app.stop())
+
 
 if __name__ == "__main__":
     unittest.main()

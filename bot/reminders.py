@@ -18,7 +18,7 @@ _REL_RE = re.compile(
     r"(?:过)?(?:(\d+|[一二两三四五六七八九十半]+)\s*(?:个)?小时)?\s*(?:(\d+|[一二两三四五六七八九十半]+)\s*分钟?)?\s*(?:(\d+)\s*秒)?\s*(?:后|之后|以后)"
 )
 _ABS_RE = re.compile(
-    r"(明早|明天早上|明天上午|明天中午|明天下午|明天晚上|明天|后天|今晚|今天晚上|今天下午|今天上午|今早|今天|早上|上午|中午|下午|晚上|凌晨)?\s*"
+    r"(明早|明天早上|明天上午|明天中午|明天下午|明天晚上|明天|后天|今晚|今天晚上|今天下午|今天上午|今早|今天|早上|上午|中午|下午|晚上|夜里|半夜|凌晨)?\s*"
     r"(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*(?:点|:|：)\s*(半|\d{1,2})?\s*分?"
 )
 
@@ -109,13 +109,19 @@ def parse_reminder_request(
         minute = 30 if m_str == "半" else (int(m_str) if m_str.isdigit() else 0)
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             return None
-        if any(k in prefix for k in ("下午", "晚上", "今晚")) and 1 <= hour <= 11:
-            hour += 12
         day_offset = 0
         if "后天" in prefix:
             day_offset = 2
         elif "明" in prefix:
             day_offset = 1
+        if any(k in prefix for k in ("今晚", "晚上", "夜里", "半夜")) and hour == 12:
+            hour = 0
+            if day_offset == 0:
+                day_offset = 1
+        elif any(k in prefix for k in ("今晚", "夜里", "半夜")) and 1 <= hour <= 5:
+            pass
+        elif any(k in prefix for k in ("下午", "晚上", "今晚")) and 1 <= hour <= 11:
+            hour += 12
         target = now.replace(hour=hour, minute=minute, second=0, microsecond=0) + datetime.timedelta(days=day_offset)
         if day_offset == 0 and target <= now:
             target += datetime.timedelta(days=1)

@@ -626,7 +626,9 @@ def chat_via_agy(req_obj: dict, llm=None) -> dict:
 
     engine = llm or _get_agy_llm()
     req_model = str(req_obj.get("model") or "").strip()
-    if req_model and req_model.lower() not in {"agy", "auto", "default"} and hasattr(engine, "set_primary_model"):
+    req_low = req_model.lower()
+    is_non_agy_model = req_low.startswith(("deepseek", "ds/", "gpt-", "o1", "o3"))
+    if req_model and req_low not in {"agy", "auto", "default"} and not is_non_agy_model and hasattr(engine, "set_primary_model"):
         engine.set_primary_model(req_model)
 
     res = asyncio.run(

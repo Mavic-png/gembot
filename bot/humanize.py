@@ -349,12 +349,16 @@ class MessageDebouncer:
             for line in m.ambient_context:
                 if line not in ambient:
                     ambient.append(line)
-        merged_raw = dict(last.raw) if isinstance(last.raw, dict) else last.raw
+        merged_raw = dict(last.raw) if isinstance(last.raw, dict) else ({} if multi_sender else last.raw)
         if isinstance(merged_raw, dict) and "allow_no_reply" in merged_raw:
             # 批次中只要有一条是直接 @ 或喊名字的，整批都不应被静默跳过
             merged_raw["allow_no_reply"] = all(
                 isinstance(m.raw, dict) and bool(m.raw.get("allow_no_reply")) for m in batch
             )
+        if multi_sender and isinstance(merged_raw, dict):
+            merged_raw["multi_sender"] = True
+            merged_raw["all_senders"] = [(m.sender_name, m.sender_id, m.text) for m in batch]
+            merged_raw["last_sender_text"] = last.text
         return IncomingMessage(
             channel=last.channel,
             session_id=last.session_id,

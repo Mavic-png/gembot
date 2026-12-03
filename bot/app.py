@@ -36,7 +36,14 @@ from .channels import BaseChannel, create_channel
 from .commands import handle_command, is_admin_user
 from .config import BotConfig
 from .daily_brief import DailyBriefScheduler, fetch_weather_sync
-from .daily_life import format_daily_life_prompt_hint
+from .daily_life import format_daily_life_prompt_hint, maybe_generate_llm_daily_life
+from .hot_surf import pick_rich_hot_gossip
+from .life_cards import (
+    render_code_terminal_card,
+    render_gossip_card,
+    render_music_share_card,
+    render_val_match_card,
+)
 from .humanize import (
     GroupRateLimiter,
     MessageDebouncer,
@@ -105,7 +112,12 @@ class BotApp:
         self.memory = memory or MemoryStore(config.resolve_path(config.db_path))
         self.voice = voice or VoicePipeline(config)
         self.memes = memes or MemeManager(config)
-        self.proactive = ProactiveScheduler(config, self.memory, self._send_proactive)
+        self.proactive = ProactiveScheduler(
+            config,
+            self.memory,
+            self._send_proactive,
+            on_daily_life_refresh=self._refresh_llm_daily_life,
+        )
         self.reminders = ReminderScheduler(self.memory, self._send_reminder_due)
         self.daily_brief = DailyBriefScheduler(
             config,
@@ -170,10 +182,17 @@ class BotApp:
         debounce = 0.0 if self.channel.channel_name == "cli" else config.debounce_seconds
         self.debouncer = MessageDebouncer(debounce, self._process_message)
 
+    def _has_host_gateway(self) -> bool:
+        from .sync_client import derive_gateway_origin
+
+        return bool(derive_gateway_origin(self.config.openai_api_base))
+
     def _on_group_log_message(self, session_id: str, sender_name: str, content: str) -> None:
         """记录全量群聊吃瓜日志，并异步触发静默窥屏自动提炼群友档案。"""
         self.memory.add_group_log(session_id, sender_name, content)
         self.memory_extractor.record_ambient_message(session_id, sender_name, content)
+        if self.channel.channel_name not in {"cli", "fake"} and session_id:
+            self.memory.touch_user_activity(session_id, is_group=True, sender_name=sender_name)
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -631,6 +650,7 @@ class BotApp:
                     await self.channel.send_text(target, seg)
         record_sent_bvid(self.memory, str(chosen.get("bvid") or ""))
         self.memory.add_message(target, "assistant", f"[分享B站视频《{chosen.get('title', '')}》] {reaction}")
+        self._open_proactive_reply_window(target, is_group=bool(at_who))
         logger.info("[bili] 已向 %s (at=%s) 发送视频卡片与安利：《%s》", target, at_who or "无", chosen.get("title", ""))
         return True
 
@@ -666,7 +686,7 @@ class BotApp:
             logger.warning("[bili_kb] 图文记忆提炼失败 (%s): %s", kw, exc)
         entry = parse_kb_distill_json(raw, kw, videos)
         save_bili_kb_entry(self.config.root_dir, entry)
-        if msg.channel not in {"cli", "fake"} and self.config.openai_api_base:
+        if msg.channel not in {"cli", "fake"} and self._has_host_gateway():
             asyncio.create_task(asyncio.to_thread(self._sync_bili_kb_sync))
         vis = entry.get("visual") or "画面记下了"
         lore = entry.get("lore") or ""
@@ -692,7 +712,7 @@ class BotApp:
         for pref in ("忘掉 ", "忘记 ", "删 ", "del "):
             if q_raw.startswith(pref):
                 ok, _ = delete_bili_kb_entry(self.config.root_dir, q_raw[len(pref):].strip())
-                if ok and msg.channel not in {"cli", "fake"} and self.config.openai_api_base:
+                if ok and msg.channel not in {"cli", "fake"} and self._has_host_gateway():
                     asyncio.create_task(asyncio.to_thread(self._sync_bili_kb_sync))
                 await self.channel.send_text(msg.session_id, "好啦，已经从 B 站笔记里抹掉了~" if ok else "笔记里没找到这个词哦。")
                 return
@@ -738,9 +758,15 @@ class BotApp:
 
     async def _handle_one_turn(self, msg: IncomingMessage) -> None:
         cmd_low = msg.text.strip().lower()
-        is_admin = is_admin_user(
-            self.config, sender_name=msg.sender_name, sender_id=msg.sender_id, is_group=msg.is_group
-        )
+        if isinstance(msg.raw, dict) and msg.raw.get("multi_sender") and msg.raw.get("all_senders"):
+            is_admin = all(
+                is_admin_user(self.config, sender_name=sn, sender_id=sid, is_group=msg.is_group)
+                for sn, sid, _txt in msg.raw["all_senders"]
+            )
+        else:
+            is_admin = is_admin_user(
+                self.config, sender_name=msg.sender_name, sender_id=msg.sender_id, is_group=msg.is_group
+            )
         if msg.image_paths:
             self._last_chat_image[msg.session_id] = msg.image_paths[-1]
         if isinstance(msg.raw, dict) and msg.raw.get("raw_media_path"):
@@ -789,7 +815,9 @@ class BotApp:
             return
         if cmd_low == "/ping":
             excuse = self.proactive.pick_excuse(self.proactive.load_settings())
-            await self._send_proactive_unlocked(msg.session_id, msg.sender_name, msg.is_group, excuse)
+            await self._send_proactive_unlocked(
+                msg.session_id, msg.sender_name, msg.is_group, excuse, allow_poke_first=False
+            )
             return
         if cmd_low == "/host" or cmd_low.startswith("/host "):
             sub = cmd_low[5:].strip()
@@ -902,6 +930,11 @@ class BotApp:
             if verdict == "warn":
                 await self._send_human_text(msg.session_id, f"{msg.sender_name} 慢点刷啦，我都看不过来了，先歇会儿")
                 return
+
+        if msg.channel != "cli" and not is_sys_event:
+            self.memory.touch_user_activity(
+                msg.session_id, is_group=msg.is_group, sender_name=msg.sender_name
+            )
 
         # 自然语言：引用逆天发言「入典」(#2)
         if not is_sys_event and msg.quoted_text and any(c in msg.text for c in _HOF_CUES):
@@ -1036,6 +1069,15 @@ class BotApp:
         life_hint = format_daily_life_prompt_hint(self.config.root_dir)
         if life_hint:
             extra_parts.append(life_hint)
+        deferred_imp = self.proactive.pop_deferred_impulse(msg.session_id)
+        if deferred_imp and not is_sys_event:
+            d_beat = deferred_imp.get("beat") if isinstance(deferred_imp.get("beat"), dict) else {}
+            d_txt = str(d_beat.get("text") or deferred_imp.get("excuse") or "").strip()
+            if d_txt:
+                extra_parts.append(
+                    "## 你几分钟前主动发图戳对方，其实就是想跟 ta 吐槽/分享这件事（现在对方回话了，顺势自然说出来！）\n"
+                    f"- 想分享的内容：{d_txt}"
+                )
         if (msg.is_group and self.bili_surf_group) or (not msg.is_group and self.bili_surf_dm):
             bili_hint = format_surf_prompt_hint(self.config.root_dir)
             if bili_hint:
@@ -1279,10 +1321,15 @@ class BotApp:
         self.memory.add_message(msg.session_id, "assistant", delivered_record)
         if followup_ev_id is not None:
             self.memory.mark_event_followed(followup_ev_id, now_ts=now_ts)
-        self.memory.update_relationship_state(
-            msg.session_id, rel_subject, user_text=msg.text, reply_mood=mood
+        rel_user_text = (
+            str(msg.raw.get("last_sender_text") or msg.text)
+            if (isinstance(msg.raw, dict) and msg.raw.get("multi_sender"))
+            else msg.text
         )
-        if msg.channel not in {"cli", "fake"} and (self.config.openai_api_base or "").strip():
+        self.memory.update_relationship_state(
+            msg.session_id, rel_subject, user_text=rel_user_text, reply_mood=mood
+        )
+        if msg.channel not in {"cli", "fake"} and self._has_host_gateway():
             asyncio.create_task(asyncio.to_thread(self._sync_relationships_sync))
         self.memory_extractor.record_turn(
             msg.session_id, is_group=msg.is_group, sender_name=msg.sender_name
@@ -1434,7 +1481,134 @@ class BotApp:
             logger.info("[voice] 当前通道不支持发语音，音频已保存至 %s", audio_path)
         return "[发送了一个表情包]" if sticker_only else reply_text
 
-    async def _try_send_proactive_sing(self, session_id: str) -> bool:
+    async def _refresh_llm_daily_life(self) -> None:
+        from .bili_surf import load_bili_surf_cache
+
+        city = (self.memory.get_kv("weather_city") or "").strip()
+        w_hint = ""
+        if city:
+            proxy = self.config.https_proxy or self.config.http_proxy
+            w_hint = await asyncio.to_thread(fetch_weather_sync, city, timeout=4.0, proxy=proxy)
+        cache = load_bili_surf_cache(self.config.root_dir)
+        hots = list(cache.get("hot_words") or [])[:5]
+        await maybe_generate_llm_daily_life(
+            self.config.root_dir, self.llm, weather_hint=w_hint, bili_hots=hots
+        )
+
+    def _maybe_render_life_card(self, beat: dict) -> Path | None:
+        ck = str((beat or {}).get("card_kind") or "").strip().lower()
+        if ck not in {"val", "code", "music"}:
+            return None
+        out_dir = self.config.resolve_path("data/life_cards")
+        if ck == "val":
+            return render_val_match_card(beat, out_dir)
+        if ck == "code":
+            txt = str(beat.get("text") or "")
+            is_fixed = any(k in txt for k in ("搞定", "天才", "跑通", "修顺", "舒适"))
+            lines = (
+                ["$ python tool.py", "✔ fixed in 1 line (missing comma)", "All checks passed in 0.42s"]
+                if is_fixed
+                else ["$ python tool.py", "Traceback (most recent call last):", "SyntaxError: invalid syntax at line 42"]
+            )
+            return render_code_terminal_card(str(beat.get("arc_topic") or "kimi — terminal"), lines, is_fixed, out_dir)
+        return render_music_share_card(
+            str(beat.get("arc_topic") or "深夜单曲循环"),
+            "氢基米耳机电台",
+            str(beat.get("text") or "单曲循环中")[:26],
+            out_dir,
+        )
+
+    async def _try_send_poke_first(self, session_id: str, is_group: bool, impulse: dict) -> bool:
+        """第二层「先甩图戳人，回话再倒苦水」：先发一张表情包或短戳词，把完整冲动暂存待续。"""
+        if self.channel.channel_name == "cli":
+            return False
+        mood = str(impulse.get("mood") or "happy")
+        meme_cat = str(impulse.get("meme_cat") or mood)
+        meme_p = self.memes.pick_meme(
+            session_id=session_id,
+            raw_reply=f"[meme:{meme_cat}]",
+            user_text="",
+            reply_text="",
+            mood_tag=mood,
+        )
+        if meme_p is not None and meme_p.is_file():
+            await self.channel.send_image(session_id, meme_p)
+            self.memory.add_message(session_id, "assistant", "[发了张表情包探头戳人]")
+        else:
+            poke = random.choice(("喂喂", "人呢", "在不在呀", "戳戳"))
+            await self.channel.send_text(session_id, poke)
+            self.memory.add_message(session_id, "assistant", poke)
+        self.proactive.stash_deferred_impulse(session_id, impulse, ttl_sec=2700.0)
+        self._open_proactive_reply_window(session_id, is_group=is_group)
+        logger.info("[proactive/poke_first] 已先发图戳人并暂存冲动 session=%s", session_id)
+        return True
+
+    async def _try_send_memory_surf(self, session_id: str, is_group: bool, impulse: dict) -> bool:
+        """第三层「顺着好友记忆野生安利 B 站视频」：搜未发过的高播视频，先甩卡片再补带挂念感的吐槽。"""
+        kw = str(impulse.get("keyword") or "").strip()
+        if not kw or self.channel.channel_name == "cli":
+            return False
+        videos = await asyncio.to_thread(
+            search_bili_videos_sync, kw, self.config.root_dir, limit=6, fetch_covers=False
+        )
+        sent_set = set(load_sent_bvids(self.memory))
+        chosen = next((v for v in videos if v.get("bvid") and str(v["bvid"]) not in sent_set), None)
+        if not chosen:
+            return False
+        card_path = await asyncio.to_thread(
+            render_bili_card_image, chosen, self.config.resolve_path("data/bili_cards")
+        )
+        target_user = str(impulse.get("target_user") or "").strip() if is_group else ""
+        sys_p = (
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人损友，自称“我”）。你刷 B 站时碰巧刷到一条和对方平时兴趣相关的视频，顺手发过来。\n"
+            "写 1~2 句极其自然、带一点挂念感的简短安利/吐槽（18~45字），不要复读完整标题，不要自己加 @ 或网址。"
+        )
+        reaction = ""
+        try:
+            res = await self.llm.generate(
+                system_prompt=sys_p,
+                history=[],
+                user_message=ChatMessage(
+                    role="user",
+                    content=f"对方兴趣词：{kw}\n视频标题：{chosen.get('title')}\nUP主：{chosen.get('owner')}",
+                    session_id=session_id,
+                ),
+            )
+            reaction = clean_reply_text(res.text)
+        except Exception:
+            pass
+        if not reaction:
+            reaction = f"刚摸鱼刷到这个，第一反应就想起你之前聊的「{kw}」哈哈"
+        url = str(chosen.get("url") or "").strip()
+        segs = split_media_comment_segments(reaction, url)
+        if card_path is not None and card_path.is_file():
+            await self.channel.send_image(session_id, card_path)
+            if self._can_human_delay():
+                await self._interruptible_sleep(session_id, random.uniform(1.6, 2.8))
+        for idx, seg in enumerate(segs):
+            if idx > 0 and self._can_human_delay():
+                await self._interruptible_sleep(session_id, random.uniform(0.8, 1.4))
+            if idx == 0 and target_user:
+                await self.channel.send_text_at(session_id, seg, at_user=target_user)
+            else:
+                await self.channel.send_text(session_id, seg)
+        record_sent_bvid(self.memory, str(chosen.get("bvid") or ""))
+        self.memory.set_kv(f"proactive_mem_surf_ts:{session_id}", f"{time.time():.0f}")
+        self.memory.add_message(session_id, "assistant", f"[顺着记忆安利B站视频《{chosen.get('title', '')}》] {reaction}")
+        self._open_proactive_reply_window(session_id, is_group=is_group)
+        logger.info("[proactive/memory_surf] 已顺着记忆(%s)野生安利 session=%s", kw, session_id)
+        return True
+
+    def _open_proactive_reply_window(self, session_id: str, *, is_group: bool) -> None:
+        if not is_group:
+            return
+        if hasattr(self.channel, "mark_proactive_window"):
+            self.channel.mark_proactive_window(session_id, 150.0)
+        if hasattr(self.channel, "get_group_mode") and hasattr(self.channel, "mark_group_engaged"):
+            if self.channel.get_group_mode(session_id) in {"smart", "free"}:
+                self.channel.mark_group_engaged(session_id)
+
+    async def _try_send_proactive_sing(self, session_id: str, *, is_group: bool = False) -> bool:
         """偶发主动分享一段 15 秒左右练歌副歌片段（宿主机 RVC 在线才发，离线静默回退文字）。"""
         if self.channel.channel_name in {"cli", "fake"} or self._sing_lock.locked():
             return False
@@ -1463,6 +1637,7 @@ class BotApp:
         await self.channel.send_text(session_id, intro)
         self.memory.set_kv(f"proactive_sing_ts:{session_id}", f"{time.time():.0f}")
         self.memory.add_message(session_id, "assistant", f"[主动分享练歌片段] {intro}")
+        self._open_proactive_reply_window(session_id, is_group=is_group)
         logger.info("[proactive] 已主动分享练歌片段 session=%s title=%s", session_id, title or "随机")
         return True
 
@@ -1473,16 +1648,29 @@ class BotApp:
             await self._send_proactive_unlocked(session_id, sender_name, is_group, excuse)
 
     async def _send_proactive_unlocked(
-        self, session_id: str, sender_name: str, is_group: bool, excuse: str
+        self,
+        session_id: str,
+        sender_name: str,
+        is_group: bool,
+        excuse: str,
+        *,
+        allow_poke_first: bool = True,
     ) -> None:
         impulse = self.proactive.pop_pending_impulse(session_id) or self.proactive.pick_impulse(
             session_id, sender_name, is_group, self.proactive.load_settings()
         )
         kind = str(impulse.get("kind") or "casual")
         if kind == "sing_snippet":
-            if await self._try_send_proactive_sing(session_id):
+            if await self._try_send_proactive_sing(session_id, is_group=is_group):
                 return
             kind = "casual"
+        if kind == "memory_surf":
+            if await self._try_send_memory_surf(session_id, is_group, impulse):
+                return
+            kind = "casual"
+        if allow_poke_first and impulse.get("poke_first") and kind in {"life_arc", "casual"}:
+            if await self._try_send_poke_first(session_id, is_group, impulse):
+                return
 
         history = self.memory.get_recent_messages(
             session_id, max_turns=min(8, self.config.max_history_turns)
@@ -1501,7 +1689,15 @@ class BotApp:
             p_extras.append(p_life)
 
         p_ev_id: int | None = None
-        if kind == "followup" and impulse.get("event_id"):
+        pre_card_path: Path | None = None
+        rich_gossip_key = ""
+        if kind == "afterthought":
+            trigger_prompt = (
+                "（系统触发：余温回马枪。你和对方几分钟前刚聊完，现在突然回过味来想补一句短话，"
+                "例如「诶对了刚突然想起来……」「越想刚才你说的那个越好笑」或补一个精准槽点。"
+                "控制在 1 句 10~32 字，极度自然，绝不寒暄问好。）"
+            )
+        elif kind == "followup" and impulse.get("event_id"):
             p_ev_id = int(impulse["event_id"])
             p_extras.append(
                 "## 可优先随口关心的近事（对方刚提过不久，顺嘴追问一句最自然）\n"
@@ -1513,7 +1709,9 @@ class BotApp:
             )
         elif kind == "life_arc" and isinstance(impulse.get("beat"), dict):
             beat = impulse["beat"]
-            meme_tip = f"，情绪对得上可在末尾附 `[meme:{beat.get('meme_cat')}]`" if beat.get("meme_cat") else ""
+            if self.channel.channel_name != "cli" and beat.get("card_kind"):
+                pre_card_path = await asyncio.to_thread(self._maybe_render_life_card, beat)
+            meme_tip = "" if pre_card_path else (f"，情绪对得上可在末尾附 `[meme:{beat.get('meme_cat')}]`" if beat.get("meme_cat") else "")
             p_extras.append(
                 "## 此刻刚发生想吐槽/炫耀的日常小事\n"
                 f"- 主题：{beat.get('arc_topic') or '今日碎片'}\n"
@@ -1523,10 +1721,29 @@ class BotApp:
                 f"（系统触发：分享欲上来了。请顺着「此刻刚发生的日常小事」用 1~2 句活人微信口语随口吐槽、炫耀或碎碎念"
                 f"（不要生硬问「你在干嘛」{meme_tip}），像真朋友冒泡一样松弛。）"
             )
-        elif kind == "hot_gossip" and impulse.get("hot_topic"):
-            p_extras.append(f"## 刚刷到的热梗/圈子瓜\n- {impulse['hot_topic']}")
+        elif kind == "hot_gossip":
+            rich = await asyncio.to_thread(pick_rich_hot_gossip, self.config.root_dir, self.memory, session_id)
+            if rich:
+                rich_gossip_key = str(rich.get("key") or "")
+                hls = list(rich.get("hot_comments") or []) or ([str(rich.get("summary") or "")] if rich.get("summary") else [])
+                if self.channel.channel_name != "cli":
+                    pre_card_path = await asyncio.to_thread(
+                        render_gossip_card,
+                        str(rich.get("source_label") or "今日热议"),
+                        str(rich.get("title") or ""),
+                        hls,
+                        self.config.resolve_path("data/life_cards"),
+                    )
+                p_extras.append(
+                    f"## 刚刷到的有血有肉吃瓜素材（{rich.get('source_label', '')}）\n"
+                    f"- 标题：{rich.get('title', '')}\n"
+                    + (f"- 摘要：{rich.get('summary', '')}\n" if rich.get("summary") else "")
+                    + ("- 神评：" + " / ".join(hls) if hls else "")
+                )
+            elif impulse.get("hot_topic"):
+                p_extras.append(f"## 刚刷到的热梗/圈子瓜\n- {impulse['hot_topic']}")
             trigger_prompt = (
-                "（系统触发：刚刷到一个好玩的瓜或热点想开团。用 1~2 句主观锐评或吐槽丢进聊天里，"
+                "（系统触发：刚刷到一个好玩的瓜想开团。你刚把吃瓜截图甩进了聊天里，紧接着补 1~2 句主观锐评或吐槽，"
                 "像损友顺手吃瓜一样自然，绝不写成新闻播报或附带网址。）"
             )
         else:
@@ -1572,17 +1789,24 @@ class BotApp:
                 anger=float(rel_state.get("anger") or 0.0),
                 deep_night=is_deep_night(),
             )
-        logger.info("[proactive/%s] 主动分享 session=%s (voice=%s): %s", kind, session_id, prefer_voice, cleaned[:80])
+        logger.info("[proactive/%s] 主动分享 session=%s (voice=%s, card=%s): %s", kind, session_id, prefer_voice, bool(pre_card_path), cleaned[:80])
+        if pre_card_path is not None and pre_card_path.is_file():
+            await self.channel.send_image(session_id, pre_card_path)
+            if self._can_human_delay():
+                await self._interruptible_sleep(session_id, random.uniform(1.5, 2.8))
         await self._deliver_reply(
             session_id, "", result.text, cleaned, mood, force_voice=prefer_voice
         )
+        self._open_proactive_reply_window(session_id, is_group=is_group)
         self.memory.add_message(session_id, "assistant", cleaned)
         if p_ev_id is not None:
             self.memory.mark_event_followed(p_ev_id)
         if kind == "life_arc" and impulse.get("beat_kv_key"):
             self.memory.set_kv(str(impulse["beat_kv_key"]), "1")
-        if kind == "hot_gossip" and impulse.get("hot_key"):
-            self.proactive.mark_hot_gossip_used(session_id, str(impulse["hot_key"]))
+        if kind == "hot_gossip":
+            hk = rich_gossip_key or str(impulse.get("hot_key") or "")
+            if hk:
+                self.proactive.mark_hot_gossip_used(session_id, hk)
 
     async def _send_reminder_due(self, item: dict) -> None:
         sid = str(item["session_id"])
@@ -1717,7 +1941,7 @@ class BotApp:
         return str(prof.get("bio") or "").strip() if isinstance(prof, dict) else ""
 
     def _schedule_relationships_sync(self) -> None:
-        if self.channel.channel_name in {"cli", "fake"} or not (self.config.openai_api_base or "").strip():
+        if self.channel.channel_name in {"cli", "fake"} or not self._has_host_gateway():
             return
         try:
             asyncio.get_running_loop().create_task(asyncio.to_thread(self._sync_relationships_sync))
@@ -1730,7 +1954,7 @@ class BotApp:
         async with self._rel_rebuild_lock:
             n = await self.memory_extractor.rebuild_all_profiles()
             logger.info("[rel] 批量提炼 AI 印象档案完成，共更新 %d 份", n)
-            if self.channel.channel_name not in {"cli", "fake"} and (self.config.openai_api_base or "").strip():
+            if self.channel.channel_name not in {"cli", "fake"} and self._has_host_gateway():
                 await asyncio.to_thread(self._sync_relationships_sync)
 
     def _format_remark_hint(self, session_id: str, subject: str, *, is_group: bool) -> str:
@@ -1783,12 +2007,12 @@ class BotApp:
                 )
         return "\n".join(parts)
 
-    def apply_group_settings(self, data: dict) -> None:
+    def apply_group_settings(self, data: dict, *, is_initial: bool = False) -> None:
         if not isinstance(data, dict):
             return
         ch = self.channel
         upd_at = int(data.get("updated_at") or 0)
-        group_changed = (upd_at != self._last_group_updated_at)
+        group_changed = (upd_at != self._last_group_updated_at) and not (is_initial and upd_at == 0)
         self._last_group_updated_at = upd_at
         if group_changed:
             raw_mode = str(data.get("group_reply_mode") or "").strip().lower()
@@ -2051,14 +2275,13 @@ class BotApp:
                     if sig != self._last_group_sync_sig:
                         first = not self._last_group_sync_sig
                         self._last_group_sync_sig = sig
-                        if (not first) or int(data.get("updated_at") or 0) > 0:
-                            self.apply_group_settings(data)
-                            logger.info(
-                                "[sync] 已热同步宿主机群聊设置: at_only=%s chime=%s recall=%s pat=%s split=%s voice=%.0f%%",
-                                data.get("group_at_only"), data.get("group_chime_in"),
-                                data.get("recall_catch_mode"), data.get("pat_reply_enabled"),
-                                data.get("split_reply"), float(data.get("voice_probability", 0.38)) * 100,
-                            )
+                        self.apply_group_settings(data, is_initial=first)
+                        logger.info(
+                            "[sync] 已热同步宿主机群聊设置: at_only=%s chime=%s recall=%s pat=%s split=%s voice=%.0f%%",
+                            data.get("group_at_only"), data.get("group_chime_in"),
+                            data.get("recall_catch_mode"), data.get("pat_reply_enabled"),
+                            data.get("split_reply"), float(data.get("voice_probability", 0.38)) * 100,
+                        )
                     share_tok = int(data.get("bili_share_now_token") or 0)
                     if self._seen_bili_share_token is None:
                         self._seen_bili_share_token = share_tok

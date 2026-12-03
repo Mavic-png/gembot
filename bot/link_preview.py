@@ -5,8 +5,11 @@ import html
 import ipaddress
 import json
 import logging
+import os
 import re
 import socket
+import threading
+import time
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -34,6 +37,55 @@ _BILI_HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9",
     "Cookie": "buvid3=infoc",
 }
+_BILI_COOKIE_LOCK = threading.Lock()
+_BILI_COOKIE_CACHE: dict[str, Any] = {"cookie": "", "ts": 0.0}
+
+
+def get_bili_proxy() -> str:
+    """B 站接口默认直连防海外代理触发 -412，仅显式配置 BILI_PROXY 时走指定代理。"""
+    return (os.environ.get("BILI_PROXY") or "").strip()
+
+
+def get_bili_headers(
+    *, force_refresh: bool = False, referer: str = "https://www.bilibili.com/"
+) -> dict[str, str]:
+    """获取带有效访客 buvid3/buvid4 的 B 站请求头（走官方公开 finger/spi 缓存 6 小时，大幅降低 412 风控）。"""
+    now = time.time()
+    with _BILI_COOKIE_LOCK:
+        need_fetch = (
+            force_refresh
+            or not _BILI_COOKIE_CACHE["cookie"]
+            or (now - float(_BILI_COOKIE_CACHE["ts"])) > 21600.0
+        )
+    if need_fetch:
+        try:
+            proxy = get_bili_proxy()
+            opener = (
+                urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+                if proxy
+                else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            )
+            req = urllib.request.Request(
+                "https://api.bilibili.com/x/frontend/finger/spi",
+                headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
+            )
+            with opener.open(req, timeout=5.0) as resp:
+                d = json.loads(resp.read().decode("utf-8", errors="replace")).get("data") or {}
+            b3 = str(d.get("b_3") or "").strip()
+            b4 = str(d.get("b_4") or "").strip()
+            if b3:
+                with _BILI_COOKIE_LOCK:
+                    _BILI_COOKIE_CACHE["cookie"] = f"buvid3={b3}; buvid4={b4}" if b4 else f"buvid3={b3}"
+                    _BILI_COOKIE_CACHE["ts"] = now
+        except Exception:
+            pass
+    hdr = dict(_BILI_HEADERS)
+    if referer:
+        hdr["Referer"] = referer
+    with _BILI_COOKIE_LOCK:
+        if _BILI_COOKIE_CACHE["cookie"]:
+            hdr["Cookie"] = str(_BILI_COOKIE_CACHE["cookie"])
+    return hdr
 
 
 def extract_first_url(text: str) -> str:

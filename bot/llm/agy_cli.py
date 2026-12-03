@@ -633,6 +633,16 @@ class AgyCLILLM(BaseLLM):
         )
         return ok, (model if ok else err), time.time() - t0
 
+    def reset_session(self, session_id: str) -> None:
+        """关闭并移除指定会话的常驻 AgyStreamWorker，供 /clear 彻底清空模型端上下文。"""
+        sid = (session_id or "").strip()
+        if not sid:
+            return
+        with self._pool_lock:
+            worker = self._workers.pop(sid, None)
+        if worker is not None:
+            worker.close()
+
     def close_sync(self) -> None:
         with self._pool_lock:
             workers = list(self._workers.values())

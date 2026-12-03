@@ -158,6 +158,75 @@ _STORY_ARCS: tuple[dict[str, Any], ...] = (
             "evening": ("完了，下午点开那部番越看越上头，刚看到神回鸡皮疙瘩起来了", "happy", "smug"),
         },
     },
+    {
+        "id": "dark_cuisine",
+        "topic": "暗黑泡面实验",
+        "beats": {
+            "noon": ("刷到个网红泡面神仙吃法，决定中午亲自下厨复刻一把", "happy", "happy"),
+            "afternoon": ("救命，中午那碗网红泡面翻车成黏糊糊的暗黑料理了，勉强炫完半碗", "angry", "disdain"),
+            "evening": ("被中午的暗黑泡面创飞了，晚饭乖乖点了份正经盖饭压惊", "lazy", "lazy"),
+        },
+    },
+    {
+        "id": "midnight_old_song",
+        "topic": "深夜听老歌",
+        "card_kind": "music",
+        "beats": {
+            "evening": ("歌单随机播到一首好几年前的老歌，前奏一响DNA直接动了", "happy", "happy"),
+            "night": ("戴着耳机把那首老歌单曲循环了五遍，莫名其妙EMO了三秒又笑出来", "shy", "shy"),
+        },
+    },
+    {
+        "id": "limited_merch",
+        "topic": "抢谷子手慢无",
+        "beats": {
+            "morning": ("定好闹钟准备蹲中午的限量周边，信誓旦旦今天必抢到", "happy", "smug"),
+            "noon": ("卡点点进去三秒售罄，这帮人的手速是装了物理外挂吧", "angry", "angry"),
+            "afternoon": ("算了抢不到就当省钱，默默把购物车里的另一件加进收藏夹", "lazy", "disdain"),
+        },
+    },
+    {
+        "id": "val_aim_lab",
+        "topic": "练枪房战神",
+        "card_kind": "val",
+        "beats": {
+            "afternoon": ("去瓦罗兰特靶场打困难人机手感火热，觉得自己今天枪法无敌", "smug", "val_brush"),
+            "evening": ("进排位第一把就被对面一枪头秒了，靶场战神实战马枪实锤", "angry", "val_aim"),
+        },
+    },
+    {
+        "id": "room_tidy_relic",
+        "topic": "整理桌面翻旧物",
+        "beats": {
+            "morning": ("突然看桌子太乱不顺眼，撸起袖子决定大扫除", "happy", "happy"),
+            "afternoon": ("收拾抽屉翻出以前乱写的小纸条和旧徽章，坐地上发了十分钟呆", "shy", "shy"),
+        },
+    },
+    {
+        "id": "horror_video",
+        "topic": "手贱看悬疑解说",
+        "beats": {
+            "evening": ("嘴硬点开一个高能悬疑恐怖解说，一边捂眼一边忍不住拉进度条", "shy", "shy"),
+            "night": ("现在洗完澡不敢关大灯了，刚才那期恐怖解说后劲也太大了吧", "angry", "lazy"),
+        },
+    },
+    {
+        "id": "group_meme_brainrot",
+        "topic": "被群友烂梗洗脑",
+        "beats": {
+            "afternoon": ("脑子里一直在循环群里最近刷的那个抽象烂梗，根本挥之不去", "lazy", "disdain"),
+            "evening": ("完蛋，刚才自言自语顺嘴把群里那句烂梗说出来了，彻底被传染了", "smug", "smug"),
+        },
+    },
+    {
+        "id": "script_refactor",
+        "topic": "重构小工具",
+        "card_kind": "code",
+        "beats": {
+            "afternoon": ("手痒把之前能跑的小工具拆开重写，结果越改报错越多", "angry", "coding"),
+            "evening": ("终于全绿跑通了！虽然功能跟原来一模一样但心理极度舒适", "smug", "smug"),
+        },
+    },
 )
 
 
@@ -200,11 +269,20 @@ def _generate_day_plan(root: Path, dt: datetime.datetime, yesterday_note: str = 
     rng = random.Random(seed)
     slots = {k: rng.choice(pools[k]) for k in _SLOT_ORDER}
     arc = rng.choice(_STORY_ARCS)
+    arc_card_kind = str(arc.get("card_kind") or "")
+    if not arc_card_kind:
+        aid = str(arc.get("id") or "")
+        if "val" in aid:
+            arc_card_kind = "val"
+        elif "bug" in aid or "script" in aid:
+            arc_card_kind = "code"
+        elif "sing" in aid or "song" in aid:
+            arc_card_kind = "music"
     arc_beats: dict[str, dict[str, str]] = {}
     for sk, (beat_text, mood, meme_cat) in (arc.get("beats") or {}).items():
         if sk in slots:
             slots[sk] = beat_text
-            arc_beats[sk] = {"text": beat_text, "mood": mood, "meme_cat": meme_cat}
+            arc_beats[sk] = {"text": beat_text, "mood": mood, "meme_cat": meme_cat, "card_kind": arc_card_kind}
     bili_extra = _pick_bili_flavor(root)
     if bili_extra:
         target_slot = "afternoon" if rng.random() < 0.6 else "evening"
@@ -275,7 +353,91 @@ def get_current_life_beat(root: Path, *, now_dt: datetime.datetime | None = None
         "arc_topic": str(arc.get("topic") or ""),
         "mood": str((beat or {}).get("mood") or "happy"),
         "meme_cat": str((beat or {}).get("meme_cat") or ""),
+        "card_kind": str((beat or {}).get("card_kind") or ""),
     }
+
+
+async def maybe_generate_llm_daily_life(
+    root: Path,
+    llm: Any,
+    *,
+    weather_hint: str = "",
+    bili_hots: list[str] | None = None,
+    now_dt: datetime.datetime | None = None,
+) -> bool:
+    """每天首次后台轻量用 LLM 动态生成当日微剧本并落盘 data/daily_life.json，失败零感回退本地剧场。"""
+    if llm is None:
+        return False
+    dt = now_dt or datetime.datetime.now()
+    day_str = dt.strftime("%Y-%m-%d")
+    cur = get_daily_life_state(root, now_dt=dt)
+    if cur.get("date") == day_str and cur.get("llm_generated"):
+        return False
+    from .models import ChatMessage
+
+    wk = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")[dt.weekday()]
+    hots = " / ".join(str(x) for x in (bili_hots or [])[:4] if x)
+    prompt = (
+        f"日期：{day_str}（{wk}）\n"
+        f"天气：{weather_hint or '未知'}\n"
+        f"昨日印象：{cur.get('yesterday_note') or '无'}\n"
+        f"近期冲浪热词：{hots or '无'}\n"
+        "请为俏皮随和的二次元宅女「氢基米」生成今天的真实轻量生活剧本，严格输出 JSON：\n"
+        '{"topic":"今日主线主题(4~8字)","card_kind":"val/code/music/空串四选一",'
+        '"slots":{"morning":"...","noon":"...","afternoon":"...","evening":"...","night":"..."},'
+        '"arc_slots":["afternoon","evening"],"mood":"happy/smug/angry/lazy/shy"}'
+    )
+    try:
+        res = await llm.generate(
+            system_prompt="[UTILITY_TASK]\n只输出一个合法 JSON 对象，不要 markdown 代码块，不要解释。",
+            history=[],
+            user_message=ChatMessage(role="user", content=prompt, session_id="__daily_life__"),
+        )
+        raw = str(getattr(res, "text", "") or "").strip()
+        s_idx, e_idx = raw.find("{"), raw.rfind("}")
+        if s_idx < 0 or e_idx <= s_idx:
+            return False
+        obj = json.loads(raw[s_idx : e_idx + 1])
+        new_slots = obj.get("slots")
+        if not isinstance(new_slots, dict) or not any(new_slots.get(k) for k in _SLOT_ORDER):
+            return False
+        merged_slots = dict(cur.get("slots") or {})
+        for k in _SLOT_ORDER:
+            val = str(new_slots.get(k) or "").strip()
+            if val:
+                merged_slots[k] = val[:90]
+        ck = str(obj.get("card_kind") or "").strip().lower()
+        if ck not in {"val", "code", "music"}:
+            ck = ""
+        mood = str(obj.get("mood") or "happy").strip().lower()
+        if mood not in {"happy", "smug", "angry", "lazy", "shy"}:
+            mood = "happy"
+        arc_keys = [k for k in (obj.get("arc_slots") or ["afternoon", "evening"]) if k in _SLOT_ORDER][:3]
+        arc_beats = {
+            k: {"text": merged_slots[k], "mood": mood, "meme_cat": mood, "card_kind": ck}
+            for k in arc_keys
+            if merged_slots.get(k)
+        }
+        updated = {
+            **cur,
+            "date": day_str,
+            "slots": merged_slots,
+            "arc": {
+                "id": f"llm_{day_str}",
+                "topic": str(obj.get("topic") or "今日碎片").strip()[:16],
+                "beats": arc_beats,
+            },
+            "llm_generated": True,
+        }
+        p = root / "data" / "daily_life.json"
+        with _LOCK:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(p)
+        return True
+    except Exception:
+        return False
 
 
 def format_daily_life_prompt_hint(root: Path, *, now_dt: datetime.datetime | None = None) -> str:

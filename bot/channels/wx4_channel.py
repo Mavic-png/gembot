@@ -473,6 +473,7 @@ class WX4DesktopChannel(BaseChannel):
         self._group_last_chime: dict[str, float] = {}
         self._group_echo_recent: dict[str, deque[tuple[float, str, str]]] = {}
         self._group_last_echo: dict[str, float] = {}
+        self._proactive_active_until: dict[str, float] = {}
         self._group_msg_seq: dict[str, int] = {}
         self.group_reply_mode: str = "at_only" if config.wx4_group_at_only else "free"
         self._group_free_chat: dict[str, bool] = {}
@@ -679,6 +680,15 @@ class WX4DesktopChannel(BaseChannel):
         """刷新群聊 2.5 分钟连续对话窗口（喊名/@/机器人真正回复后触发）。"""
         now = now_ts if now_ts is not None else time.time()
         self._group_active_until[chat_name] = (now + _GROUP_ACTIVE_WINDOW_SEC, speaker)
+
+    def mark_proactive_window(
+        self, chat_name: str, duration_sec: float = 150.0, *, now_ts: float | None = None
+    ) -> None:
+        """群聊主动分享后开启短时接茬窗口（含 at_only 模式），便于接住群友不带 @ 的回话。"""
+        now = now_ts if now_ts is not None else time.time()
+        self._proactive_active_until[chat_name] = max(
+            self._proactive_active_until.get(chat_name, 0.0), now + max(10.0, float(duration_sec))
+        )
 
     def record_ambient_text(self, chat_name: str, sender: str, text: str) -> None:
         """将 AI 选择静默跳过的群聊消息补记入旁听缓冲，保持后续吃瓜上下文连贯。"""
@@ -984,6 +994,14 @@ class WX4DesktopChannel(BaseChannel):
 
         if mode == "at_only":
             if self.self_name and not is_explicit_self:
+                if (
+                    now <= self._proactive_active_until.get(chat_name, 0.0)
+                    and cleaned
+                    and not other_at
+                    and not quoted_other
+                    and not _is_trivial_ack(cleaned)
+                ):
+                    return True, cleaned, True, True
                 return False, cleaned, True, False
             if is_reply_to_self and not cleaned:
                 cleaned = "（引用回复了你）"
@@ -2293,41 +2311,62 @@ class WX4DesktopChannel(BaseChannel):
 
     async def send_voice(self, session_id: str, audio_path: Path) -> bool:
         from ..voice.bubble import has_vb_cable_device
+        from ..voice.pipeline import _find_ffmpeg
 
         vconf = self.config.load_voice_config()
         mode = str(vconf.get("voice_send_mode") or "auto").strip().lower()
         hotkey = str(vconf.get("voice_hotkey") or "ralt").strip().lower()
-        use_bubble = (
-            mode != "file"
-            and audio_path.suffix.lower() == ".wav"
-            and (mode == "bubble" or has_vb_cable_device())
-        )
-        if use_bubble:
-            wav_sec = 0.0
-            try:
-                import wave
-
-                with wave.open(str(audio_path), "rb") as wf:
-                    sr_w = wf.getframerate()
-                    if sr_w > 0:
-                        wav_sec = wf.getnframes() / float(sr_w)
-            except Exception:
-                pass
-            bubble_timeout = max(45.0, wav_sec + 22.0)
-            try:
-                async with self._ui_lock:
-                    ok = await self._run_ui(
-                        lambda: self._send_voice_bubble_sync(session_id, audio_path, hotkey),
-                        timeout=bubble_timeout,
-                        label="send_voice_bubble",
+        ext = audio_path.suffix.lower()
+        want_bubble = mode != "file" and (mode == "bubble" or has_vb_cable_device())
+        temp_wav: Path | None = None
+        bubble_path = audio_path
+        if want_bubble and ext == ".mp3":
+            ffmpeg = _find_ffmpeg()
+            if ffmpeg:
+                cand_wav = audio_path.with_suffix(".bubble.wav")
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        ffmpeg, "-y", "-i", str(audio_path), "-ar", "44100", "-ac", "1", str(cand_wav),
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
                     )
-                if ok:
-                    logger.info("[wx4] 已通过虚拟声卡 + 按住 %s 发送绿色语音条 (%s)", hotkey, session_id)
-                    return True
-            except Exception as exc:
-                logger.warning("[wx4] 绿色语音条录制失败，回退音频文件发送: %s", exc)
-        elif mode == "auto" and audio_path.suffix.lower() == ".wav":
-            logger.info("[wx4] 未检测到 VB-CABLE 虚拟声卡，暂以音频文件发送（装好 VB-CABLE 后自动切绿条语音）")
+                    await proc.wait()
+                    if proc.returncode == 0 and cand_wav.is_file():
+                        temp_wav = cand_wav
+                        bubble_path = cand_wav
+                except Exception as exc:
+                    logger.debug("[wx4] MP3 转临时 WAV 失败，回退文件发送: %s", exc)
+        use_bubble = want_bubble and bubble_path.suffix.lower() == ".wav"
+        try:
+            if use_bubble:
+                wav_sec = 0.0
+                try:
+                    import wave
+
+                    with wave.open(str(bubble_path), "rb") as wf:
+                        sr_w = wf.getframerate()
+                        if sr_w > 0:
+                            wav_sec = wf.getnframes() / float(sr_w)
+                except Exception:
+                    pass
+                bubble_timeout = max(45.0, wav_sec + 22.0)
+                try:
+                    async with self._ui_lock:
+                        ok = await self._run_ui(
+                            lambda: self._send_voice_bubble_sync(session_id, bubble_path, hotkey),
+                            timeout=bubble_timeout,
+                            label="send_voice_bubble",
+                        )
+                    if ok:
+                        logger.info("[wx4] 已通过虚拟声卡 + 按住 %s 发送绿色语音条 (%s)", hotkey, session_id)
+                        return True
+                except Exception as exc:
+                    logger.warning("[wx4] 绿色语音条录制失败，回退音频文件发送: %s", exc)
+            elif mode == "auto" and ext == ".wav":
+                logger.info("[wx4] 未检测到 VB-CABLE 虚拟声卡，暂以音频文件发送（装好 VB-CABLE 后自动切绿条语音）")
+        finally:
+            if temp_wav is not None:
+                temp_wav.unlink(missing_ok=True)
         return await self.send_file(session_id, audio_path)
 
     async def send_file(self, session_id: str, file_path: Path) -> bool:

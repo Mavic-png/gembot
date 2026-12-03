@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import ipaddress
 import json
+import os
 import sys
 import urllib.request
 import zipfile
@@ -24,11 +26,22 @@ def _is_broken_live_bat(path: Path) -> bool:
 
 
 def derive_gateway_origin(api_base: str) -> str:
+    env_origin = (os.environ.get("HOST_GATEWAY_ORIGIN") or "").strip().rstrip("/")
+    if env_origin:
+        return env_origin
     parsed = urlparse((api_base or "").strip())
     host = (parsed.hostname or "").strip().lower()
-    if parsed.scheme in {"http", "https"} and host and host not in {"127.0.0.1", "localhost", "::1"}:
-        return f"{parsed.scheme}://{parsed.netloc}"
-    return ""
+    if parsed.scheme not in {"http", "https"} or not host or host in {"127.0.0.1", "localhost", "::1"}:
+        return ""
+    try:
+        addr = ipaddress.ip_address(host)
+        if addr.is_private and not addr.is_loopback:
+            return f"{parsed.scheme}://{parsed.netloc}"
+        return ""
+    except ValueError:
+        if parsed.port == 8142:
+            return f"{parsed.scheme}://{parsed.netloc}"
+        return ""
 
 
 def _read_dotenv_api_base(root: Path) -> str:

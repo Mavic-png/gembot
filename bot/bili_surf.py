@@ -8,13 +8,14 @@ import json
 import logging
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from .link_preview import _UA, _fetch_bilibili_sync, _fmt_count
+from .link_preview import _UA, _fetch_bilibili_sync, _fmt_count, get_bili_headers, get_bili_proxy
 
 logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
@@ -112,14 +113,26 @@ def score_video_for_profile(video: dict[str, Any], profile: dict[str, Any]) -> t
 
 
 def _http_get_json(url: str, *, proxy: str = "", timeout: float = 6.5) -> dict[str, Any]:
+    # B 站接口默认直连防海外代理 412，仅在显式配置 BILI_PROXY 时走代理
+    eff_proxy = get_bili_proxy()
     opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        if proxy
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": eff_proxy, "https": eff_proxy}))
+        if eff_proxy
         else urllib.request.build_opener(urllib.request.ProxyHandler({}))
     )
-    req = urllib.request.Request(url, headers=_BILI_HEADERS)
-    with opener.open(req, timeout=timeout) as resp:
-        return json.loads(resp.read(524288).decode("utf-8", errors="replace"))
+    for attempt in range(2):
+        req = urllib.request.Request(url, headers=get_bili_headers(force_refresh=(attempt > 0)))
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                data = json.loads(resp.read(524288).decode("utf-8", errors="replace"))
+            if isinstance(data, dict) and data.get("code") == -412 and attempt == 0:
+                continue
+            return data
+        except urllib.error.HTTPError as exc:
+            if exc.code == 412 and attempt == 0:
+                continue
+            raise
+    return {}
 
 
 def _normalize_pic_url(raw_pic: Any) -> str:
@@ -318,12 +331,13 @@ def _download_bili_cover(pic_url: str, *, proxy: str = "", timeout: float = 5.0)
     url = _normalize_pic_url(pic_url)
     if not url.startswith("http"):
         return b""
+    eff_proxy = get_bili_proxy()
     opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        if proxy
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": eff_proxy, "https": eff_proxy}))
+        if eff_proxy
         else urllib.request.build_opener(urllib.request.ProxyHandler({}))
     )
-    req = urllib.request.Request(url, headers=_BILI_HEADERS)
+    req = urllib.request.Request(url, headers=get_bili_headers())
     with opener.open(req, timeout=timeout) as resp:
         return resp.read(2 * 1024 * 1024)
 

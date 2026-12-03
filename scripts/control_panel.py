@@ -44,6 +44,7 @@ from control_ops import (
     synthesize_preview,
     test_deepseek_connection,
     trigger_bili_share_now,
+    trigger_proactive_test_now,
     trigger_rel_rebuild_profiles,
     trigger_vm_sync,
 )
@@ -341,6 +342,14 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                     msg = f"{msg} {msg_s}" if ok_s else msg
                 state.add_log(msg, "ok" if ok else "err")
                 self._send_bytes(json.dumps({"ok": ok, "message": msg, "proactive": cur}, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif u.path == "/api/proactive/test_now":
+                ok, msg = trigger_proactive_test_now(
+                    target=str(data.get("target") or ""),
+                    kind=str(data.get("kind") or "auto"),
+                    root=ROOT_DIR,
+                )
+                state.add_log(msg, "ok" if ok else "warn")
+                self._send_bytes(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False).encode("utf-8"), "application/json")
             elif u.path == "/api/life_card/preview":
                 ok, png_bytes, msg = render_life_card_preview(str(data.get("kind") or "val"), ROOT_DIR)
                 state.add_log(msg, "ok" if ok else "warn")

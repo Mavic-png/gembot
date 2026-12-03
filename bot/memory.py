@@ -577,6 +577,19 @@ class MemoryStore:
                 (session_id, now, day_str, prev_cnt + 1),
             )
 
+    def touch_proactive_timestamp(self, session_id: str, *, now_ts: float | None = None) -> None:
+        """仅刷新 last_proactive_at 防止紧接着再触发空闲冒泡，不增加 unreplied_proactive 或 daily_count（余温回马枪专用）。"""
+        now = now_ts if now_ts is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO session_meta(session_id, last_proactive_at)
+                VALUES (?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET last_proactive_at = excluded.last_proactive_at
+                """,
+                (session_id, now),
+            )
+
     def list_sessions_meta(self) -> list[dict]:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM session_meta").fetchall()

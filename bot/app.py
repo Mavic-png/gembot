@@ -133,6 +133,8 @@ class BotApp:
         self.bili_share_target: str = ""
         self.bili_share_at: str = ""
         self._last_auto_meme_ts: dict[str, float] = {}
+        self._seen_proactive_mtime: float = 0.0
+        self._seen_proactive_test_token: int | None = None
         self.user_remarks: dict[str, str] = {}
         self.user_profiles: dict[str, dict] = {}
         self.group_remarks: dict[str, str] = {}
@@ -333,9 +335,10 @@ class BotApp:
                 err_d = json.loads(body)
                 if err_d.get("code") == "rvc_offline":
                     return False, b"", {}, "rvc_offline"
-                return False, b"", {}, str(err_d.get("message") or body[:160])
+                detail = str(err_d.get("message") or body[:160])
+                return False, b"", {}, f"http_{exc.code}: {detail}"
             except Exception:
-                return False, b"", {}, body[:160] or str(exc)
+                return False, b"", {}, f"http_{exc.code}: {body[:160] or exc}"
         except Exception as exc:
             return False, b"", {}, str(exc)
 
@@ -385,8 +388,15 @@ class BotApp:
                         else "这会儿嗓子有点哑唱不动了，晚点再唱给你听吧"
                     )
                     await self.channel.send_text(msg.session_id, offline_msg)
-                elif any(k in err_low for k in ("urlopen", "connection", "timed out", "timeout", "refused", "http error 5", "internal", "importerror", "attributeerror")):
-                    await self.channel.send_text(msg.session_id, "嘶，宿主机翻唱服务刚才卡壳或连不上了，稍等几秒再点一次试试？")
+                elif err_low.startswith("http_5") or any(
+                    k in err_low
+                    for k in (
+                        "urlopen", "connection", "timed out", "timeout", "refused",
+                        "http error 5", "internal", "importerror", "attributeerror",
+                        "412", "403", "ffmpeg", "分离", "解码", "下载", "rvc",
+                    )
+                ):
+                    await self.channel.send_text(msg.session_id, "嘶，宿主机翻唱服务或音源拉取刚才卡壳了，稍等几秒再点一次试试？")
                 else:
                     await self.channel.send_text(msg.session_id, f"嘶，刚才没找到合适的《{query or '这首'}》高潮伴奏，换首歌点试试？")
                 return False
@@ -556,16 +566,46 @@ class BotApp:
             return
         await self._send_morning_weather(msg.session_id, city, unlocked=True)
 
-    def _resolve_bili_share_dest(self) -> tuple[str, str]:
+    def _is_group_session(self, session_id: str, fallback_at: str = "") -> bool:
+        sid = (session_id or "").strip()
+        if not sid:
+            return False
+        for m in self.memory.list_sessions_meta():
+            if str(m.get("session_id") or "") == sid:
+                return bool(m.get("is_group"))
+        admins = {str(a).strip() for a in (self.config.admin_users or []) if str(a).strip()}
+        if sid in admins or (fallback_at and sid == fallback_at):
+            return False
+        return True
+
+    def _resolve_bili_share_dest(self, video: dict | None = None) -> tuple[str, str]:
         at_user = (self.bili_share_at or "").strip()
         if not at_user and self.config.admin_users:
             at_user = str(self.config.admin_users[0]).strip()
         target = (self.bili_share_target or "").strip()
         if not target:
             chats = [str(c).strip() for c in (getattr(self.channel, "listen_chats", None) or self.config.wx4_listen_chats or []) if str(c).strip()]
-            groups = [c for c in chats if c != at_user and c != "文件传输助手"]
-            target = groups[0] if groups else (chats[0] if chats else at_user)
-        if target and at_user and target == at_user:
+            valid = [c for c in chats if c != "文件传输助手"]
+            groups = [c for c in valid if self._is_group_session(c, at_user)]
+            if video and valid:
+                # 优先在白名单群聊与高好感(>=70)私聊中按兴趣匹配挑最合适投递会话
+                meta_map = {str(m.get("session_id") or ""): m for m in self.memory.list_sessions_meta()}
+                cands: list[str] = list(groups)
+                for c in valid:
+                    if c in cands:
+                        continue
+                    rel = self.memory.get_relationship_state(c, str((meta_map.get(c) or {}).get("sender_name") or c))
+                    if int(rel.get("affinity") or 55) >= 70:
+                        cands.append(c)
+                for c in cands:
+                    hit = pick_best_target_member(video, self.memory, c, default_at="")
+                    if hit:
+                        target = c
+                        at_user = hit if self._is_group_session(c, at_user) else ""
+                        break
+            if not target:
+                target = groups[0] if groups else (valid[0] if valid else at_user)
+        if target and (not self._is_group_session(target, at_user) or target == at_user):
             at_user = ""
         return target, at_user
 
@@ -605,7 +645,9 @@ class BotApp:
         if not chosen or not chosen.get("title"):
             logger.warning("[bili] 主动推视频跳过：暂无可分享的新视频")
             return False
-        if target and target != at_who:
+        target, at_who = self._resolve_bili_share_dest(chosen)
+        target_is_group = self._is_group_session(target, at_who)
+        if target and target_is_group:
             matched_member = pick_best_target_member(
                 chosen, self.memory, target, default_at=at_who
             )
@@ -653,7 +695,7 @@ class BotApp:
                     await self.channel.send_text(target, seg)
         record_sent_bvid(self.memory, str(chosen.get("bvid") or ""))
         self.memory.add_message(target, "assistant", f"[分享B站视频《{chosen.get('title', '')}》] {reaction}")
-        self._open_proactive_reply_window(target, is_group=bool(at_who))
+        self._open_proactive_reply_window(target, is_group=target_is_group)
         logger.info("[bili] 已向 %s (at=%s) 发送视频卡片与安利：《%s》", target, at_who or "无", chosen.get("title", ""))
         return True
 
@@ -1072,7 +1114,7 @@ class BotApp:
         life_hint = format_daily_life_prompt_hint(self.config.root_dir)
         if life_hint:
             extra_parts.append(life_hint)
-        deferred_imp = self.proactive.pop_deferred_impulse(msg.session_id)
+        deferred_imp = self.proactive.peek_deferred_impulse(msg.session_id)
         if deferred_imp and not is_sys_event:
             d_beat = deferred_imp.get("beat") if isinstance(deferred_imp.get("beat"), dict) else {}
             d_txt = str(d_beat.get("text") or deferred_imp.get("excuse") or "").strip()
@@ -1324,6 +1366,10 @@ class BotApp:
         self.memory.add_message(msg.session_id, "assistant", delivered_record)
         if followup_ev_id is not None:
             self.memory.mark_event_followed(followup_ev_id, now_ts=now_ts)
+        if deferred_imp is not None:
+            self.proactive.pop_deferred_impulse(msg.session_id)
+            if deferred_imp.get("beat_kv_key"):
+                self.memory.set_kv(str(deferred_imp["beat_kv_key"]), "1")
         rel_user_text = (
             str(msg.raw.get("last_sender_text") or msg.text)
             if (isinstance(msg.raw, dict) and msg.raw.get("multi_sender"))
@@ -1527,12 +1573,16 @@ class BotApp:
             return False
         mood = str(impulse.get("mood") or "happy")
         meme_cat = str(impulse.get("meme_cat") or mood)
-        meme_p = self.memes.pick_meme(
-            session_id=session_id,
-            raw_reply=f"[meme:{meme_cat}]",
-            user_text="",
-            reply_text="",
-            mood_tag=mood,
+        meme_p = (
+            self.memes.pick_poke_meme(session_id, mood_tag=meme_cat)
+            if hasattr(self.memes, "pick_poke_meme")
+            else self.memes.pick_meme(
+                session_id=session_id,
+                raw_reply=f"[meme:{meme_cat}]",
+                user_text="",
+                reply_text="",
+                mood_tag=mood,
+            )
         )
         if meme_p is not None and meme_p.is_file():
             await self.channel.send_image(session_id, meme_p)
@@ -1644,6 +1694,40 @@ class BotApp:
         logger.info("[proactive] 已主动分享练歌片段 session=%s title=%s", session_id, title or "随机")
         return True
 
+    async def _trigger_proactive_test_now(self, target: str = "", kind: str = "auto") -> None:
+        """响应宿主机控制台「立刻冒个泡试试」指令，按指定会话与冲动类型在微信发出真实测试冒泡。"""
+        sid = (target or "").strip()
+        if not sid:
+            chats = [str(c).strip() for c in (getattr(self.channel, "listen_chats", None) or self.config.wx4_listen_chats or []) if str(c).strip() and str(c).strip() != "文件传输助手"]
+            sid = chats[0] if chats else ""
+        if not sid:
+            logger.warning("[proactive/test] 未找到可用目标会话")
+            return
+        is_group = self._is_group_session(sid)
+        sender_name = ""
+        for m in self.memory.list_sessions_meta():
+            if str(m.get("session_id") or "") == sid:
+                sender_name = str(m.get("sender_name") or "")
+                break
+        conf = self.proactive.load_settings()
+        k = (kind or "auto").strip().lower()
+        excuse = self.proactive.pick_excuse(conf)
+        if k and k != "auto":
+            from .daily_life import get_current_life_beat
+
+            imp: dict = {"kind": k, "excuse": excuse}
+            if k == "life_arc":
+                beat = get_current_life_beat(self.config.root_dir)
+                imp.update({"beat": beat, "mood": beat.get("mood") or "happy", "meme_cat": beat.get("meme_cat") or ""})
+            elif k == "poke_first":
+                beat = get_current_life_beat(self.config.root_dir)
+                imp = {"kind": "life_arc", "poke_first": True, "beat": beat, "excuse": excuse, "mood": beat.get("mood") or "happy", "meme_cat": beat.get("meme_cat") or ""}
+            elif k == "memory_surf":
+                ms = self.proactive._pick_memory_surf_target(sid, is_group) or {"keyword": "瓦罗兰特", "target_user": ""}
+                imp.update(ms)
+            self.proactive._pending_impulse[sid] = imp
+        await self._send_proactive(sid, sender_name or sid, is_group, excuse)
+
     async def _send_proactive(
         self, session_id: str, sender_name: str, is_group: bool, excuse: str
     ) -> None:
@@ -1712,7 +1796,8 @@ class BotApp:
             )
         elif kind == "life_arc" and isinstance(impulse.get("beat"), dict):
             beat = impulse["beat"]
-            if self.channel.channel_name != "cli" and beat.get("card_kind"):
+            card_prob = float(self.proactive.load_settings().get("life_card_probability", 0.70))
+            if self.channel.channel_name != "cli" and beat.get("card_kind") and random.random() < card_prob:
                 pre_card_path = await asyncio.to_thread(self._maybe_render_life_card, beat)
             meme_tip = "" if pre_card_path else (f"，情绪对得上可在末尾附 `[meme:{beat.get('meme_cat')}]`" if beat.get("meme_cat") else "")
             p_extras.append(
@@ -2272,6 +2357,7 @@ class BotApp:
                         if k not in {
                             "vm_sync_token", "rel_pending_count",
                             "bili_share_now_token", "bili_kb_updated_at", "rel_profile_refresh_token",
+                            "proactive_config", "proactive_mtime", "proactive_test",
                         }
                     }
                     sig = json.dumps(clean_for_sig, sort_keys=True, ensure_ascii=False)
@@ -2299,6 +2385,30 @@ class BotApp:
                         self._seen_rel_rebuild_token = rel_tok
                         logger.info("[rel] 收到宿主机控制台「立即提炼 AI 印象档案」指令 token=%d", rel_tok)
                         asyncio.create_task(self._run_rel_profile_rebuild())
+                    p_mtime = float(data.get("proactive_mtime") or 0.0)
+                    p_cfg = data.get("proactive_config")
+                    if isinstance(p_cfg, dict) and p_mtime > 0 and p_mtime != self._seen_proactive_mtime:
+                        self._seen_proactive_mtime = p_mtime
+                        try:
+                            p_file = self.config.resolve_path("config/proactive.json")
+                            p_file.parent.mkdir(parents=True, exist_ok=True)
+                            tmp_p = p_file.with_suffix(".tmp")
+                            tmp_p.write_text(json.dumps(p_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                            tmp_p.replace(p_file)
+                            self.proactive._next_idle_sec.clear()
+                            logger.info("[sync] 已免重启热同步宿主机 proactive.json (mtime=%.3f)", p_mtime)
+                        except Exception as exc:
+                            logger.debug("[sync] 热写入 proactive.json 失败: %s", exc)
+                    pt_obj = data.get("proactive_test") if isinstance(data.get("proactive_test"), dict) else {}
+                    pt_tok = int(pt_obj.get("token") or 0)
+                    if self._seen_proactive_test_token is None:
+                        self._seen_proactive_test_token = pt_tok
+                    elif pt_tok > self._seen_proactive_test_token:
+                        self._seen_proactive_test_token = pt_tok
+                        p_tgt = str(pt_obj.get("target") or "").strip()
+                        p_kind = str(pt_obj.get("kind") or "auto").strip() or "auto"
+                        logger.info("[proactive] 收到宿主机控制台「立刻冒个泡试试」token=%d target=%s kind=%s", pt_tok, p_tgt or "默认", p_kind)
+                        asyncio.create_task(self._trigger_proactive_test_now(p_tgt, p_kind))
             except asyncio.CancelledError:
                 raise
             except Exception:

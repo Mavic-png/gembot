@@ -3567,6 +3567,59 @@ class TestCore(unittest.TestCase):
             self.assertEqual(ms["target_user"], "阿伟")
             asyncio.run(app.stop())
 
+    def test_review5_wbi_hot_comments_poke_afterthought_and_affinity_pacing(self) -> None:
+        from bot.hot_surf import _extract_hot_comments
+        from bot.link_preview import _BILI_COOKIE_CACHE, sign_bili_wbi_params
+        from bot.memes import MemeManager
+
+        # 1. WBI 签名与热评双气泡拆分
+        old_cache = dict(_BILI_COOKIE_CACHE)
+        try:
+            _BILI_COOKIE_CACHE.update({"cookie": "buvid3=test", "img_key": "7cd084941338484aae1ad9425b84077c", "sub_key": "4932caff0ff746eab6f01bf08b70ac45", "ts": 9999999999.0})
+            qs = sign_bili_wbi_params({"search_type": "video", "keyword": "九万字"})
+            self.assertIn("wts=", qs)
+            self.assertIn("w_rid=", qs)
+        finally:
+            _BILI_COOKIE_CACHE.clear()
+            _BILI_COOKIE_CACHE.update(old_cache)
+
+        comments = _extract_hot_comments("标题：测试\n热评：「神评一太乐了」(1.2万赞) | 「神评二绷不住」(800赞)")
+        self.assertEqual(len(comments), 2)
+        self.assertIn("神评一", comments[0])
+        self.assertIn("神评二", comments[1])
+
+        # 2. peek 不删除 + touch_proactive_timestamp 不增加 unreplied_proactive + pick_poke_meme 免冷却 + 亲密度阈值缩放
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config" / "memes" / "lazy").mkdir(parents=True)
+            g1 = root / "config" / "memes" / "lazy" / "poke.gif"
+            g1.write_bytes(b"GIF89a")
+            cfg = BotConfig(root_dir=root, db_path=root / "r5.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+            mm = MemeManager(cfg)
+            self.assertEqual(mm.pick_poke_meme("u1", mood_tag="lazy"), g1)
+
+            app = BotApp(cfg, channel=FakeChannel(), llm=FakeLLM(reply="ok"))
+            app.memory.touch_user_activity("u_hi", is_group=False, sender_name="熟人")
+            app.memory.touch_user_activity("u_lo", is_group=False, sender_name="生人")
+            app.memory.set_relationship_affinity("u_hi", "熟人", 85)
+            app.memory.set_relationship_affinity("u_lo", "生人", 20)
+            conf = {"idle_min_minutes": 100, "idle_max_minutes": 100}
+            t_hi = app.proactive._pick_idle_threshold("u_hi", conf, is_group=False, sender_name="熟人")
+            t_lo = app.proactive._pick_idle_threshold("u_lo", conf, is_group=False, sender_name="生人")
+            self.assertAlmostEqual(t_hi, 4500.0, delta=1.0)
+            self.assertAlmostEqual(t_lo, 8400.0, delta=1.0)
+
+            app.memory.touch_proactive_timestamp("u_hi")
+            meta_hi = next(m for m in app.memory.list_sessions_meta() if m["session_id"] == "u_hi")
+            self.assertEqual(int(meta_hi["unreplied_proactive"]), 0)
+            self.assertEqual(int(meta_hi["daily_count"]), 0)
+
+            app.proactive.stash_deferred_impulse("u_hi", {"kind": "life_arc", "beat": {"text": "刚赢了"}})
+            self.assertIsNotNone(app.proactive.peek_deferred_impulse("u_hi"))
+            self.assertIsNotNone(app.proactive.pop_deferred_impulse("u_hi"))
+            self.assertIsNone(app.proactive.peek_deferred_impulse("u_hi"))
+            asyncio.run(app.stop())
+
 
 if __name__ == "__main__":
     unittest.main()

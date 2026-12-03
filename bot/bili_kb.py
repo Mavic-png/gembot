@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .bili_surf import _BILI_HEADERS, _normalize_pic_url
-from .link_preview import _fetch_bilibili_sync, _fmt_count, get_bili_headers, get_bili_proxy
+from .link_preview import _fetch_bilibili_sync, _fmt_count, get_bili_headers, get_bili_proxy, sign_bili_wbi_params
 
 logger = logging.getLogger(__name__)
 _KB_LOCK = threading.Lock()
@@ -214,8 +214,9 @@ def search_bili_videos_sync(
     q = (keyword or "").strip()
     if not q:
         return []
-    enc = urllib.parse.quote(q)
-    url = f"https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword={enc}&page_size={max(3, min(10, limit))}"
+    page_sz = max(3, min(10, limit))
+    params = {"search_type": "video", "keyword": q, "page_size": page_sz}
+    legacy_url = f"https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword={urllib.parse.quote(q)}&page_size={page_sz}"
     eff_proxy = get_bili_proxy()
     opener = (
         urllib.request.build_opener(urllib.request.ProxyHandler({"http": eff_proxy, "https": eff_proxy}))
@@ -225,18 +226,23 @@ def search_bili_videos_sync(
     payload: dict[str, Any] = {}
     try:
         for attempt in range(2):
+            qs = sign_bili_wbi_params(params, force_refresh=(attempt > 0))
+            cand_urls = [f"https://api.bilibili.com/x/web-interface/wbi/search/type?{qs}", legacy_url]
             hdr = get_bili_headers(force_refresh=(attempt > 0), referer="https://search.bilibili.com/")
-            req = urllib.request.Request(url, headers=hdr)
-            try:
-                with opener.open(req, timeout=timeout) as resp:
-                    payload = json.loads(resp.read(524288).decode("utf-8", errors="replace"))
-                if isinstance(payload, dict) and payload.get("code") == -412 and attempt == 0:
-                    continue
+            hit = False
+            for cand_u in cand_urls:
+                req = urllib.request.Request(cand_u, headers=hdr)
+                try:
+                    with opener.open(req, timeout=timeout) as resp:
+                        payload = json.loads(resp.read(524288).decode("utf-8", errors="replace"))
+                    if isinstance(payload, dict) and payload.get("code") == 0:
+                        hit = True
+                        break
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 412:
+                        continue
+            if hit:
                 break
-            except urllib.error.HTTPError as exc:
-                if exc.code == 412 and attempt == 0:
-                    continue
-                raise
     except Exception as exc:
         logger.warning("[bili_kb] 搜索 B 站失败 (%s): %s", q, exc)
         return []

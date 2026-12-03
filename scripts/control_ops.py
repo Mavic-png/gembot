@@ -1054,6 +1054,15 @@ def _usage_brief(root: Path = ROOT_DIR) -> dict:
         }
 
 
+def _resolve_memory_db_path(root: Path = ROOT_DIR) -> Path:
+    env = read_dotenv(root)
+    raw = (env.get("DB_PATH") or "").strip()
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (root / p)
+    return root / "data" / "memory.db"
+
+
 def get_relationships_snapshot(root: Path = ROOT_DIR) -> dict:
     """获取各用户好感度列表（优先读取宿主机网关/虚拟机实时缓存，若为空则回退读取本机 SQLite 记忆库）。"""
     cache_p = root / "data" / "relationships_cache.json"
@@ -1064,7 +1073,7 @@ def get_relationships_snapshot(root: Path = ROOT_DIR) -> dict:
                 return obj
         except Exception:
             pass
-    db_p = root / "data" / "bot_memory.db"
+    db_p = _resolve_memory_db_path(root)
     if db_p.is_file():
         try:
             import sqlite3
@@ -1154,7 +1163,7 @@ def set_relationship_override(
         from bot.voice.gateway import queue_relationship_edit
 
         snap = queue_relationship_edit(sid, subj, aff, anger=anger, clear_ai_profile=clear_ai_profile, root=root)
-    db_p = root / "data" / "bot_memory.db"
+    db_p = _resolve_memory_db_path(root)
     if db_p.is_file():
         try:
             from bot.memory import MemoryStore
@@ -1328,12 +1337,20 @@ def get_proactive_settings(root: Path = ROOT_DIR) -> dict:
                 cfg.update(raw)
         except Exception:
             pass
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    vm_chats = ((_fetch_gateway_health(gw_port).get("vm_bot") or {}).get("chats") or []) if port_open(gw_port) else []
+    chats = [str(x).strip() for x in vm_chats if str(x).strip() and str(x).strip() != "文件传输助手"] or [
+        x.strip() for x in (env.get("WX4_LISTEN_CHATS") or "").split(",") if x.strip() and x.strip() != "文件传输助手"
+    ]
+    cfg["available_sessions"] = chats
     return cfg
 
 
 def save_proactive_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, dict]:
-    """更新并原子保存 config/proactive.json 中的分享欲开关与各冲动概率。"""
+    """更新并原子保存 config/proactive.json 中的分享欲开关与各冲动概率（虚拟机 5 秒内免重启热同步）。"""
     cur = get_proactive_settings(root)
+    cur.pop("available_sessions", None)
     for k in ("enabled", "allow_groups", "hot_gossip_enabled", "memory_surf_enabled"):
         if k in patch:
             cur[k] = bool(patch[k])
@@ -1342,6 +1359,7 @@ def save_proactive_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, s
         "poke_first_probability",
         "voice_share_probability",
         "sing_share_probability",
+        "life_card_probability",
     ):
         if k in patch:
             try:
@@ -1353,7 +1371,33 @@ def save_proactive_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, s
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(p)
-    return True, "已保存分享欲引擎配置（推送同步后虚拟机即时生效）。", cur
+    return True, "已保存分享欲引擎配置（5 秒内免重启自动热同步到虚拟机生效）。", get_proactive_settings(root)
+
+
+def trigger_proactive_test_now(target: str = "", kind: str = "auto", root: Path = ROOT_DIR) -> tuple[bool, str]:
+    """通过宿主机网关下发一次真实的微信主动冒泡测试指令（约 5 秒内由虚拟机发出）。"""
+    import urllib.request
+
+    env = read_dotenv(root)
+    gw_port = int(env.get("VOICE_GATEWAY_PORT") or 8142) if str(env.get("VOICE_GATEWAY_PORT", "")).isdigit() else 8142
+    if not port_open(gw_port):
+        return False, f"宿主机跨网网关 (:{gw_port}) 未运行，无法通知虚拟机冒泡。"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{gw_port}/host/control",
+        data=json.dumps(
+            {"action": "proactive_test_now", "target": (target or "").strip(), "kind": (kind or "auto").strip()},
+            ensure_ascii=False,
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener.open(req, timeout=4.0) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return bool(d.get("ok")), str(d.get("message") or "已通知虚拟机立刻冒泡")
+    except Exception as exc:
+        return False, f"下发主动冒泡指令失败：{exc}"
 
 
 def render_life_card_preview(kind: str, root: Path = ROOT_DIR) -> tuple[bool, bytes, str]:

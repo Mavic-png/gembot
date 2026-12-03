@@ -205,6 +205,30 @@ class MemeManager:
         self._last_sent_turn[session_id] = turn
         return chosen
 
+    def pick_poke_meme(self, session_id: str, mood_tag: str | None = None) -> Path | None:
+        """两段式「先甩图戳人」专用：只要会话开启了表情包且图库非空，绕过冷却与随机丢弃直选一张近期未发过的动图。"""
+        settings = self.load_settings()
+        if not self.is_enabled(session_id, settings):
+            return None
+        catalog = self.scan_catalog(settings)
+        if not catalog:
+            return None
+        prefs: list[str] = []
+        if mood_tag and mood_tag in catalog:
+            prefs.append(mood_tag)
+        for fallback_cat in ("lazy", "shy", "happy", "smug", "collected"):
+            if fallback_cat in catalog and fallback_cat not in prefs:
+                prefs.append(fallback_cat)
+        cat = prefs[0] if prefs else next(iter(catalog.keys()))
+        candidates = catalog[cat]
+        recent = self._recent_files.setdefault(
+            session_id, deque(maxlen=max(1, int(settings.get("avoid_repeat", 4))))
+        )
+        fresh = [p for p in candidates if str(p) not in recent]
+        chosen = random.choice(fresh or candidates)
+        recent.append(str(chosen))
+        return chosen
+
 
     _CAT_ALIAS = {
         "生气": "angry", "炸毛": "angry", "气": "angry", "怒": "angry",

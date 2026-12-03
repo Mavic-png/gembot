@@ -38,6 +38,7 @@ class ProactiveScheduler:
         self._next_idle_sec: dict[str, float] = {}
         self._pending_impulse: dict[str, dict[str, Any]] = {}
         self._deferred_impulses: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._afterthought_checked: dict[str, int] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
@@ -66,16 +67,32 @@ class ProactiveScheduler:
         return (h >= start_h or h < end_h) if start_h > end_h else (start_h <= h < end_h)
 
     def _pick_idle_threshold(
-        self, session_id: str, conf: dict[str, Any], *, is_group: bool = False
+        self,
+        session_id: str,
+        conf: dict[str, Any],
+        *,
+        is_group: bool = False,
+        sender_name: str = "",
     ) -> float:
         if session_id not in self._next_idle_sec:
             if is_group:
-                lo_min = max(10.0, float(conf.get("group_idle_min_minutes", conf.get("idle_min_minutes", 140))))
-                hi_min = max(lo_min, float(conf.get("group_idle_max_minutes", conf.get("idle_max_minutes", 280))))
+                lo_min = max(10.0, float(conf.get("group_idle_min_minutes", conf.get("idle_min_minutes", 100))))
+                hi_min = max(lo_min, float(conf.get("group_idle_max_minutes", conf.get("idle_max_minutes", 210))))
+                scale = 1.0
             else:
-                lo_min = max(5.0, float(conf.get("idle_min_minutes", 90)))
-                hi_min = max(lo_min, float(conf.get("idle_max_minutes", 210)))
-            self._next_idle_sec[session_id] = random.uniform(lo_min * 60.0, hi_min * 60.0)
+                lo_min = max(5.0, float(conf.get("idle_min_minutes", 60)))
+                hi_min = max(lo_min, float(conf.get("idle_max_minutes", 145)))
+                scale = 1.0
+                try:
+                    rel = self.memory.get_relationship_state(session_id, sender_name or session_id)
+                    aff = int(rel.get("affinity") or 55)
+                    if aff >= 70:
+                        scale = 0.75
+                    elif aff <= 35:
+                        scale = 1.4
+                except Exception:
+                    pass
+            self._next_idle_sec[session_id] = random.uniform(lo_min * 60.0, hi_min * 60.0) * scale
         return self._next_idle_sec[session_id]
 
     @staticmethod
@@ -95,6 +112,20 @@ class ProactiveScheduler:
         """两段式「先甩图戳人，回话再倒苦水」：暂存待续冲动，超时自动作废。"""
         now = now_ts if now_ts is not None else time.time()
         self._deferred_impulses[session_id] = (now + max(60.0, float(ttl_sec)), dict(impulse))
+
+    def peek_deferred_impulse(
+        self, session_id: str, *, now_ts: float | None = None
+    ) -> dict[str, Any] | None:
+        """只查看不删除待续冲动，防止群聊 [NO_REPLY] 误清掉待讲的内容。"""
+        item = self._deferred_impulses.get(session_id)
+        if not item:
+            return None
+        exp_ts, imp = item
+        now = now_ts if now_ts is not None else time.time()
+        if now > exp_ts:
+            self._deferred_impulses.pop(session_id, None)
+            return None
+        return dict(imp)
 
     def pop_deferred_impulse(
         self, session_id: str, *, now_ts: float | None = None
@@ -389,7 +420,9 @@ class ProactiveScheduler:
                     continue
             if self._in_morning_stagger(conf, sid, dt):
                 continue
-            if ts - last_act >= self._pick_idle_threshold(sid, conf, is_group=is_group):
+            if ts - last_act >= self._pick_idle_threshold(
+                sid, conf, is_group=is_group, sender_name=str(meta.get("sender_name") or "")
+            ):
                 due.append(meta)
         return due
 
@@ -438,12 +471,17 @@ class ProactiveScheduler:
             last_user = float(meta["last_user_at"] or 0.0)
             if last_user <= 0 or not (240.0 <= (ts - last_user) <= 720.0):
                 continue
+            last_user_sec = int(last_user)
+            if roll is None and self._afterthought_checked.get(sid) == last_user_sec:
+                continue
             recent = self.memory.get_recent_messages(sid, max_turns=6)
             user_recent_20m = sum(
                 1 for m in recent if m.role == "user" and m.created_at > 0 and (ts - m.created_at) <= 1200.0
             )
             if user_recent_20m < 2:
                 continue
+            if roll is None:
+                self._afterthought_checked[sid] = last_user_sec
             r = roll if roll is not None else random.random()
             if r < prob:
                 due.append(meta)
@@ -469,7 +507,7 @@ class ProactiveScheduler:
             try:
                 await self.on_trigger(sid, sender, is_group, "刚才聊着聊着突然回过味来")
                 self.memory.set_kv(f"afterthought_day:{sid}", day_str)
-                self.memory.record_proactive_sent(sid, day_str)
+                self.memory.touch_proactive_timestamp(sid, now_ts=now_ts)
                 fired_sids.add(sid)
                 sent += 1
             except Exception as exc:

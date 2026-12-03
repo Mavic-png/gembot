@@ -282,24 +282,38 @@ def _bili_search_raw(
         params["tids"] = int(tids)
     if order:
         params["order"] = str(order)
-    q = urllib.parse.urlencode(params)
-    url = f"https://api.bilibili.com/x/web-interface/search/type?{q}"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    from ..link_preview import get_bili_headers, get_bili_proxy, sign_bili_wbi_params
+
+    legacy_q = urllib.parse.urlencode(params)
+    legacy_url = f"https://api.bilibili.com/x/web-interface/search/type?{legacy_q}"
+    eff_proxy = get_bili_proxy()
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": eff_proxy, "https": eff_proxy}))
+        if eff_proxy
+        else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    )
     data: dict[str, Any] = {}
     for attempt in range(2):
-        try:
-            req = urllib.request.Request(url, headers=_get_bili_headers(force_refresh=(attempt > 0)))
-            with opener.open(req, timeout=8.0) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            if isinstance(data, dict) and data.get("code") == 0:
-                break
-            logger.warning("[sing] B站搜歌返回异常 code=%s (keyword=%s attempt=%d)", data.get("code") if isinstance(data, dict) else "?", keyword, attempt + 1)
-        except Exception as exc:
-            logger.warning("[sing] B站搜歌异常 (keyword=%s attempt=%d): %s", keyword, attempt + 1, exc)
-            if attempt == 0:
-                time.sleep(0.35)
-                continue
-            return []
+        wbi_q = sign_bili_wbi_params(params, force_refresh=(attempt > 0))
+        hdr = get_bili_headers(force_refresh=(attempt > 0), referer="https://search.bilibili.com/")
+        hit = False
+        for cand_url in (f"https://api.bilibili.com/x/web-interface/wbi/search/type?{wbi_q}", legacy_url):
+            try:
+                req = urllib.request.Request(cand_url, headers=hdr)
+                with opener.open(req, timeout=8.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(data, dict) and data.get("code") == 0:
+                    hit = True
+                    break
+                logger.warning("[sing] B站搜歌返回异常 code=%s (keyword=%s attempt=%d)", data.get("code") if isinstance(data, dict) else "?", keyword, attempt + 1)
+            except Exception as exc:
+                logger.warning("[sing] B站搜歌异常 (keyword=%s attempt=%d): %s", keyword, attempt + 1, exc)
+        if hit:
+            break
+        if attempt == 0:
+            time.sleep(0.35)
+    if not (isinstance(data, dict) and data.get("code") == 0):
+        return []
     q_ctx = (query_ctx or keyword or "").lower()
     out: list[dict[str, Any]] = []
     for rank_idx, it in enumerate((data.get("data") or {}).get("result") or []):
@@ -494,17 +508,38 @@ def download_bili_audio_wav44k(bvid: str, ffmpeg_bin: str = "") -> bytes:
         pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
     dash = (pdata.get("data") or {}).get("dash") or {}
     auds = dash.get("audio") or []
-    if not auds:
-        raise RuntimeError(f"该 B 站视频未提供公开音频流 ({bvid})")
-    auds.sort(key=lambda a: int(a.get("bandwidth") or 0), reverse=True)
     urls: list[str] = []
-    for a in auds[:2]:
-        u = a.get("baseUrl") or a.get("base_url")
-        if u:
-            urls.append(str(u))
-        for bu in (a.get("backupUrl") or a.get("backup_url") or []):
-            if bu:
-                urls.append(str(bu))
+    media_ext = ".m4s"
+    if auds:
+        auds.sort(key=lambda a: int(a.get("bandwidth") or 0), reverse=True)
+        for a in auds[:2]:
+            u = a.get("baseUrl") or a.get("base_url")
+            if u:
+                urls.append(str(u))
+            for bu in (a.get("backupUrl") or a.get("backup_url") or []):
+                if bu:
+                    urls.append(str(bu))
+    else:
+        # 兜底：部分老视频/无 DASH 轨时回退 html5 durl 直链并由 ffmpeg 抽取 44.1kHz WAV
+        dreq = urllib.request.Request(
+            f"https://api.bilibili.com/x/player/playurl?bvid={bvid}&cid={cid}&fnval=0&platform=html5&high_quality=1",
+            headers=hdr,
+        )
+        try:
+            with opener.open(dreq, timeout=10.0) as dresp:
+                ddata = json.loads(dresp.read().decode("utf-8", errors="replace"))
+            durls = (ddata.get("data") or {}).get("durl") or []
+            if durls and isinstance(durls[0], dict):
+                if durls[0].get("url"):
+                    urls.append(str(durls[0]["url"]))
+                for bu in (durls[0].get("backup_url") or []):
+                    if bu:
+                        urls.append(str(bu))
+                media_ext = ".mp4"
+        except Exception as exc:
+            logger.warning("[sing] durl 兜底拉取失败 (%s): %s", bvid, exc)
+    if not urls:
+        raise RuntimeError(f"该 B 站视频未提供公开音频流 ({bvid})")
 
     raw_bytes = b""
     last_err = ""
@@ -521,7 +556,7 @@ def download_bili_audio_wav44k(bvid: str, ffmpeg_bin: str = "") -> bytes:
         raise RuntimeError(f"下载 B 站音频失败 ({bvid}): {last_err}")
 
     with tempfile.TemporaryDirectory(prefix="sing_dl_") as td:
-        m4s = Path(td) / f"{bvid}.m4s"
+        m4s = Path(td) / f"{bvid}{media_ext}"
         m4s.write_bytes(raw_bytes)
         return decode_file_to_wav44k(m4s, ffmpeg_bin=ffmpeg_bin)
 

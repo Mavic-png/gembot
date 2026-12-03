@@ -337,6 +337,24 @@ def get_vm_sync_token() -> int:
         return _VM_SYNC_TOKEN
 
 
+_PROACTIVE_TEST_LOCK = threading.Lock()
+_PROACTIVE_TEST_STATE: dict = {"token": 0, "target": "", "kind": "auto"}
+
+
+def trigger_proactive_test_token(target: str = "", kind: str = "auto") -> int:
+    with _PROACTIVE_TEST_LOCK:
+        tok = max(int(_PROACTIVE_TEST_STATE["token"]) + 1, int(time.time() * 1000))
+        _PROACTIVE_TEST_STATE["token"] = tok
+        _PROACTIVE_TEST_STATE["target"] = (target or "").strip()
+        _PROACTIVE_TEST_STATE["kind"] = (kind or "auto").strip() or "auto"
+        return tok
+
+
+def get_proactive_test_state() -> dict:
+    with _PROACTIVE_TEST_LOCK:
+        return dict(_PROACTIVE_TEST_STATE)
+
+
 def trigger_bili_share_now_token() -> int:
     global _BILI_SHARE_NOW_TOKEN
     with _VM_HB_LOCK:
@@ -867,6 +885,14 @@ def load_host_group_settings(root: Path | None = None) -> dict:
     defaults["rel_profile_refresh_token"] = get_rel_rebuild_token()
     defaults["bili_kb_updated_at"] = get_bili_kb_mtime(base)
     defaults["rel_pending_count"] = len(load_relationships_cache(base).get("pending_edits") or [])
+    pp = base / "config" / "proactive.json"
+    if pp.is_file():
+        try:
+            defaults["proactive_config"] = json.loads(pp.read_text(encoding="utf-8-sig"))
+            defaults["proactive_mtime"] = round(pp.stat().st_mtime, 3)
+        except Exception:
+            pass
+    defaults["proactive_test"] = get_proactive_test_state()
     return defaults
 
 
@@ -1311,6 +1337,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     tok = trigger_bili_share_now_token()
                     print(f"[host-gateway] 已下发主动推 B 站视频指令 token={tok}", flush=True)
                     body = json.dumps({"ok": True, "token": tok, "message": "已通知虚拟机立刻刷一条新鲜 B 站视频发卡片并 @你（约 5~10 秒送达）。"}, ensure_ascii=False).encode("utf-8")
+                    self._send(200, body, "application/json")
+                    return
+                if act == "proactive_test_now":
+                    p_tgt = str(req_obj.get("target") or "").strip()
+                    p_kind = str(req_obj.get("kind") or "auto").strip() or "auto"
+                    tok = trigger_proactive_test_token(p_tgt, p_kind)
+                    print(f"[host-gateway] 已下发主动冒泡实测指令 token={tok} target={p_tgt or '默认'} kind={p_kind}", flush=True)
+                    body = json.dumps({"ok": True, "token": tok, "message": f"已通知虚拟机立刻向「{p_tgt or '默认活跃会话'}」发一次 {p_kind} 冒泡（约 5 秒内送达）。"}, ensure_ascii=False).encode("utf-8")
                     self._send(200, body, "application/json")
                     return
                 if act == "rel_rebuild_profiles":

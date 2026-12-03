@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import html
+import http.cookiejar
 import ipaddress
 import json
 import logging
@@ -32,13 +34,18 @@ _UA = (
 _BILI_HEADERS = {
     "User-Agent": _UA,
     "Referer": "https://www.bilibili.com/",
-    "Origin": "https://www.bilibili.com",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9",
     "Cookie": "buvid3=infoc",
 }
 _BILI_COOKIE_LOCK = threading.Lock()
-_BILI_COOKIE_CACHE: dict[str, Any] = {"cookie": "", "ts": 0.0}
+_BILI_COOKIE_CACHE: dict[str, Any] = {"cookie": "", "img_key": "", "sub_key": "", "ts": 0.0}
+_WBI_MIXIN_TAB = (
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+)
 
 
 def get_bili_proxy() -> str:
@@ -46,39 +53,75 @@ def get_bili_proxy() -> str:
     return (os.environ.get("BILI_PROXY") or "").strip()
 
 
-def get_bili_headers(
-    *, force_refresh: bool = False, referer: str = "https://www.bilibili.com/"
-) -> dict[str, str]:
-    """获取带有效访客 buvid3/buvid4 的 B 站请求头（走官方公开 finger/spi 缓存 6 小时，大幅降低 412 风控）。"""
+def _refresh_bili_visitor_state(*, force_refresh: bool = False) -> None:
     now = time.time()
     with _BILI_COOKIE_LOCK:
         need_fetch = (
             force_refresh
             or not _BILI_COOKIE_CACHE["cookie"]
+            or not _BILI_COOKIE_CACHE["img_key"]
             or (now - float(_BILI_COOKIE_CACHE["ts"])) > 21600.0
         )
-    if need_fetch:
-        try:
-            proxy = get_bili_proxy()
-            opener = (
-                urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-                if proxy
-                else urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            )
-            req = urllib.request.Request(
-                "https://api.bilibili.com/x/frontend/finger/spi",
-                headers={"User-Agent": _UA, "Referer": "https://www.bilibili.com/"},
-            )
-            with opener.open(req, timeout=5.0) as resp:
-                d = json.loads(resp.read().decode("utf-8", errors="replace")).get("data") or {}
-            b3 = str(d.get("b_3") or "").strip()
-            b4 = str(d.get("b_4") or "").strip()
-            if b3:
-                with _BILI_COOKIE_LOCK:
-                    _BILI_COOKIE_CACHE["cookie"] = f"buvid3={b3}; buvid4={b4}" if b4 else f"buvid3={b3}"
-                    _BILI_COOKIE_CACHE["ts"] = now
-        except Exception:
-            pass
+    if not need_fetch:
+        return
+    proxy = get_bili_proxy()
+    jar = http.cookiejar.CookieJar()
+    handlers: list[Any] = [urllib.request.HTTPCookieProcessor(jar)]
+    handlers.append(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        if proxy
+        else urllib.request.ProxyHandler({})
+    )
+    opener = urllib.request.build_opener(*handlers)
+    base_hdr = {"User-Agent": _UA, "Referer": "https://www.bilibili.com/"}
+    b3, b4, img_key, sub_key = "", "", "", ""
+    try:
+        req = urllib.request.Request("https://api.bilibili.com/x/frontend/finger/spi", headers=base_hdr)
+        with opener.open(req, timeout=5.0) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="replace")).get("data") or {}
+        b3 = str(d.get("b_3") or "").strip()
+        b4 = str(d.get("b_4") or "").strip()
+    except Exception:
+        pass
+    try:
+        nav_hdr = dict(base_hdr)
+        if b3:
+            nav_hdr["Cookie"] = f"buvid3={b3}; buvid4={b4}" if b4 else f"buvid3={b3}"
+        req2 = urllib.request.Request("https://api.bilibili.com/x/web-interface/nav", headers=nav_hdr)
+        with opener.open(req2, timeout=5.0) as resp2:
+            nd = json.loads(resp2.read().decode("utf-8", errors="replace")).get("data") or {}
+        wbi = nd.get("wbi_img") or {}
+        iu = str(wbi.get("img_url") or "")
+        su = str(wbi.get("sub_url") or "")
+        if iu and su:
+            img_key = iu.rsplit("/", 1)[-1].split(".")[0]
+            sub_key = su.rsplit("/", 1)[-1].split(".")[0]
+    except Exception:
+        pass
+    ck_map: dict[str, str] = {}
+    for c in jar:
+        if c.name and c.value:
+            ck_map[c.name] = c.value
+    if b3:
+        ck_map["buvid3"] = b3
+    if b4:
+        ck_map["buvid4"] = b4
+    cookie_str = "; ".join(f"{k}={v}" for k, v in ck_map.items())
+    with _BILI_COOKIE_LOCK:
+        if cookie_str:
+            _BILI_COOKIE_CACHE["cookie"] = cookie_str
+        if img_key and sub_key:
+            _BILI_COOKIE_CACHE["img_key"] = img_key
+            _BILI_COOKIE_CACHE["sub_key"] = sub_key
+        if cookie_str or (img_key and sub_key):
+            _BILI_COOKIE_CACHE["ts"] = now
+
+
+def get_bili_headers(
+    *, force_refresh: bool = False, referer: str = "https://www.bilibili.com/"
+) -> dict[str, str]:
+    """获取带有效访客 Cookie（buvid3/buvid4 + nav 访客态）的 B 站 GET 请求头，不含多余 Origin。"""
+    _refresh_bili_visitor_state(force_refresh=force_refresh)
     hdr = dict(_BILI_HEADERS)
     if referer:
         hdr["Referer"] = referer
@@ -86,6 +129,28 @@ def get_bili_headers(
         if _BILI_COOKIE_CACHE["cookie"]:
             hdr["Cookie"] = str(_BILI_COOKIE_CACHE["cookie"])
     return hdr
+
+
+def sign_bili_wbi_params(params: dict[str, Any], *, force_refresh: bool = False) -> str:
+    """为 B 站 WBI 接口参数计算 wts + w_rid 签名，返回完整 URL query string（密钥缺失时退回普通编码）。"""
+    _refresh_bili_visitor_state(force_refresh=force_refresh)
+    with _BILI_COOKIE_LOCK:
+        img_key = str(_BILI_COOKIE_CACHE.get("img_key") or "")
+        sub_key = str(_BILI_COOKIE_CACHE.get("sub_key") or "")
+    clean: dict[str, str] = {}
+    for k, v in (params or {}).items():
+        if v is None:
+            continue
+        clean[str(k)] = re.sub(r"[!'()*]", "", str(v))
+    if not (img_key and sub_key):
+        return urllib.parse.urlencode(clean)
+    raw_key = img_key + sub_key
+    mixin = "".join(raw_key[i] for i in _WBI_MIXIN_TAB if i < len(raw_key))[:32]
+    clean["wts"] = str(int(time.time()))
+    ordered = sorted(clean.items())
+    qs = urllib.parse.urlencode(ordered)
+    w_rid = hashlib.md5((qs + mixin).encode("utf-8")).hexdigest()
+    return f"{qs}&w_rid={w_rid}"
 
 
 def extract_first_url(text: str) -> str:
@@ -268,7 +333,7 @@ def _fetch_bilibili_hot_comments(aid: Any, opener: urllib.request.OpenerDirector
     try:
         req = urllib.request.Request(
             f"https://api.bilibili.com/x/v2/reply/main?type=1&oid={aid}&mode=3&ps=3",
-            headers=_BILI_HEADERS,
+            headers=get_bili_headers(),
         )
         with opener.open(req, timeout=timeout) as resp:
             payload = json.loads(_read_decoded_resp(resp, 65536))
@@ -285,13 +350,13 @@ def _fetch_bilibili_hot_comments(aid: Any, opener: urllib.request.OpenerDirector
 
 
 def _fetch_bilibili_sync(url: str, timeout: float = 4.5) -> str:
-    opener = _build_opener()
+    opener = _build_opener(get_bili_proxy())
     bvid, aid = _resolve_bilibili_id(url, opener, timeout)
     if not bvid and not aid:
         return ""
     query = f"bvid={bvid}" if bvid else f"aid={aid}"
     api_url = f"https://api.bilibili.com/x/web-interface/view?{query}"
-    req = urllib.request.Request(api_url, headers=_BILI_HEADERS)
+    req = urllib.request.Request(api_url, headers=get_bili_headers())
     with opener.open(req, timeout=timeout) as resp:
         payload = json.loads(_read_decoded_resp(resp, 262144))
     if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
@@ -413,14 +478,15 @@ def fetch_tldr_source_sync(url: str, *, timeout: float = 6.0, proxy: str = "", m
     host = (urllib.parse.urlparse(clean_url).hostname or "").lower()
     try:
         if any(d in host for d in ("bilibili.com", "b23.tv")):
-            opener = _build_opener()
+            opener = _build_opener(get_bili_proxy())
             bvid, aid = _resolve_bilibili_id(clean_url, opener, timeout)
             if not bvid and not aid:
                 return ""
             q = f"bvid={bvid}" if bvid else f"aid={aid}"
+            bili_hdr = get_bili_headers()
             req = urllib.request.Request(
                 f"https://api.bilibili.com/x/web-interface/view?{q}",
-                headers=_BILI_HEADERS,
+                headers=bili_hdr,
             )
             with opener.open(req, timeout=timeout) as resp:
                 data = (json.loads(_read_decoded_resp(resp, 262144)) or {}).get("data") or {}
@@ -432,7 +498,7 @@ def fetch_tldr_source_sync(url: str, *, timeout: float = 6.0, proxy: str = "", m
                 try:
                     treq = urllib.request.Request(
                         f"https://api.bilibili.com/x/tag/archive/tags?bvid={bvid}",
-                        headers=_BILI_HEADERS,
+                        headers=bili_hdr,
                     )
                     with opener.open(treq, timeout=3.0) as tresp:
                         tdata = (json.loads(_read_decoded_resp(tresp, 32768)) or {}).get("data") or []

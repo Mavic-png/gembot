@@ -821,3 +821,11 @@ html, body {
 }
 .card-prev-empty { font-size: 12px; color: #94a3b8; }
 .card-prev-stage img { max-width: 100%; max-height: 210px; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); }
+
+.pro-test-row { display: flex; gap: 8px; align-items: center; margin: 6px 0 12px; }
+.pro-sel {
+  flex: 1; min-width: 0; height: 32px; padding: 0 8px; border-radius: 8px;
+  background: rgba(17, 20, 34, 0.85); color: #e2e8f0;
+  border: 1px solid rgba(167, 139, 250, 0.28); font-size: 12px; outline: none;
+}
+.pro-sel option { background: #141827; color: #e2e8f0; }

@@ -23,9 +23,13 @@ def _extract_hot_comments(detail: str) -> list[str]:
         s = line.strip()
         m = _HOT_COMMENT_RE.search(s)
         if m:
-            txt = m.group(1).strip()
-            if txt and txt not in out:
-                out.append(txt[:72])
+            raw_body = m.group(1).strip()
+            for part in raw_body.split(" | "):
+                txt = part.strip().strip("「」\"'“”").strip()
+                if txt and txt not in out:
+                    out.append(txt[:72])
+                if len(out) >= 2:
+                    return out
         elif s.startswith(("- ", "• ")) and len(s) > 8 and "标题" not in s and "UP" not in s:
             txt = s[2:].strip()
             if txt and txt not in out:

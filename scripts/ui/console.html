@@ -511,10 +511,24 @@
         <span class="card-prev-empty" id="cardPrevHint">点击上方任意按钮即可实时渲染预览卡片</span>
         <img id="cardPrevImg" alt="生活卡片预览" style="display:none" />
       </div>
+      <span class="field-lbl">微信真实冒泡一键实测（5秒内免重启下发到虚拟机）</span>
+      <div class="pro-test-row">
+        <select id="proTestTarget" class="pro-sel"></select>
+        <select id="proTestKind" class="pro-sel">
+          <option value="auto">自动抽选 (auto)</option>
+          <option value="life_arc">日常小剧场+切片卡 (life_arc)</option>
+          <option value="hot_gossip">多源吃瓜截图 (hot_gossip)</option>
+          <option value="memory_surf">记忆野生安利 (memory_surf)</option>
+          <option value="poke_first">先甩图戳人 (poke_first)</option>
+          <option value="afterthought">余温回马枪 (afterthought)</option>
+          <option value="sing_snippet">偶发练歌片段 (sing_snippet)</option>
+        </select>
+        <button class="m-btn primary" id="proTestNowBtn" style="flex:0 0 124px">✦ 立刻冒个泡试试</button>
+      </div>
       <div class="modal-actions">
-        <button class="m-btn primary" id="proSaveSyncBtn">保存并同步虚拟机</button>
-        <button class="m-btn" id="proSaveBtn" style="flex:0.65">仅保存</button>
-        <button class="m-btn" id="proCloseBtn" style="flex:0.45">关闭</button>
+        <button class="m-btn primary" id="proSaveBtn">保存配置（5秒免重启生效）</button>
+        <button class="m-btn" id="proSaveSyncBtn" style="flex:0.65">保存并同步代码</button>
+        <button class="m-btn" id="proCloseBtn" style="flex:0.42">关闭</button>
       </div>
     </div>
   </div>

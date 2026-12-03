@@ -1667,6 +1667,19 @@ function renderProModal() {
     $("proNavBadge").classList.toggle("on", !!proState.enabled);
     $("proNavBadge").textContent = proState.enabled ? "三层开" : "已关闭";
   }
+  const sel = $("proTestTarget");
+  if (sel) {
+    const prev = sel.value;
+    const list = Array.isArray(proState.available_sessions) ? proState.available_sessions : [];
+    sel.innerHTML = '<option value="">默认活跃会话</option>';
+    for (const s of list) {
+      const opt = document.createElement("option");
+      opt.value = s;
+      opt.textContent = s;
+      sel.appendChild(opt);
+    }
+    if (prev && list.includes(prev)) sel.value = prev;
+  }
 }
 
 async function openProactiveModal() {
@@ -1765,3 +1778,22 @@ $("cardPrevBar").querySelectorAll("button[data-card]").forEach((btn) => {
     }
   };
 });
+
+
+$("proTestNowBtn").onclick = async () => {
+  const btn = $("proTestNowBtn");
+  const target = ($("proTestTarget") && $("proTestTarget").value) || "";
+  const kind = ($("proTestKind") && $("proTestKind").value) || "auto";
+  btn.disabled = true;
+  btn.textContent = "已下发...";
+  try {
+    await fetch("/api/proactive/test_now", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target, kind }),
+    });
+    poll();
+  } finally {
+    setTimeout(() => { btn.disabled = false; btn.textContent = "✦ 立刻冒个泡试试"; }, 2200);
+  }
+};

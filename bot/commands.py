@@ -204,22 +204,12 @@ def handle_command(
         added = memory.add_memory(session_id, arg)
         return f"记住啦：{arg}" if added else "这条记忆我已经记着啦。"
     if cmd == "/memories":
-        entries = memory.list_memory_entries(session_id, limit=25)
-        episodes = memory.list_episodic_memories(session_id, limit=12) if hasattr(memory, "list_episodic_memories") else []
-        if is_group:
-            me_low = (sender_name or "").strip().lower()
-            entries = [
-                e for e in entries
-                if (str(e.get("scope") or "session").lower() in {"group", "session"} and not str(e.get("subject") or "").strip())
-                or (me_low and str(e.get("subject") or "").strip().lower() == me_low)
-            ]
-            episodes = [
-                ep for ep in episodes
-                if (str(ep.get("scope") or "session").lower() in {"group", "session"} and not str(ep.get("subject") or "").strip())
-                or (me_low and str(ep.get("subject") or "").strip().lower() == me_low)
-            ][:3]
-        else:
-            episodes = episodes[:3]
+        entries = memory.list_memory_entries(session_id, limit=25, viewer_name=sender_name, is_group=is_group)
+        episodes = (
+            memory.list_episodic_memories(session_id, limit=3, viewer_name=sender_name, is_group=is_group)
+            if hasattr(memory, "list_episodic_memories")
+            else []
+        )
         if not entries and not episodes:
             return "目前记忆池还是空的，聊天时我会自动提炼记住，也可以用 `/remember 内容` 手动写入。"
         cat_zh = {"preference": "偏好", "trait": "特点", "event": "事件", "relationship": "关系", "fact": "记忆"}
@@ -230,8 +220,9 @@ def handle_command(
             imp = int(e.get("importance") or 3)
             tag = f"[{subj} · {cat} ★{imp}] " if subj else f"[{cat} ★{imp}] "
             lines.append(f"{i}. {tag}{e['fact']}")
+        total_cnt = memory.count_memories(session_id, viewer_name=sender_name, is_group=is_group)
         out = (
-            f"当前记忆池（共 {memory.count_memories(session_id)} 条，展示最近 {len(entries)} 条）：\n" + "\n".join(lines)
+            f"当前记忆池（共 {total_cnt} 条，展示最近 {len(entries)} 条）：\n" + "\n".join(lines)
             if lines
             else "当前事实记忆池为空。"
         )
@@ -241,7 +232,7 @@ def handle_command(
         return out
     if cmd == "/forget":
         if arg:
-            n = memory.delete_memory(session_id, arg)
+            n = memory.delete_memory(session_id, arg, viewer_name=sender_name, is_group=is_group)
             return f"已删除匹配「{arg}」的 {n} 条记忆。" if n else f"没找到与「{arg}」匹配的记忆（可先发 /memories 查看序号）。"
         n = memory.clear_memories(session_id)
         return f"已清空 {n} 条长期记忆。"

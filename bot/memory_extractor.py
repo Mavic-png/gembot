@@ -285,9 +285,10 @@ def _resolve_allowed_speaker(
     if s:
         return allowed_map.get(s.lower())  # 未命中白名单直接返回 None
     if allow_empty_fallback and single_sender:
-        ss = single_sender.strip()
-        if ss and ss.lower() not in bot_names and len(allowed_map) <= 1:
-            return allowed_map.get(ss.lower(), ss)
+        ss_low = single_sender.strip().lower()
+        if ss_low and ss_low not in bot_names and len(allowed_map) == 1 and ss_low in allowed_map:
+            return allowed_map[ss_low]
+        return None
     return ""
 
 

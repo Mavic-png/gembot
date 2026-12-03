@@ -93,6 +93,18 @@ def shape_text_for_natural_prosody(text: str, mood: str | None = None) -> str:
     return s
 
 
+_INDEX_DELTAS: dict[str, float] = {
+    "neutral": 0.00,
+    "happy": 0.03,
+    "smug": 0.03,
+    "surprised": 0.03,
+    "angry": 0.05,
+    "shy": -0.04,
+    "tender": -0.04,
+    "lazy": -0.06,
+}
+
+
 def plan_voice_emotion(
     mood_tag: str | None,
     *,
@@ -100,6 +112,7 @@ def plan_voice_emotion(
     affinity: int = 55,
     deep_night: bool = False,
     conf: dict[str, Any] | None = None,
+    profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """根据当轮情绪、对方低落态、好感与深夜作息，联合规划语速、停顿、cfg_scale 与 RVC 表现参数。"""
     m = (mood_tag or "").strip().lower()
@@ -133,6 +146,19 @@ def plan_voice_emotion(
             plan["cfg_scale"] = round(max(1.00, min(1.25, (plan["cfg_scale"] + base_cfg) * 0.5)), 2)
         except Exception:
             pass
+    base_idx = 0.58
+    if isinstance(profile, dict) and profile.get("index_rate") is not None:
+        try:
+            base_idx = float(profile["index_rate"])
+        except Exception:
+            pass
+    elif isinstance(conf, dict) and conf.get("rvc_index_rate") is not None:
+        try:
+            base_idx = float(conf["rvc_index_rate"])
+        except Exception:
+            pass
+    idx_delta = float(_INDEX_DELTAS.get(key, 0.0))
+    plan["rvc_index_rate"] = round(max(0.0, min(1.0, base_idx + idx_delta)), 3)
     plan["cfg_scale"] = round(max(1.00, min(1.25, float(plan["cfg_scale"]))), 2)
     plan["speed"] = round(max(0.86, min(1.12, float(plan["speed"]))), 3)
     plan["pause_scale"] = round(max(0.75, min(1.35, float(plan["pause_scale"]))), 3)

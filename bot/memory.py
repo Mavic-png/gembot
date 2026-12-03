@@ -471,15 +471,36 @@ class MemoryStore:
             importance=importance,
         ) == "added"
 
-    def list_memory_entries(self, session_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    def list_memory_entries(
+        self,
+        session_id: str,
+        limit: int = 30,
+        *,
+        viewer_name: str = "",
+        is_group: bool = False,
+    ) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, scope, subject, category, fact, importance, created_at, updated_at, hit_count
-                FROM memories WHERE session_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?
-                """,
-                (session_id, limit),
-            ).fetchall()
+            if is_group:
+                v_low = (viewer_name or "").strip().lower()
+                rows = conn.execute(
+                    """
+                    SELECT id, scope, subject, category, fact, importance, created_at, updated_at, hit_count
+                    FROM memories
+                    WHERE session_id = ?
+                      AND ((lower(scope) IN ('group', 'session') AND trim(subject) = '')
+                           OR (? != '' AND lower(trim(subject)) = ?))
+                    ORDER BY updated_at DESC, id DESC LIMIT ?
+                    """,
+                    (session_id, v_low, v_low, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, scope, subject, category, fact, importance, created_at, updated_at, hit_count
+                    FROM memories WHERE session_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?
+                    """,
+                    (session_id, limit),
+                ).fetchall()
         rows.reverse()
         return [dict(r) for r in rows]
 
@@ -573,12 +594,19 @@ class MemoryStore:
                 )
             return [self._format_memory(r) for r in picked_rows]
 
-    def delete_memory(self, session_id: str, selector: str) -> int:
-        """按 1-based 序号或关键词删除单条/匹配记忆。"""
+    def delete_memory(
+        self,
+        session_id: str,
+        selector: str,
+        *,
+        viewer_name: str = "",
+        is_group: bool = False,
+    ) -> int:
+        """按 1-based 序号或关键词删除单条/匹配记忆（群聊严格对齐当前发言人可见视图）。"""
         sel = (selector or "").strip()
         if not sel:
             return 0
-        entries = self.list_memory_entries(session_id, limit=50)
+        entries = self.list_memory_entries(session_id, limit=50, viewer_name=viewer_name, is_group=is_group)
         with self._lock, self._connect() as conn:
             if sel.isdigit():
                 idx = int(sel) - 1
@@ -586,15 +614,46 @@ class MemoryStore:
                     cur = conn.execute("DELETE FROM memories WHERE id = ?", (int(entries[idx]["id"]),))
                     return cur.rowcount
                 return 0
+            if is_group:
+                v_low = (viewer_name or "").strip().lower()
+                cur = conn.execute(
+                    """
+                    DELETE FROM memories
+                    WHERE session_id = ?
+                      AND ((lower(scope) IN ('group', 'session') AND trim(subject) = '')
+                           OR (? != '' AND lower(trim(subject)) = ?))
+                      AND (fact LIKE ? OR subject LIKE ?)
+                    """,
+                    (session_id, v_low, v_low, f"%{sel}%", f"%{sel}%"),
+                )
+                return cur.rowcount
             cur = conn.execute(
                 "DELETE FROM memories WHERE session_id = ? AND (fact LIKE ? OR subject LIKE ?)",
                 (session_id, f"%{sel}%", f"%{sel}%"),
             )
             return cur.rowcount
 
-    def count_memories(self, session_id: str) -> int:
+    def count_memories(
+        self,
+        session_id: str,
+        *,
+        viewer_name: str = "",
+        is_group: bool = False,
+    ) -> int:
         with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT COUNT(1) FROM memories WHERE session_id = ?", (session_id,)).fetchone()
+            if is_group:
+                v_low = (viewer_name or "").strip().lower()
+                row = conn.execute(
+                    """
+                    SELECT COUNT(1) FROM memories
+                    WHERE session_id = ?
+                      AND ((lower(scope) IN ('group', 'session') AND trim(subject) = '')
+                           OR (? != '' AND lower(trim(subject)) = ?))
+                    """,
+                    (session_id, v_low, v_low),
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT COUNT(1) FROM memories WHERE session_id = ?", (session_id,)).fetchone()
             return int(row[0]) if row else 0
 
     def clear_memories(self, session_id: str) -> int:
@@ -1483,17 +1542,38 @@ class MemoryStore:
                 )
             return new_id
 
-    def list_episodic_memories(self, session_id: str, limit: int = 5) -> list[dict[str, Any]]:
+    def list_episodic_memories(
+        self,
+        session_id: str,
+        limit: int = 5,
+        *,
+        viewer_name: str = "",
+        is_group: bool = False,
+    ) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, session_id, subject, scope, date_str, title, narrative,
-                       user_emotion, bot_stance, importance, hit_count, updated_at
-                FROM episodic_memories WHERE session_id = ?
-                ORDER BY updated_at DESC, id DESC LIMIT ?
-                """,
-                (session_id, max(1, int(limit))),
-            ).fetchall()
+            if is_group:
+                v_low = (viewer_name or "").strip().lower()
+                rows = conn.execute(
+                    """
+                    SELECT id, session_id, subject, scope, date_str, title, narrative,
+                           user_emotion, bot_stance, importance, hit_count, updated_at
+                    FROM episodic_memories
+                    WHERE session_id = ?
+                      AND (lower(scope) = 'group' OR (? != '' AND lower(trim(subject)) = ?))
+                    ORDER BY updated_at DESC, id DESC LIMIT ?
+                    """,
+                    (session_id, v_low, v_low, max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, session_id, subject, scope, date_str, title, narrative,
+                           user_emotion, bot_stance, importance, hit_count, updated_at
+                    FROM episodic_memories WHERE session_id = ?
+                    ORDER BY updated_at DESC, id DESC LIMIT ?
+                    """,
+                    (session_id, max(1, int(limit))),
+                ).fetchall()
         return [dict(r) for r in rows]
 
     def recall_episodic_memories(

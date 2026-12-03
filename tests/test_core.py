@@ -3932,8 +3932,13 @@ class TestCore(unittest.TestCase):
         self.assertEqual(detect_user_emotion("最后一把被对面翻盘了，心态炸了"), "distressed")
         self.assertEqual(detect_user_emotion("今天面试凉了，好难受"), "distressed")
         self.assertEqual(detect_user_emotion("科目二一把过了！"), "excited")
-        self.assertAlmostEqual(plan_voice_emotion("happy")["rvc_index_rate"], 0.75, places=2)
-        self.assertAlmostEqual(plan_voice_emotion("tender")["rvc_index_rate"], 0.68, places=2)
+        self.assertAlmostEqual(plan_voice_emotion("happy")["rvc_index_rate"], 0.61, places=2)
+        self.assertAlmostEqual(plan_voice_emotion("tender")["rvc_index_rate"], 0.54, places=2)
+        self.assertAlmostEqual(
+            plan_voice_emotion("happy", conf={"rvc_index_rate": 0.70}, profile={"index_rate": 0.65})["rvc_index_rate"],
+            0.68,
+            places=2,
+        )
 
         # 2. 提炼器白名单防嫁接/防广播泄露 + 存储层空 subject 拒入 + /memories 群聊隔离
         with tempfile.TemporaryDirectory() as td:
@@ -4078,6 +4083,85 @@ class TestCore(unittest.TestCase):
                 await app.stop()
 
             asyncio.run(_run())
+
+    def test_v103_whitelist_sql_memories_and_rvc_octave_decouple(self) -> None:
+        from unittest import mock as _mock
+        from bot.commands import handle_command
+        from bot.memory import MemoryStore
+        from bot.memory_extractor import _BOT_SELF_NAMES, _resolve_allowed_speaker
+        from bot.voice import gateway as gw
+
+        # 1. 单人回退防越权测试
+        self.assertIsNone(
+            _resolve_allowed_speaker(
+                "", set(), set(_BOT_SELF_NAMES), is_group=True, single_sender="Bob", allow_empty_fallback=True
+            )
+        )
+        self.assertIsNone(
+            _resolve_allowed_speaker(
+                "", {"Alice"}, set(_BOT_SELF_NAMES), is_group=True, single_sender="Bob", allow_empty_fallback=True
+            )
+        )
+        self.assertEqual(
+            _resolve_allowed_speaker(
+                "", {"Bob"}, set(_BOT_SELF_NAMES), is_group=True, single_sender="bob", allow_empty_fallback=True
+            ),
+            "Bob",
+        )
+
+        # 2. 群聊 /memories 大容量 SQL 下推防挤占 & /forget 序号对齐
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(root_dir=root, db_path=root / "v103.db", admin_users=["Alice"])
+            mem = MemoryStore(cfg.db_path)
+            mem.upsert_memory("grp_big", "Alice喜欢喝抹茶拿铁", scope="user", subject="Alice")
+            mem.upsert_memory("grp_big", "Alice养了一只三花猫", scope="user", subject="Alice")
+            mem.upsert_episodic_memory(
+                "grp_big", title="Alice深夜听雨", narrative="Alice失眠听雨聊了半小时", subject="Alice", scope="user"
+            )
+            for i in range(30):
+                mem.upsert_memory("grp_big", f"Bob的新记忆编号第{i}条完全不同内容", scope="user", subject="Bob")
+            for i in range(15):
+                mem.upsert_episodic_memory(
+                    "grp_big", title=f"Bob经历{i}", narrative=f"Bob的独立群聊经历编号第{i}号记录", subject="Bob", scope="user"
+                )
+            out_alice = handle_command(
+                text="/memories", session_id="grp_big", is_group=True, sender_name="Alice",
+                config=cfg, memory=mem, voice=None, provider_name="fake", channel_name="fake",
+            )
+            self.assertIn("抹茶拿铁", out_alice or "")
+            self.assertIn("三花猫", out_alice or "")
+            self.assertIn("Alice深夜听雨", out_alice or "")
+            self.assertNotIn("Bob的新记忆", out_alice or "")
+            # Alice 执行 /forget 1 只能删除自己的第 1 条，绝不能误删 Bob 的 30 条记忆
+            bob_before = mem.count_memories("grp_big", viewer_name="Bob", is_group=True)
+            handle_command(
+                text="/forget 1", session_id="grp_big", is_group=True, sender_name="Alice",
+                config=cfg, memory=mem, voice=None, provider_name="fake", channel_name="fake",
+            )
+            self.assertEqual(mem.count_memories("grp_big", viewer_name="Alice", is_group=True), 1)
+            self.assertEqual(mem.count_memories("grp_big", viewer_name="Bob", is_group=True), bob_before)
+
+        # 3. 男声 rvc_auto_octave 解耦：显式 rvc_pitch=-2 不被减成 -14，auto=True 正确 -12 + pitch_delta
+        seen_urls: list[str] = []
+
+        def fake_post(url: str, body: bytes, ctype: str, timeout: float = 120.0) -> bytes:
+            seen_urls.append(url)
+            return b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+
+        with _mock.patch.object(gw, "_http_post", side_effect=fake_post), \
+             _mock.patch.object(gw, "_probe_port", return_value=True), \
+             _mock.patch.object(Path, "is_file", return_value=True):
+            gw.synthesize_audio({
+                "text": "测试显式音高", "rvc_enabled": True, "rvc_model": "male_demo",
+                "rvc_pitch": -2, "pitch_delta": 0, "rvc_auto_octave": False, "convert_to_mp3": False,
+            })
+            self.assertIn("pitch=-2", seen_urls[-1])
+            gw.synthesize_audio({
+                "text": "测试自动降八度", "rvc_enabled": True, "rvc_model": "male_demo",
+                "rvc_pitch": 0, "pitch_delta": 1, "rvc_auto_octave": True, "convert_to_mp3": False,
+            })
+            self.assertIn("pitch=-11", seen_urls[-1])
 
 
 if __name__ == "__main__":

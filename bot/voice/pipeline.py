@@ -361,6 +361,8 @@ class VoicePipeline:
         *,
         rvc_model: str = "",
         rvc_pitch: int | None = None,
+        pitch_delta: int = 0,
+        rvc_auto_octave: bool | None = None,
         prosody_plan: dict[str, Any] | None = None,
     ) -> bytes:
         provider = str(conf.get("provider") or "openai_tts").lower()
@@ -379,6 +381,7 @@ class VoicePipeline:
                 "tts_model": str(conf.get("tts_model") or "tts-1"),
                 "rvc_enabled": bool(conf.get("rvc_enabled", True)),
                 "rvc_pitch": int(conf.get("rvc_pitch", 0) if rvc_pitch is None else rvc_pitch),
+                "pitch_delta": int(pitch_delta),
                 "rvc_model": rvc_model,
                 "rvc_rms_mix": float(pp.get("rvc_rms_mix", conf.get("rvc_rms_mix", 0.25))),
                 "rvc_protect": float(pp.get("rvc_protect", conf.get("rvc_protect", 0.45))),
@@ -390,6 +393,8 @@ class VoicePipeline:
                 "pause_scale": float(pp.get("pause_scale", 1.0)),
                 "volume_gain": float(pp.get("volume_gain", 1.0)),
             }
+            if rvc_auto_octave is not None:
+                gw_payload["rvc_auto_octave"] = bool(rvc_auto_octave)
             if pp.get("rvc_index_rate") is not None:
                 gw_payload["rvc_index_rate"] = float(pp["rvc_index_rate"])
             if pp.get("cfg_scale") is not None:
@@ -541,6 +546,10 @@ class VoicePipeline:
         ):
             return None
 
+        timbre_name = self.get_session_timbre(session_id, conf)
+        profiles = conf.get("timbre_profiles") or {}
+        profile = profiles.get(timbre_name) if isinstance(profiles.get(timbre_name), dict) else {}
+        rvc_model = str(profile.get("rvc_model") or (timbre_name if timbre_name and not profile else "")).strip()
         now_h = datetime.datetime.now().hour
         prosody_plan = plan_voice_emotion(
             mood_tag,
@@ -548,13 +557,18 @@ class VoicePipeline:
             affinity=affinity,
             deep_night=(now_h >= 23 or now_h < 6),
             conf=conf,
+            profile=profile,
         )
         eff_mood = "tender" if user_mood == "distressed" else mood_tag
-        timbre_name = self.get_session_timbre(session_id, conf)
-        profiles = conf.get("timbre_profiles") or {}
-        profile = profiles.get(timbre_name) if isinstance(profiles.get(timbre_name), dict) else {}
-        rvc_model = str(profile.get("rvc_model") or (timbre_name if timbre_name and not profile else "")).strip()
-        rvc_pitch = int(profile.get("pitch", conf.get("rvc_pitch", 0))) + int(prosody_plan.get("pitch_delta") or 0)
+        has_explicit_pitch = ("pitch" in profile) or (
+            "rvc_pitch" in conf and (not rvc_model or timbre_name == conf.get("default_timbre"))
+        )
+        base_pitch = (
+            int(profile["pitch"])
+            if "pitch" in profile
+            else (int(conf.get("rvc_pitch", 0)) if timbre_name == conf.get("default_timbre") else 0)
+        )
+        pitch_delta = int(prosody_plan.get("pitch_delta") or 0)
         preferred_tone = str(profile.get("tone") or "") if (requested_timbre or timbre_name != conf.get("default_timbre")) else ""
         instruction = self.pick_tone_instruction(
             eff_mood, conf, preferred_tone=preferred_tone, force_preferred=bool(requested_timbre)
@@ -568,7 +582,14 @@ class VoicePipeline:
         )
         try:
             raw_audio = await self._call_tts(
-                shaped_spoken, instruction, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch, prosody_plan=prosody_plan
+                shaped_spoken,
+                instruction,
+                conf,
+                rvc_model=rvc_model,
+                rvc_pitch=base_pitch,
+                pitch_delta=pitch_delta,
+                rvc_auto_octave=(not has_explicit_pitch),
+                prosody_plan=prosody_plan,
             )
             out_dir = self.config.resolve_path(conf.get("output_dir") or "data/voice_out")
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -584,7 +605,7 @@ class VoicePipeline:
                     volume_gain=1.0,
                 )
                 final_audio = await self._call_rvc(
-                    raw_audio, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch
+                    raw_audio, conf, rvc_model=rvc_model, rvc_pitch=base_pitch + pitch_delta
                 )
                 final_audio = apply_pcm_prosody(
                     final_audio, speed=1.0, pause_scale=1.0, volume_gain=float(prosody_plan.get("volume_gain", 1.0))

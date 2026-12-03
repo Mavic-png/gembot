@@ -1130,10 +1130,14 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
     if req_obj.get("rvc_enabled", True) and _probe_port(8141):
         if callable(on_progress):
             on_progress(62, "RVC 声线转换")
-        pitch = int(req_obj.get("rvc_pitch") or 0)
+        raw_pitch = req_obj.get("rvc_pitch")
+        pitch_delta = int(req_obj.get("pitch_delta") or 0)
+        auto_oct = bool(req_obj["rvc_auto_octave"]) if "rvc_auto_octave" in req_obj else (raw_pitch is None)
+        base_pitch = int(raw_pitch or 0)
         rvc_model = str(req_obj.get("rvc_model") or "").strip()
-        if abs(pitch) <= 2 and rvc_model and (Path(r"F:\rvc\RVC模型库\06_男声") / f"{rvc_model}.pth").is_file():
-            pitch -= 12
+        if auto_oct and base_pitch == 0 and rvc_model and (Path(r"F:\rvc\RVC模型库\06_男声") / f"{rvc_model}.pth").is_file():
+            base_pitch = -12
+        pitch = base_pitch + pitch_delta
         rms_mix = float(req_obj.get("rvc_rms_mix") if req_obj.get("rvc_rms_mix") is not None else 0.25)
         protect = float(req_obj.get("rvc_protect") if req_obj.get("rvc_protect") is not None else 0.45)
         deesser = float(req_obj.get("rvc_deesser") if req_obj.get("rvc_deesser") is not None else 0.25)

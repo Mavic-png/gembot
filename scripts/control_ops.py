@@ -957,6 +957,8 @@ def synthesize_preview(timbre_name: str = "", root: Path = ROOT_DIR) -> tuple[bo
         "rvc_enabled": bool(vconf.get("rvc_enabled", True)),
         "rvc_model": rvc_model,
         "rvc_pitch": pitch,
+        "rvc_auto_octave": ("pitch" not in prof),
+        "rvc_index_rate": float(prof.get("index_rate", vconf.get("rvc_index_rate", 0.58))),
         "convert_to_mp3": False,
     }
     req = urllib.request.Request(

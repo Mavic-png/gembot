@@ -146,7 +146,7 @@ def handle_command(
             if not arg:
                 chats = list(getattr(channel, "listen_chats", None) or [])
                 hint = f"（当前监听：{'、'.join(chats)}）" if chats else ""
-                return f"私聊遥控请指定群名，例如：`{cmd} 顶级被杀者`{hint}，或直接在群里发 `{cmd}`"
+                return f"私聊遥控请指定群名，例如：`{cmd} 测试群`{hint}，或直接在群里发 `{cmd}`"
             target_chat = arg
         listen_chats = list(getattr(channel, "listen_chats", None) or [])
         if listen_chats and target_chat not in listen_chats:

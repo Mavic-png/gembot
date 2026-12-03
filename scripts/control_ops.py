@@ -1284,7 +1284,7 @@ def get_bili_surf_snapshot(root: Path = ROOT_DIR, *, refresh: bool = False) -> d
     def_at = admins[0] if admins else "xw"
     non_helper = [c for c in chats if c != "文件传输助手"]
     groups = [c for c in non_helper if c != def_at]
-    def_target = groups[0] if groups else (non_helper[0] if non_helper else "顶级被杀者")
+    def_target = groups[0] if groups else (non_helper[0] if non_helper else "测试群")
     return {
         "bili_surf_dm": bool(gs.get("bili_surf_dm", True)),
         "bili_surf_group": bool(gs.get("bili_surf_group", True)),

@@ -202,7 +202,7 @@ def _locate_ffmpeg(ffmpeg_bin: str = "") -> str:
     found = shutil.which("ffmpeg")
     if found:
         return found
-    cand = Path(r"C:\Users\74005\ffmpeg\bin\ffmpeg.exe")
+    cand = Path.home() / "ffmpeg" / "bin" / "ffmpeg.exe"
     return str(cand) if cand.exists() else ""
 
 

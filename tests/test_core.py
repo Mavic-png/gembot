@@ -516,18 +516,18 @@ class TestCore(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 mem = MemoryStore(root / "pool.db")
-                mem.touch_user_activity("顶级被杀者", is_group=True, sender_name="xw")
+                mem.touch_user_activity("测试群1", is_group=True, sender_name="xw")
                 mem.touch_user_activity("xw", is_group=False, sender_name="xw")
 
                 # 私聊秘密记忆绝不可泄露给群聊
                 mem.upsert_memory("xw", "其实很怕黑不敢一个人看恐怖片", scope="session", category="trait", importance=5)
                 # 群里学到的公开画像与群梗
-                mem.upsert_memory("顶级被杀者", "目前打瓦在黄金段位", scope="user", subject="xw", category="fact", importance=3)
-                mem.upsert_memory("顶级被杀者", "经常在群里问 kskbl", scope="user", subject="修勾勾", category="trait", importance=3)
-                mem.upsert_memory("顶级被杀者", "昨晚开黑五连跪全员红温", scope="group", category="event", importance=4)
+                mem.upsert_memory("测试群1", "目前打瓦在黄金段位", scope="user", subject="xw", category="fact", importance=3)
+                mem.upsert_memory("测试群1", "经常在群里问 kskbl", scope="user", subject="修勾勾", category="trait", importance=3)
+                mem.upsert_memory("测试群1", "昨晚开黑五连跪全员红温", scope="group", category="event", importance=4)
 
                 # 群里召回：绝不含私聊秘密，且优先命中当前发言人 xw
-                grp_recalled = mem.recall_memories("顶级被杀者", "今晚还打瓦吗", sender_name="xw", is_group=True)
+                grp_recalled = mem.recall_memories("测试群1", "今晚还打瓦吗", sender_name="xw", is_group=True)
                 self.assertFalse(any("恐怖片" in x for x in grp_recalled))
                 self.assertTrue(any("黄金段位" in x for x in grp_recalled))
 
@@ -537,8 +537,8 @@ class TestCore(unittest.TestCase):
                 self.assertTrue(any("黄金段位" in x for x in priv_recalled))
 
                 # 冲突覆盖与后台自动提炼
-                mem.add_message("顶级被杀者", "user", "[群友 xw]: 我今天终于从黄金打上超凡段位啦！晚上请你喝冰美式")
-                mem.add_message("顶级被杀者", "assistant", "哟，总算脱离黄金坑了，冰美式本小姐记下了！")
+                mem.add_message("测试群1", "user", "[群友 xw]: 我今天终于从黄金打上超凡段位啦！晚上请你喝冰美式")
+                mem.add_message("测试群1", "assistant", "哟，总算脱离黄金坑了，冰美式本小姐记下了！")
 
                 extract_json = (
                     '[{"scope":"user","subject":"xw","category":"fact","fact":"打瓦已经打上超凡段位","importance":4,"replaces":"黄金段位"},'
@@ -546,17 +546,17 @@ class TestCore(unittest.TestCase):
                 )
                 cfg = BotConfig(root_dir=root, db_path=root / "pool.db")
                 extractor = AutoMemoryExtractor(cfg, mem, FakeLLM(reply=extract_json), batch_turns=1)
-                extractor._last_ctx["顶级被杀者"] = (True, "xw")
-                extractor._pending_turns["顶级被杀者"] = 2
-                changed = await extractor.extract_now("顶级被杀者")
+                extractor._last_ctx["测试群1"] = (True, "xw")
+                extractor._pending_turns["测试群1"] = 2
+                changed = await extractor.extract_now("测试群1")
                 self.assertEqual(changed, 2)
-                all_grp = mem.list_memories("顶级被杀者", limit=20)
+                all_grp = mem.list_memories("测试群1", limit=20)
                 self.assertTrue(any("超凡段位" in x for x in all_grp))
                 self.assertFalse(any("黄金段位" in x for x in all_grp))
                 self.assertTrue(any("冰美式" in x for x in all_grp))
 
                 # 按关键词精准删单条
-                deleted = mem.delete_memory("顶级被杀者", "冰美式")
+                deleted = mem.delete_memory("测试群1", "冰美式")
                 self.assertEqual(deleted, 1)
                 await extractor.stop()
 
@@ -587,21 +587,21 @@ class TestCore(unittest.TestCase):
         # 2. 群聊旁听缓冲 + 近期群图关联 + 引用自己无需 @ 放行
         cfg = BotConfig(
             root_dir=Path(__file__).resolve().parent.parent,
-            wx4_listen_chats=["顶级被杀者"],
+            wx4_listen_chats=["测试群1"],
             wx4_group_at_only=True,
             wx4_self_name="hydrogen",
         )
         wx = WX4DesktopChannel(cfg)
-        ok_q, cleaned_q, _ = wx._should_accept("顶级被杀者", "修勾勾", "傻猫", is_group_hint=True, is_reply_to_self=True)
+        ok_q, cleaned_q, _ = wx._should_accept("测试群1", "修勾勾", "傻猫", is_group_hint=True, is_reply_to_self=True)
         self.assertTrue(ok_q)
         self.assertEqual(cleaned_q, "傻猫")
 
-        wx._record_group_ambient("顶级被杀者", "修勾勾", "刚打了一把 0-18", "", "text", object(), object())
-        wx._record_group_ambient("顶级被杀者", "憨憨", "[发送了一张图片]", "", "image", "fake_img_msg", "fake_chat")
-        amb = wx._pop_group_ambient("顶级被杀者")
+        wx._record_group_ambient("测试群1", "修勾勾", "刚打了一把 0-18", "", "text", object(), object())
+        wx._record_group_ambient("测试群1", "憨憨", "[发送了一张图片]", "", "image", "fake_img_msg", "fake_chat")
+        amb = wx._pop_group_ambient("测试群1")
         self.assertEqual(len(amb), 2)
         self.assertIn("0-18", amb[0])
-        picked_m = wx._pick_recent_group_media("顶级被杀者", "xw", "看看上面那张图")
+        picked_m = wx._pick_recent_group_media("测试群1", "xw", "看看上面那张图")
         self.assertIsNotNone(picked_m)
         self.assertEqual(picked_m[0], "image")
 
@@ -628,10 +628,10 @@ class TestCore(unittest.TestCase):
                 return LLMResult(text="ok", provider="sid", model="m1")
 
         chat_via_agy(
-            {"model": "agy", "user": "顶级被杀者", "messages": [{"role": "user", "content": "hi"}]},
+            {"model": "agy", "user": "测试群1", "messages": [{"role": "user", "content": "hi"}]},
             llm=SidCaptureLLM(),
         )
-        self.assertEqual(seen_sids, ["顶级被杀者"])
+        self.assertEqual(seen_sids, ["测试群1"])
 
     def test_incremental_sync_manifest_and_safety(self) -> None:
         import io, zipfile
@@ -701,20 +701,20 @@ class TestCore(unittest.TestCase):
         # #4 群聊主动插嘴四挡位（关 / 克制 / 适中 / 活跃）与冷却
         wx = WX4DesktopChannel(BotConfig(root_dir=cfg_adm.root_dir, wx4_group_chime_in=True, wx4_group_chime_prob=0.5, wx4_group_chime_cooldown=300))
         wx.set_chime_level("low")
-        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "今晚打瓦吗兄弟们", now_ts=1000.0, roll=0.1))
-        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "kskbl", now_ts=1050.0, roll=0.01))
-        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "今晚开一把cs2", now_ts=1400.0, roll=0.2))
-        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "明天顺路去办张卡", now_ts=2000.0, roll=0.0))
+        self.assertTrue(wx._should_group_chime_in("测试群1", "今晚打瓦吗兄弟们", now_ts=1000.0, roll=0.1))
+        self.assertFalse(wx._should_group_chime_in("测试群1", "kskbl", now_ts=1050.0, roll=0.01))
+        self.assertTrue(wx._should_group_chime_in("测试群1", "今晚开一把cs2", now_ts=1400.0, roll=0.2))
+        self.assertFalse(wx._should_group_chime_in("测试群1", "明天顺路去办张卡", now_ts=2000.0, roll=0.0))
         wx.set_chime_level("medium")
-        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "今天中午吃什么", now_ts=2400.0, roll=0.35))
-        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "明天顺路去办张卡吗？", now_ts=2700.0, roll=0.05))
-        self.assertEqual(wx._last_chime_kind.get("顶级被杀者"), "lively")
-        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "哈哈", now_ts=3100.0, roll=0.0))
+        self.assertTrue(wx._should_group_chime_in("测试群1", "今天中午吃什么", now_ts=2400.0, roll=0.35))
+        self.assertTrue(wx._should_group_chime_in("测试群1", "明天顺路去办张卡吗？", now_ts=2700.0, roll=0.05))
+        self.assertEqual(wx._last_chime_kind.get("测试群1"), "lively")
+        self.assertFalse(wx._should_group_chime_in("测试群1", "哈哈", now_ts=3100.0, roll=0.0))
         wx.set_chime_level("high")
-        self.assertTrue(wx._should_group_chime_in("顶级被杀者", "刚到家累瘫在沙发上", now_ts=3100.0, roll=0.18))
-        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "刚到家累瘫在沙发上", now_ts=3200.0, roll=0.01))
+        self.assertTrue(wx._should_group_chime_in("测试群1", "刚到家累瘫在沙发上", now_ts=3100.0, roll=0.18))
+        self.assertFalse(wx._should_group_chime_in("测试群1", "刚到家累瘫在沙发上", now_ts=3200.0, roll=0.01))
         wx.set_chime_level("off")
-        self.assertFalse(wx._should_group_chime_in("顶级被杀者", "今晚打瓦吗兄弟们", now_ts=4000.0, roll=0.0))
+        self.assertFalse(wx._should_group_chime_in("测试群1", "今晚打瓦吗兄弟们", now_ts=4000.0, roll=0.0))
 
         # #6 按需联网 search_web
         self.assertTrue(needs_web_search("帮我查一下今天EDG比赛赛程"))
@@ -757,22 +757,22 @@ class TestCore(unittest.TestCase):
 
                 app = BotApp(c, channel=ch, llm=BumpSeqLLM())
                 # 群友发 /forget 被管理员白名单拦截
-                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "修勾勾", "/forget", is_group=True))
+                await app.on_incoming(IncomingMessage("fake", "测试群1", "u2", "修勾勾", "/forget", is_group=True))
                 self.assertIn("谁啊", ch.sent_texts[-1][1])
 
                 # 群里被骂触发记仇 + 群刷屏自动走 send_quoted_text
-                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "修勾勾", "傻猫闭嘴", is_group=True))
+                await app.on_incoming(IncomingMessage("fake", "测试群1", "u2", "修勾勾", "傻猫闭嘴", is_group=True))
                 self.assertEqual(len(ch.quoted_sends), 1)
                 self.assertEqual(ch.quoted_sends[0][2], "傻猫闭嘴")
-                st = app.memory.get_relationship_state("顶级被杀者", "修勾勾")
+                st = app.memory.get_relationship_state("测试群1", "修勾勾")
                 self.assertGreaterEqual(st["anger"], 3.5)
-                self.assertIn("余怒未消", app.memory.format_relationship_hint("顶级被杀者", "修勾勾"))
+                self.assertIn("余怒未消", app.memory.format_relationship_hint("测试群1", "修勾勾"))
 
                 # 3 小时后怒气自然衰减 + /mood 可查
-                decayed = app.memory.get_relationship_state("顶级被杀者", "修勾勾", now_ts=time.time() + 10800)
+                decayed = app.memory.get_relationship_state("测试群1", "修勾勾", now_ts=time.time() + 10800)
                 self.assertLess(decayed["anger"], st["anger"])
                 ch.sent_texts.clear()
-                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "修勾勾", "/mood", is_group=True))
+                await app.on_incoming(IncomingMessage("fake", "测试群1", "u2", "修勾勾", "/mood", is_group=True))
                 self.assertIn("好感度", ch.sent_texts[-1][1])
                 await app.stop()
 
@@ -996,7 +996,7 @@ class TestCore(unittest.TestCase):
         from bot.channels.wx4_channel import WX4DesktopChannel
         from bot.sync_client import apply_sync_bundle
 
-        cfg = BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["顶级被杀者"])
+        cfg = BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["测试群1"])
         wx = WX4DesktopChannel(cfg)
 
         # 1. 监听线程/状态巡检：假死立即检出，正常句柄返回 True
@@ -1070,7 +1070,7 @@ class TestCore(unittest.TestCase):
                 json.dumps({"enabled": True, "idle_min_minutes": 5, "idle_max_minutes": 5, "quiet_hours": [0, 0]}),
                 encoding="utf-8",
             )
-            p_cfg = BotConfig(root_dir=vm, channel="wx4", db_path=vm / "p.db", wx4_listen_chats=["顶级被杀者", "xw"])
+            p_cfg = BotConfig(root_dir=vm, channel="wx4", db_path=vm / "p.db", wx4_listen_chats=["测试群1", "xw"])
             mem = MemoryStore(p_cfg.db_path)
             mem.touch_user_activity("local_user", is_group=False, sender_name="local_user")
             mem.touch_user_activity("陌生人", is_group=False, sender_name="陌生人")
@@ -1203,11 +1203,11 @@ class TestCore(unittest.TestCase):
             class FakeChat:
                 _wxid = "room@chatroom"
 
-            cfg = BotConfig(root_dir=root, wx4_listen_chats=["顶级被杀者"])
+            cfg = BotConfig(root_dir=root, wx4_listen_chats=["测试群1"])
             wx = WX4DesktopChannel(cfg)
             wx._wx = FakeWx()
             wx._download_db_image_sync = lambda wxid, lid: fake_img if (wxid == "room@chatroom" and lid == 77) else None  # type: ignore[method-assign]
-            imgs, auds = asyncio.run(wx._resolve_quoted_media("顶级被杀者", FakeChat(), ref, q_sum))
+            imgs, auds = asyncio.run(wx._resolve_quoted_media("测试群1", FakeChat(), ref, q_sum))
             self.assertEqual(imgs, [fake_img])
             self.assertEqual(auds, [])
 
@@ -1226,8 +1226,8 @@ class TestCore(unittest.TestCase):
             self.assertEqual(extract_first_url(mini_card), "https://www.bilibili.com/video/BV1GJ411x7h7")
 
             wx._download_db_image_sync = lambda wxid, lid: (_ for _ in ()).throw(RuntimeError("dat missing"))  # type: ignore[method-assign]
-            wx._record_chat_media("顶级被杀者", "小明", "image", type("M", (), {"local_id": 9, "server_id": "111"})(), FakeChat())
-            imgs2, auds2 = asyncio.run(wx._resolve_quoted_media("顶级被杀者", FakeChat(), ref, q_sum))
+            wx._record_chat_media("测试群1", "小明", "image", type("M", (), {"local_id": 9, "server_id": "111"})(), FakeChat())
+            imgs2, auds2 = asyncio.run(wx._resolve_quoted_media("测试群1", FakeChat(), ref, q_sum))
             self.assertEqual((imgs2, auds2), ([], []))
 
             class GzipGbkResp:
@@ -1247,23 +1247,23 @@ class TestCore(unittest.TestCase):
         from bot.meme_maker import _wrap_caption, make_captioned_meme
 
         # #1 撤回抓包 + 拍一拍反击
-        cfg_wx = BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["顶级被杀者"], wx4_self_name="hydrogen")
+        cfg_wx = BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["测试群1"], wx4_self_name="hydrogen")
         wx = WX4DesktopChannel(cfg_wx)
-        wx._chat_recent_msgs["顶级被杀者"] = __import__("collections").deque([(1000.0, "555", "修勾勾", "其实我喜欢氢基米")])
-        ev_r = wx.parse_sys_event("顶级被杀者", "recall", '"修勾勾"撤回了一条消息', now_ts=1010.0)
+        wx._chat_recent_msgs["测试群1"] = __import__("collections").deque([(1000.0, "555", "修勾勾", "其实我喜欢氢基米")])
+        ev_r = wx.parse_sys_event("测试群1", "recall", '"修勾勾"撤回了一条消息', now_ts=1010.0)
         self.assertIsNotNone(ev_r)
         self.assertEqual(ev_r[0], "recall")
         self.assertIn("其实我喜欢氢基米", ev_r[2])
-        self.assertIsNone(wx.parse_sys_event("顶级被杀者", "recall", "你撤回了一条消息", now_ts=1050.0))
+        self.assertIsNone(wx.parse_sys_event("测试群1", "recall", "你撤回了一条消息", now_ts=1050.0))
         wx.set_recall_mode("tease")
-        ev_t = wx.parse_sys_event("顶级被杀者", "recall", '"修勾勾"撤回了一条消息', now_ts=1050.0)
+        ev_t = wx.parse_sys_event("测试群1", "recall", '"修勾勾"撤回了一条消息', now_ts=1050.0)
         self.assertIsNotNone(ev_t)
         self.assertNotIn("其实我喜欢氢基米", ev_t[2])
 
-        ev_p = wx.parse_sys_event("顶级被杀者", "sys", '"修勾勾" 拍了拍我', now_ts=1010.0)
+        ev_p = wx.parse_sys_event("测试群1", "sys", '"修勾勾" 拍了拍我', now_ts=1010.0)
         self.assertIsNotNone(ev_p)
         self.assertEqual(ev_p[0], "pat")
-        self.assertIsNone(wx.parse_sys_event("顶级被杀者", "sys", '"修勾勾" 拍了拍 "憨憨"', now_ts=1060.0))
+        self.assertIsNone(wx.parse_sys_event("测试群1", "sys", '"修勾勾" 拍了拍 "憨憨"', now_ts=1060.0))
 
         # #5 天气解析 + #6 公众号正文抽取 & Pillow 现做表情包（含全角斜杠分上下行）
         wt = format_wttr_json("上海", {
@@ -1307,24 +1307,24 @@ class TestCore(unittest.TestCase):
                 c = BotConfig(
                     root_dir=root, channel="wx4", db_path=root / "f5.db", debounce_seconds=0.0,
                     min_reply_delay=0.0, max_reply_delay=0.0, admin_users=["xw"],
-                    wx4_listen_chats=["顶级被杀者", "xw"],
+                    wx4_listen_chats=["测试群1", "xw"],
                 )
                 ch = FakeChannel()
                 app = BotApp(c, channel=ch, llm=BriefLLM())
 
                 # #2 引用入典 + 非管理员禁删
-                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u2", "修勾勾", "入典！", is_group=True, quoted_text="叶: 今晚必上神话"))
+                await app.on_incoming(IncomingMessage("wx4", "测试群1", "u2", "修勾勾", "入典！", is_group=True, quoted_text="叶: 今晚必上神话"))
                 self.assertIn("耻辱柱", ch.sent_texts[-1][1])
-                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u2", "修勾勾", "/quote del 1", is_group=True))
+                await app.on_incoming(IncomingMessage("wx4", "测试群1", "u2", "修勾勾", "/quote del 1", is_group=True))
                 self.assertIn("管理员", ch.sent_texts[-1][1])
-                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "/quote 叶", is_group=True))
+                await app.on_incoming(IncomingMessage("wx4", "测试群1", "u1", "xw", "/quote 叶", is_group=True))
                 self.assertIn("今晚必上神话", ch.sent_texts[-1][1])
 
                 # #3 黑话教学 & 防误触
-                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "记住以后说坐牢就是打排位连跪", is_group=True))
+                await app.on_incoming(IncomingMessage("wx4", "测试群1", "u1", "xw", "记住以后说坐牢就是打排位连跪", is_group=True))
                 self.assertIn("坐牢", ch.sent_texts[-1][1])
-                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "你记住我就是最强的", is_group=True))
-                self.assertEqual([s["term"] for s in app.memory.list_slang("顶级被杀者")], ["坐牢"])
+                await app.on_incoming(IncomingMessage("wx4", "测试群1", "u1", "xw", "你记住我就是最强的", is_group=True))
+                self.assertEqual([s["term"] for s in app.memory.list_slang("测试群1")], ["坐牢"])
 
                 # #6 发图配字直接回发新图
                 if has_real_pil:
@@ -1338,10 +1338,10 @@ class TestCore(unittest.TestCase):
 
                 # #2 群报 + #5 早安天气 + 订阅调度（含防重发与 [NO_NEWS] 静默）
                 for i in range(9):
-                    app.memory.add_group_log("顶级被杀者", "修勾勾", f"今晚打瓦第{i}把")
+                    app.memory.add_group_log("测试群1", "修勾勾", f"今晚打瓦第{i}把")
                 await app.on_incoming(IncomingMessage("wx4", "xw", "u1", "xw", "/weather set 上海 08:30"))
-                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "/sub add VCT赛程 18", is_group=True))
-                await app.on_incoming(IncomingMessage("wx4", "顶级被杀者", "u1", "xw", "/sub add 无瓜话题 18", is_group=True))
+                await app.on_incoming(IncomingMessage("wx4", "测试群1", "u1", "xw", "/sub add VCT赛程 18", is_group=True))
+                await app.on_incoming(IncomingMessage("wx4", "测试群1", "u1", "xw", "/sub add 无瓜话题 18", is_group=True))
 
                 st23 = await app.daily_brief.check_once(now_dt=datetime.datetime(2026, 12, 1, 23, 5))
                 self.assertEqual(st23["newspaper"], 1)
@@ -1365,40 +1365,40 @@ class TestCore(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         cfg = BotConfig(
             root_dir=root,
-            wx4_listen_chats=["顶级被杀者"],
+            wx4_listen_chats=["测试群1"],
             wx4_group_at_only=True,
             wx4_self_name="hydrogen",
         )
         # 1. 疑似紧跟截图的文本自动延长防抖至 ~4.5s；带图到达后立即缩回 <= 1.2s；普通“看看电影”不误延长
-        m_ask = IncomingMessage("wx4", "顶级被杀者", "u1", "颜千穹", "我要伤害最大的轴，快给我排轴", is_group=True)
+        m_ask = IncomingMessage("wx4", "测试群1", "u1", "颜千穹", "我要伤害最大的轴，快给我排轴", is_group=True)
         self.assertGreaterEqual(calc_dynamic_debounce(m_ask, 0.8), 4.5)
         m_with_img = IncomingMessage(
-            "wx4", "顶级被杀者", "u1", "颜千穹", "[发送了一张图片]", is_group=True, image_paths=[Path("a.png")]
+            "wx4", "测试群1", "u1", "颜千穹", "[发送了一张图片]", is_group=True, image_paths=[Path("a.png")]
         )
         self.assertLessEqual(calc_dynamic_debounce(m_with_img, 0.8), 1.2)
-        m_normal = IncomingMessage("wx4", "顶级被杀者", "u1", "颜千穹", "晚上去看看电影吧，挺想去的。", is_group=True)
+        m_normal = IncomingMessage("wx4", "测试群1", "u1", "颜千穹", "晚上去看看电影吧，挺想去的。", is_group=True)
         self.assertLessEqual(calc_dynamic_debounce(m_normal, 0.8), 1.5)
 
         # 2. 群里刚 @ 后 20s 内补发截图/语音/分享卡片免 @ 自动放行；超时或换人不误放行
         wx = WX4DesktopChannel(cfg)
-        wx._record_active_speaker("顶级被杀者", "颜千穹", "我要伤害最大的轴，快给我排轴", now_ts=1000.0)
+        wx._record_active_speaker("测试群1", "颜千穹", "我要伤害最大的轴，快给我排轴", now_ts=1000.0)
         ok_fast, prev_fast, age_fast = wx._match_followup_media(
-            "顶级被杀者", "颜千穹", "image", "[发送了一张图片]", now_ts=1003.0
+            "测试群1", "颜千穹", "image", "[发送了一张图片]", now_ts=1003.0
         )
         self.assertTrue(ok_fast)
         self.assertEqual(prev_fast, "我要伤害最大的轴，快给我排轴")
         self.assertAlmostEqual(age_fast, 3.0)
         ok_late, prev_late, age_late = wx._match_followup_media(
-            "顶级被杀者", "颜千穹", "image", "[发送了一张图片]", now_ts=1012.0
+            "测试群1", "颜千穹", "image", "[发送了一张图片]", now_ts=1012.0
         )
         self.assertTrue(ok_late)
         self.assertGreater(age_late, 4.9)
         self.assertEqual(prev_late, "我要伤害最大的轴，快给我排轴")
-        self.assertFalse(wx._match_followup_media("顶级被杀者", "颜千穹", "image", "[发送了一张图片]", now_ts=1025.0)[0])
-        self.assertFalse(wx._match_followup_media("顶级被杀者", "别人", "image", "[发送了一张图片]", now_ts=1003.0)[0])
-        self.assertFalse(wx._match_followup_media("顶级被杀者", "颜千穹", "text", "普通闲聊", now_ts=1003.0)[0])
+        self.assertFalse(wx._match_followup_media("测试群1", "颜千穹", "image", "[发送了一张图片]", now_ts=1025.0)[0])
+        self.assertFalse(wx._match_followup_media("测试群1", "别人", "image", "[发送了一张图片]", now_ts=1003.0)[0])
+        self.assertFalse(wx._match_followup_media("测试群1", "颜千穹", "text", "普通闲聊", now_ts=1003.0)[0])
         self.assertTrue(
-            wx._match_followup_media("顶级被杀者", "颜千穹", "text", "[分享卡片: 终末地排轴攻略]", now_ts=1004.0)[0]
+            wx._match_followup_media("测试群1", "颜千穹", "text", "[分享卡片: 终末地排轴攻略]", now_ts=1004.0)[0]
         )
 
         # 3. 游戏攻略/排轴允许按需联网并解除 35 字上限，同时跳过随机语音（显式“发语音”仍尊重）
@@ -1416,7 +1416,7 @@ class TestCore(unittest.TestCase):
         vconf = {"enabled": True, "probability": 1.0, "max_chars": 120, "force_keywords": ["发语音"]}
         self.assertFalse(
             vp.should_synthesize(
-                session_id="顶级被杀者",
+                session_id="测试群1",
                 user_text="我要伤害最大的轴，快给我排轴",
                 reply_text="1. 艾维文娜战技起手 2. 佩丽卡挂电磁",
                 conf=vconf,
@@ -1424,7 +1424,7 @@ class TestCore(unittest.TestCase):
         )
         self.assertTrue(
             vp.should_synthesize(
-                session_id="顶级被杀者",
+                session_id="测试群1",
                 user_text="帮我排轴 发语音",
                 reply_text="1. 艾维文娜战技起手 2. 佩丽卡挂电磁",
                 conf=vconf,
@@ -1441,7 +1441,7 @@ class TestCore(unittest.TestCase):
                 root_dir=root,
                 db_path=root / "t.db",
                 admin_users=["xw"],
-                wx4_listen_chats=["顶级被杀者", "备用群", "xw"],
+                wx4_listen_chats=["测试群1", "备用群", "xw"],
                 wx4_group_at_only=True,
                 wx4_self_name="hydrogen",
             )
@@ -1450,60 +1450,60 @@ class TestCore(unittest.TestCase):
             vp = VoicePipeline(cfg)
 
             # 默认仅 @ 模式：普通群聊被拦，非管理员直发 /要炸就炸的暴力点 被拦，管理员直发免 @ 放行
-            self.assertFalse(wx._should_accept("顶级被杀者", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
-            self.assertFalse(wx._should_accept("顶级被杀者", "群友A", "/要炸就炸的暴力点", is_group_hint=True)[0])
-            ok_cmd, cleaned_cmd, _ = wx._should_accept("顶级被杀者", "xw", "/要炸就炸的暴力点", is_group_hint=True)
+            self.assertFalse(wx._should_accept("测试群1", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
+            self.assertFalse(wx._should_accept("测试群1", "群友A", "/要炸就炸的暴力点", is_group_hint=True)[0])
+            ok_cmd, cleaned_cmd, _ = wx._should_accept("测试群1", "xw", "/要炸就炸的暴力点", is_group_hint=True)
             self.assertTrue(ok_cmd)
             self.assertEqual(cleaned_cmd, "/要炸就炸的暴力点")
 
             # 非管理员带 @ 调指令仍被权限拦截
             deny = handle_command(
-                session_id="顶级被杀者", text="/要炸就炸的暴力点", config=cfg, memory=mem, voice=vp,
+                session_id="测试群1", text="/要炸就炸的暴力点", config=cfg, memory=mem, voice=vp,
                 provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="群友A", is_group=True,
             )
             self.assertIn("谁啊", deny or "")
-            self.assertFalse(wx.is_group_free_chat("顶级被杀者"))
+            self.assertFalse(wx.is_group_free_chat("测试群1"))
 
             # 管理员群内发 /要炸就炸的暴力点 -> 本群免 @ 放行，其他群互不影响
             on_reply = handle_command(
-                session_id="顶级被杀者", text="/要炸就炸的暴力点", config=cfg, memory=mem, voice=vp,
+                session_id="测试群1", text="/要炸就炸的暴力点", config=cfg, memory=mem, voice=vp,
                 provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=True,
             )
             self.assertEqual(on_reply, "收到，暴力了啊")
-            self.assertTrue(wx.is_group_free_chat("顶级被杀者"))
+            self.assertTrue(wx.is_group_free_chat("测试群1"))
             self.assertFalse(wx.is_group_free_chat("备用群"))
-            self.assertTrue(wx._should_accept("顶级被杀者", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
+            self.assertTrue(wx._should_accept("测试群1", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
             self.assertFalse(wx._should_accept("备用群", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
 
             # 暴力模式下若仍带 @hydrogen，也会自动剥离 @ 前缀，保证指令和正文都干净
             ok_at_sleep, cleaned_at_sleep, _ = wx._should_accept(
-                "顶级被杀者", "xw", "@hydrogen\u2005/回家睡觉", is_group_hint=True
+                "测试群1", "xw", "@hydrogen\u2005/回家睡觉", is_group_hint=True
             )
             self.assertTrue(ok_at_sleep)
             self.assertEqual(cleaned_at_sleep, "/回家睡觉")
 
             # /status 展示当前群聊模式
             st = handle_command(
-                session_id="顶级被杀者", text="/status", config=cfg, memory=mem, voice=vp,
+                session_id="测试群1", text="/status", config=cfg, memory=mem, voice=vp,
                 provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=True,
             )
             self.assertIn("暴力模式", st or "")
 
             # 管理员发 /回家睡觉 切回仅 @ 模式；私聊遥控指定群名同样生效
             off_reply = handle_command(
-                session_id="顶级被杀者", text="/回家睡觉", config=cfg, memory=mem, voice=vp,
+                session_id="测试群1", text="/回家睡觉", config=cfg, memory=mem, voice=vp,
                 provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=True,
             )
             self.assertIn("回家睡觉", off_reply or "")
-            self.assertFalse(wx.is_group_free_chat("顶级被杀者"))
-            self.assertFalse(wx._should_accept("顶级被杀者", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
+            self.assertFalse(wx.is_group_free_chat("测试群1"))
+            self.assertFalse(wx._should_accept("测试群1", "群友A", "晚上打瓦吗", is_group_hint=True)[0])
 
             dm_on = handle_command(
-                session_id="xw", text="/要炸就炸的暴力点 顶级被杀者", config=cfg, memory=mem, voice=vp,
+                session_id="xw", text="/要炸就炸的暴力点 测试群1", config=cfg, memory=mem, voice=vp,
                 provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=False,
             )
-            self.assertIn("顶级被杀者", dm_on or "")
-            self.assertTrue(wx.is_group_free_chat("顶级被杀者"))
+            self.assertIn("测试群1", dm_on or "")
+            self.assertTrue(wx.is_group_free_chat("测试群1"))
             dm_bad = handle_command(
                 session_id="xw", text="/要炸就炸的暴力点 不存在的群", config=cfg, memory=mem, voice=vp,
                 provider_name="agy_cli", channel_name="wx4", channel=wx, sender_name="xw", is_group=False,
@@ -1682,7 +1682,7 @@ class TestCore(unittest.TestCase):
                 root_dir=root,
                 db_path=root / "t.db",
                 admin_users=["xw"],
-                wx4_listen_chats=["顶级被杀者", "备用群"],
+                wx4_listen_chats=["测试群1", "备用群"],
                 wx4_group_at_only=True,
                 wx4_self_name="hydrogen",
                 debounce_seconds=0.0,
@@ -1692,48 +1692,48 @@ class TestCore(unittest.TestCase):
             t0 = 1000.0
 
             # 未点名、未在活跃窗口 -> 静默
-            ok0, _, _, _ = wx._eval_accept("顶级被杀者", "群友A", "今晚吃火锅吗", is_group_hint=True, now_ts=t0)
+            ok0, _, _, _ = wx._eval_accept("测试群1", "群友A", "今晚吃火锅吗", is_group_hint=True, now_ts=t0)
             self.assertFalse(ok0)
 
             # 硬规则1：@ 别人一律拦截（smart 与 free 模式都拦）
-            ok_at_other, _, _, _ = wx._eval_accept("顶级被杀者", "群友A", "@老王\u2005上号", is_group_hint=True, now_ts=t0)
+            ok_at_other, _, _, _ = wx._eval_accept("测试群1", "群友A", "@老王\u2005上号", is_group_hint=True, now_ts=t0)
             self.assertFalse(ok_at_other)
             wx.set_group_mode("备用群", "free")
             self.assertFalse(wx._eval_accept("备用群", "群友A", "@老王 上号", is_group_hint=True, now_ts=t0)[0])
 
             # 硬规则2：引用别人消息且没喊名字 -> smart 模式拦截
             self.assertFalse(
-                wx._eval_accept("顶级被杀者", "群友A", "确实啊", is_group_hint=True, quoted_text="群友B: 明天放假", now_ts=t0)[0]
+                wx._eval_accept("测试群1", "群友A", "确实啊", is_group_hint=True, quoted_text="群友B: 明天放假", now_ts=t0)[0]
             )
 
             # 喊昵称免 @ 唤醒并开启 2.5 分钟连续窗口（直接点名不触发 NO_REPLY）
-            ok_wake, _, _, nr_wake = wx._eval_accept("顶级被杀者", "群友A", "氢基米你觉得今晚吃啥", is_group_hint=True, now_ts=t0)
+            ok_wake, _, _, nr_wake = wx._eval_accept("测试群1", "群友A", "氢基米你觉得今晚吃啥", is_group_hint=True, now_ts=t0)
             self.assertTrue(ok_wake)
             self.assertFalse(nr_wake)
 
             # 30 秒内续聊免 @ 放行，但开启 allow_no_reply；纯附和短词直接拦掉
-            ok_ack, _, _, _ = wx._eval_accept("顶级被杀者", "群友B", "好的", is_group_hint=True, now_ts=t0 + 15)
+            ok_ack, _, _, _ = wx._eval_accept("测试群1", "群友B", "好的", is_group_hint=True, now_ts=t0 + 15)
             self.assertFalse(ok_ack)
-            ok_cont, _, _, nr_cont = wx._eval_accept("顶级被杀者", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 30)
+            ok_cont, _, _, nr_cont = wx._eval_accept("测试群1", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 30)
             self.assertTrue(ok_cont)
             self.assertTrue(nr_cont)
 
             # 超过 150 秒窗口自然过期恢复静默
-            self.assertFalse(wx._eval_accept("顶级被杀者", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 180)[0])
+            self.assertFalse(wx._eval_accept("测试群1", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 180)[0])
 
             # 端到端 BotApp：AI 输出 [NO_REPLY] 时完全静默不发送
             chan = FakeChannel()
             app = BotApp(cfg, channel=chan, llm=FakeLLM(reply="[NO_REPLY]"), memory=MemoryStore(cfg.db_path))
             app.channel = wx  # 测试热同步 apply_group_settings
             app.apply_group_settings({"group_reply_mode": "smart", "group_overrides": {"备用群": "at_only"}, "updated_at": 12345})
-            self.assertEqual(wx.get_group_mode("顶级被杀者"), "smart")
+            self.assertEqual(wx.get_group_mode("测试群1"), "smart")
             self.assertEqual(wx.get_group_mode("备用群"), "at_only")
 
             app.channel = chan
             asyncio.run(
                 app._handle_one_turn(
                     IncomingMessage(
-                        channel="fake", session_id="顶级被杀者", sender_id="u1", sender_name="群友A",
+                        channel="fake", session_id="测试群1", sender_id="u1", sender_name="群友A",
                         text="你俩去吃吧我不去了", is_group=True, raw={"allow_no_reply": True},
                     )
                 )
@@ -1749,7 +1749,7 @@ class TestCore(unittest.TestCase):
                 root_dir=root,
                 db_path=root / "t.db",
                 admin_users=["xw"],
-                wx4_listen_chats=["顶级被杀者"],
+                wx4_listen_chats=["测试群1"],
                 wx4_group_at_only=True,
                 wx4_self_name="hydrogen",
                 debounce_seconds=0.0,
@@ -1762,7 +1762,7 @@ class TestCore(unittest.TestCase):
             # 冲突1修复：smart 模式下引用别人消息发 /偷图、入典、太长不看、配字 均不被 quoted_other 误杀
             for cmd_txt in ("/偷图 搞笑", "入典", "太长不看", "配字：绷不住了"):
                 ok_q, _, _, nr_q = wx._eval_accept(
-                    "顶级被杀者", "xw", cmd_txt, is_group_hint=True, quoted_text="群友B: 逆天发言", now_ts=t0
+                    "测试群1", "xw", cmd_txt, is_group_hint=True, quoted_text="群友B: 逆天发言", now_ts=t0
                 )
                 self.assertTrue(ok_q, f"Expected quote utility allowed: {cmd_txt}")
                 self.assertFalse(nr_q)
@@ -1776,8 +1776,8 @@ class TestCore(unittest.TestCase):
             self.assertIn("不要输出 [NO_REPLY]", p_dir)
 
             # 冲突5修复：restore_group_ambient 完整保留先前前情与跳过句
-            wx.restore_group_ambient("顶级被杀者", ["[群友 甲]: 前情一句"], "群友乙", "跳过一句")
-            popped = wx._pop_group_ambient("顶级被杀者")
+            wx.restore_group_ambient("测试群1", ["[群友 甲]: 前情一句"], "群友乙", "跳过一句")
+            popped = wx._pop_group_ambient("测试群1")
             self.assertTrue(any("前情一句" in x for x in popped))
             self.assertTrue(any("跳过一句" in x for x in popped))
 
@@ -1788,7 +1788,7 @@ class TestCore(unittest.TestCase):
                 asyncio.run(
                     app._handle_one_turn(
                         IncomingMessage(
-                            channel="fake", session_id="顶级被杀者", sender_id="u2", sender_name="群友C",
+                            channel="fake", session_id="测试群1", sender_id="u2", sender_name="群友C",
                             text="你发张自拍给我看看", is_group=True, raw={"allow_no_reply": True},
                         )
                     )
@@ -1805,8 +1805,8 @@ class TestCore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             mem = MemoryStore(root / "t.db")
-            mem.update_relationship_state("顶级被杀者", "xw", user_text="你真厉害爱了")
-            mem.update_relationship_state("顶级被杀者", "损友B", user_text="傻逼闭嘴")
+            mem.update_relationship_state("测试群1", "xw", user_text="你真厉害爱了")
+            mem.update_relationship_state("测试群1", "损友B", user_text="傻逼闭嘴")
             mem.set_relationship_affinity("xw", "xw", 86, anger=0.0)
 
             items = mem.list_all_relationships()
@@ -1820,7 +1820,7 @@ class TestCore(unittest.TestCase):
             self.assertEqual(len(saved["items"]), 3)
             self.assertEqual(saved["source"], "vm")
 
-            edited = queue_relationship_edit("顶级被杀者", "损友B", 65, anger=0.0, root=root)
+            edited = queue_relationship_edit("测试群1", "损友B", 65, anger=0.0, root=root)
             self.assertEqual(len(edited["pending_edits"]), 1)
             eid = edited["pending_edits"][0]["edit_id"]
             hit = [x for x in edited["items"] if x["subject"] == "损友B"][0]
@@ -1969,15 +1969,15 @@ class TestCore(unittest.TestCase):
                     calls.append(("msg", msg, who))
                     return type("R", (), {"is_success": True})()
 
-            wx = WX4DesktopChannel(BotConfig(root_dir=root, wx4_listen_chats=["顶级被杀者"]))
+            wx = WX4DesktopChannel(BotConfig(root_dir=root, wx4_listen_chats=["测试群1"]))
             wx._backend_name = "wechatauto"
             wx._ensure_target_chat_sync = lambda sid: True
             wx._wx = type("W", (), {"_gui": FakeGui(ok=True)})()
-            asyncio.run(wx.send_text_at("顶级被杀者", "快来看这期！", at_user="xw"))
+            asyncio.run(wx.send_text_at("测试群1", "快来看这期！", at_user="xw"))
             self.assertEqual(calls[-1], ("at", "xw", "快来看这期！", None))
 
             wx._wx = type("W", (), {"_gui": FakeGui(ok=False)})()
-            asyncio.run(wx.send_text_at("顶级被杀者", "保底来一下", at_user="xw"))
+            asyncio.run(wx.send_text_at("测试群1", "保底来一下", at_user="xw"))
             self.assertEqual(calls[-1], ("msg", "@xw 保底来一下", None))
 
             # UIA 真 @ 路径：弹层出现时回车确认 + 不清空追加粘贴，不误用 Ctrl+A 抹掉 @
@@ -2038,7 +2038,7 @@ class TestCore(unittest.TestCase):
             import unittest.mock as _mock
             with _mock.patch("bot.channels.wx4_channel._send_shift_at_key"):
                 wx._wx = type("W", (), {"_gui": FakeUiaGui(open_popup=True)})()
-                asyncio.run(wx.send_text_at("顶级被杀者", "快来看康康！", at_user="xw"))
+                asyncio.run(wx.send_text_at("测试群1", "快来看康康！", at_user="xw"))
                 self.assertIn(("clip", "快来看康康！"), u_events)
                 self.assertIn(("keys", "{End}{Ctrl}v"), u_events)
                 self.assertEqual(u_events[-1], ("keys", "{Enter}"))
@@ -2046,7 +2046,7 @@ class TestCore(unittest.TestCase):
 
                 u_events.clear()
                 wx._wx = type("W", (), {"_gui": FakeUiaGui(open_popup=False)})()
-                asyncio.run(wx.send_text_at("顶级被杀者", "没人则保底", at_user="不存在的人"))
+                asyncio.run(wx.send_text_at("测试群1", "没人则保底", at_user="不存在的人"))
                 self.assertIn(("fallback_msg", "@不存在的人 没人则保底"), u_events)
                 self.assertNotIn(("keys", "{Enter}"), u_events)
 
@@ -2149,31 +2149,31 @@ class TestCore(unittest.TestCase):
             # 1. 保存、合并与清空用户/群聊备注、称呼开关与人物设定
             ok1, msg1, gs1 = control_ops.save_group_settings(
                 {
-                    "user_remarks": {"顶级被杀者::xw": "大老板"},
-                    "user_profiles": {"顶级被杀者::xw": {"call_in_chat": False, "bio": "大学室友，嘴硬心软爱打瓦"}},
-                    "group_remarks": {"顶级被杀者": "开黑小队"},
-                    "group_notes": {"顶级被杀者": "大学熟人开黑群，可以放开互损"},
+                    "user_remarks": {"测试群1::xw": "大老板"},
+                    "user_profiles": {"测试群1::xw": {"call_in_chat": False, "bio": "大学室友，嘴硬心软爱打瓦"}},
+                    "group_remarks": {"测试群1": "开黑小队"},
+                    "group_notes": {"测试群1": "大学熟人开黑群，可以放开互损"},
                 },
                 root=root,
             )
             self.assertTrue(ok1)
             self.assertIn("人物设定", msg1)
-            self.assertEqual(gs1["user_remarks"]["顶级被杀者::xw"], "大老板")
-            self.assertEqual(gs1["user_profiles"]["顶级被杀者::xw"]["bio"], "大学室友，嘴硬心软爱打瓦")
-            self.assertFalse(gs1["user_profiles"]["顶级被杀者::xw"]["call_in_chat"])
-            self.assertEqual(gs1["group_notes"]["顶级被杀者"], "大学熟人开黑群，可以放开互损")
+            self.assertEqual(gs1["user_remarks"]["测试群1::xw"], "大老板")
+            self.assertEqual(gs1["user_profiles"]["测试群1::xw"]["bio"], "大学室友，嘴硬心软爱打瓦")
+            self.assertFalse(gs1["user_profiles"]["测试群1::xw"]["call_in_chat"])
+            self.assertEqual(gs1["group_notes"]["测试群1"], "大学熟人开黑群，可以放开互损")
 
             # 局部合并第二条并清空第一条
             ok2, _, gs2 = control_ops.save_group_settings(
                 {
-                    "user_remarks": {"顶级被杀者::xw": "", "xw::xw": "阿伟"},
-                    "user_profiles": {"顶级被杀者::xw": None, "xw::xw": {"call_in_chat": True, "bio": "群主本人"}},
+                    "user_remarks": {"测试群1::xw": "", "xw::xw": "阿伟"},
+                    "user_profiles": {"测试群1::xw": None, "xw::xw": {"call_in_chat": True, "bio": "群主本人"}},
                 },
                 root=root,
             )
             self.assertTrue(ok2)
-            self.assertNotIn("顶级被杀者::xw", gs2["user_remarks"])
-            self.assertNotIn("顶级被杀者::xw", gs2["user_profiles"])
+            self.assertNotIn("测试群1::xw", gs2["user_remarks"])
+            self.assertNotIn("测试群1::xw", gs2["user_profiles"])
             self.assertEqual(gs2["user_remarks"]["xw::xw"], "阿伟")
             self.assertTrue(gs2["user_profiles"]["xw::xw"]["call_in_chat"])
             self.assertEqual(control_ops._GROUP_DEFAULTS["user_profiles"], {})
@@ -2181,7 +2181,7 @@ class TestCore(unittest.TestCase):
             # 网关读取端原样透传
             gw_gs = load_host_group_settings(root)
             self.assertEqual(gw_gs["user_profiles"]["xw::xw"]["bio"], "群主本人")
-            self.assertEqual(gw_gs["group_notes"]["顶级被杀者"], "大学熟人开黑群，可以放开互损")
+            self.assertEqual(gw_gs["group_notes"]["测试群1"], "大学熟人开黑群，可以放开互损")
 
             # 2. BotApp 热同步：未勾「聊天称呼」绝不泄露备注名但注入人物设定；勾选后允许称呼；群仅注入群氛围不泄露群备注
             seen_prompts: list[str] = []
@@ -2198,22 +2198,22 @@ class TestCore(unittest.TestCase):
                 ch = FakeChannel()
                 app = BotApp(c, channel=ch, llm=RemarkLLM())
                 app.apply_group_settings({
-                    "user_remarks": {"顶级被杀者::xw": "私密备注名", "xw::xw": "阿伟"},
+                    "user_remarks": {"测试群1::xw": "私密备注名", "xw::xw": "阿伟"},
                     "user_profiles": {
-                        "顶级被杀者::xw": {"call_in_chat": False, "bio": "我的高中同学，嘴硬心软爱打瓦"},
+                        "测试群1::xw": {"call_in_chat": False, "bio": "我的高中同学，嘴硬心软爱打瓦"},
                         "xw::xw": {"call_in_chat": True, "bio": "我最熟的朋友"},
                     },
-                    "group_remarks": {"顶级被杀者": "仅面板群名"},
-                    "group_notes": {"顶级被杀者": "我和同学的开黑群，可以放开互损"},
+                    "group_remarks": {"测试群1": "仅面板群名"},
+                    "group_notes": {"测试群1": "我和同学的开黑群，可以放开互损"},
                     "updated_at": 100,
                 })
-                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "xw", "xw", "晚上打瓦吗", is_group=True))
+                await app.on_incoming(IncomingMessage("fake", "测试群1", "xw", "xw", "晚上打瓦吗", is_group=True))
                 self.assertNotIn("私密备注名", seen_prompts[-1])
                 self.assertNotIn("仅面板群名", seen_prompts[-1])
                 self.assertIn("我的高中同学，嘴硬心软爱打瓦", seen_prompts[-1])
                 self.assertIn("指的是「xw」本人而不是你氢基米自己", seen_prompts[-1])
                 self.assertIn("我和同学的开黑群", seen_prompts[-1])
-                self.assertEqual(ch.sent_texts[-1][0], "顶级被杀者")
+                self.assertEqual(ch.sent_texts[-1][0], "测试群1")
 
                 await app.on_incoming(IncomingMessage("fake", "xw", "xw", "xw", "早安", is_group=False))
                 self.assertIn("阿伟", seen_prompts[-1])
@@ -2461,10 +2461,10 @@ class TestCore(unittest.TestCase):
                     "_call_host_sing_sync",
                     return_value=(True, mixed, {"title": "甜系女声翻唱-《晴天》", "duration": str(dur_s), "source": "bili:BV1FEMC00002:female_cover"}, ""),
                 ):
-                    await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "xw", "xw", "唱首晴天", is_group=True))
+                    await app.on_incoming(IncomingMessage("fake", "测试群1", "xw", "xw", "唱首晴天", is_group=True))
                 self.assertTrue(any("晴天" in txt for _s, txt in ch.sent_texts))
                 self.assertEqual(len(ch.sent_files), 1)
-                self.assertEqual(ch.sent_files[0][0], "顶级被杀者")
+                self.assertEqual(ch.sent_files[0][0], "测试群1")
                 self.assertTrue(ch.sent_files[0][1].suffix == ".wav")
                 await app.stop()
 
@@ -2493,7 +2493,7 @@ class TestCore(unittest.TestCase):
             self.assertFalse(_is_blank_wxgf_image(p_jfif))
             self.assertFalse(_is_blank_wxgf_image(p_lavc))
 
-            cfg = BotConfig(root_dir=root, wx4_listen_chats=["顶级被杀者"])
+            cfg = BotConfig(root_dir=root, wx4_listen_chats=["测试群1"])
             wx = WX4DesktopChannel(cfg)
             wx._ensure_target_chat_sync = lambda _name: True  # type: ignore[method-assign]
 
@@ -2517,7 +2517,7 @@ class TestCore(unittest.TestCase):
                     return str(cap_path)
 
             wx._media_downloader = FakeDownloaderA()
-            imgs_a, auds_a = asyncio.run(wx._extract_incoming_media(FakeMsgCap(), FakeChat(), "image", "顶级被杀者"))
+            imgs_a, auds_a = asyncio.run(wx._extract_incoming_media(FakeMsgCap(), FakeChat(), "image", "测试群1"))
             self.assertEqual((imgs_a, auds_a), ([cap_path], []))
             self.assertFalse(bad_a.exists())
 
@@ -2543,7 +2543,7 @@ class TestCore(unittest.TestCase):
                 local_id = 102
 
             wx._media_downloader = FakeDownloaderB()
-            imgs_b, auds_b = asyncio.run(wx._extract_incoming_media(FakeMsgNoCap(), FakeChat(), "image", "顶级被杀者"))
+            imgs_b, auds_b = asyncio.run(wx._extract_incoming_media(FakeMsgNoCap(), FakeChat(), "image", "测试群1"))
             self.assertEqual((imgs_b, auds_b), ([good_thumb], []))
             self.assertEqual(tiers_tried, ["best", "mid", "thumb"])
             self.assertFalse(bad_b.exists())
@@ -2559,7 +2559,7 @@ class TestCore(unittest.TestCase):
                     return str(bad_c)
 
             wx._media_downloader = FakeDownloaderC()
-            imgs_c, auds_c = asyncio.run(wx._extract_incoming_media(FakeMsgNoCap(), FakeChat(), "image", "顶级被杀者"))
+            imgs_c, auds_c = asyncio.run(wx._extract_incoming_media(FakeMsgNoCap(), FakeChat(), "image", "测试群1"))
             self.assertEqual((imgs_c, auds_c), ([], []))
             self.assertFalse(bad_c.exists())
 
@@ -2952,22 +2952,22 @@ class TestCore(unittest.TestCase):
         self.assertNotEqual(polished, silent_wav)
 
         # 2. 滑动旁听窗口不秒清空 + 去重 + 群聊跟风复读
-        wx = WX4DesktopChannel(BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["顶级被杀者"], wx4_group_chime_in=True))
+        wx = WX4DesktopChannel(BotConfig(root_dir=Path(__file__).resolve().parent.parent, wx4_listen_chats=["测试群1"], wx4_group_chime_in=True))
         wx.group_reply_mode = "smart"
-        wx._record_group_ambient("顶级被杀者", "甲", "刚刚那把翻盘太帅了", "", "text", object(), object())
-        amb1 = wx._pop_group_ambient("顶级被杀者")
-        amb2 = wx._pop_group_ambient("顶级被杀者")
+        wx._record_group_ambient("测试群1", "甲", "刚刚那把翻盘太帅了", "", "text", object(), object())
+        amb1 = wx._pop_group_ambient("测试群1")
+        amb2 = wx._pop_group_ambient("测试群1")
         self.assertEqual(len(amb1), 1)
         self.assertEqual(amb2, amb1)
-        wx.restore_group_ambient("顶级被杀者", amb1, "甲", "刚刚那把翻盘太帅了")
-        self.assertEqual(len(wx._pop_group_ambient("顶级被杀者")), 1)
+        wx.restore_group_ambient("测试群1", amb1, "甲", "刚刚那把翻盘太帅了")
+        self.assertEqual(len(wx._pop_group_ambient("测试群1")), 1)
 
-        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "甲", "确实", now_ts=1000.0, roll=0.1), "")
-        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "甲", "确实", now_ts=1005.0, roll=0.1), "")
-        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "乙", "确实", now_ts=1010.0, roll=0.1), "确实")
-        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "丙", "确实", now_ts=1020.0, roll=0.01), "")  # 冷却期内不连刷
-        wx.set_group_mode("顶级被杀者", "at_only")
-        self.assertEqual(wx._maybe_group_echo("顶级被杀者", "丁", "草", now_ts=2000.0, roll=0.01), "")
+        self.assertEqual(wx._maybe_group_echo("测试群1", "甲", "确实", now_ts=1000.0, roll=0.1), "")
+        self.assertEqual(wx._maybe_group_echo("测试群1", "甲", "确实", now_ts=1005.0, roll=0.1), "")
+        self.assertEqual(wx._maybe_group_echo("测试群1", "乙", "确实", now_ts=1010.0, roll=0.1), "确实")
+        self.assertEqual(wx._maybe_group_echo("测试群1", "丙", "确实", now_ts=1020.0, roll=0.01), "")  # 冷却期内不连刷
+        wx.set_group_mode("测试群1", "at_only")
+        self.assertEqual(wx._maybe_group_echo("测试群1", "丁", "草", now_ts=2000.0, roll=0.01), "")
 
         # 3. 每日微生活线 + 表情包语义描述 + 定时抖动避让热聊 + 全群认人 + 近期事件关心 + 0-LLM 跟风复读
         with tempfile.TemporaryDirectory() as td:
@@ -2998,17 +2998,17 @@ class TestCore(unittest.TestCase):
             mem = MemoryStore(root / "soul.db")
             dt_busy = datetime.datetime(2026, 12, 3, 23, 15)
             with mem._connect() as conn:
-                conn.execute("INSERT INTO group_log(session_id, sender_name, content, created_at) VALUES (?, ?, ?, ?)", ("顶级被杀者", "甲", "还在热聊1", dt_busy.timestamp() - 90))
-                conn.execute("INSERT INTO group_log(session_id, sender_name, content, created_at) VALUES (?, ?, ?, ?)", ("顶级被杀者", "乙", "还在热聊2", dt_busy.timestamp() - 60))
+                conn.execute("INSERT INTO group_log(session_id, sender_name, content, created_at) VALUES (?, ?, ?, ?)", ("测试群1", "甲", "还在热聊1", dt_busy.timestamp() - 90))
+                conn.execute("INSERT INTO group_log(session_id, sender_name, content, created_at) VALUES (?, ?, ?, ?)", ("测试群1", "乙", "还在热聊2", dt_busy.timestamp() - 60))
             np_sent: list[str] = []
 
             async def _on_np(sid: str) -> None:
                 np_sent.append(sid)
 
-            brief = DailyBriefScheduler(BotConfig(root_dir=root, channel="wx4", wx4_listen_chats=["顶级被杀者"]), mem, on_newspaper=_on_np, on_weather=lambda *_: asyncio.sleep(0), on_subscription=lambda *_: asyncio.sleep(0))
+            brief = DailyBriefScheduler(BotConfig(root_dir=root, channel="wx4", wx4_listen_chats=["测试群1"]), mem, on_newspaper=_on_np, on_weather=lambda *_: asyncio.sleep(0), on_subscription=lambda *_: asyncio.sleep(0))
             self.assertEqual(asyncio.run(brief.check_once(now_dt=dt_busy))["newspaper"], 0)
             self.assertEqual(asyncio.run(brief.check_once(now_dt=dt_busy + datetime.timedelta(minutes=8)))["newspaper"], 1)
-            self.assertEqual(np_sent, ["顶级被杀者"])
+            self.assertEqual(np_sent, ["测试群1"])
 
             # B 站自动推视频避让热聊
             (root / "data").mkdir(exist_ok=True)
@@ -3034,11 +3034,11 @@ class TestCore(unittest.TestCase):
             with mem._connect() as conn:
                 conn.execute(
                     "INSERT INTO memories(session_id, fact, created_at, scope, subject, category, importance, updated_at) VALUES (?, ?, ?, 'user', ?, 'event', 4, ?)",
-                    ("顶级被杀者", "(2026-12-02) 明天要去面试大厂", now_t - 86400, "(￢_￢)", now_t - 86400),
+                    ("测试群1", "(2026-12-02) 明天要去面试大厂", now_t - 86400, "(￢_￢)", now_t - 86400),
                 )
                 conn.execute(
                     "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, 'user', '[群友 (￢_￢)]: 睡了', ?)",
-                    ("顶级被杀者", now_t - 7200),
+                    ("测试群1", now_t - 7200),
                 )
 
             async def _run() -> None:
@@ -3047,28 +3047,28 @@ class TestCore(unittest.TestCase):
                 llm = FakeLLM(reply="来啦，今天咋样")
                 app = BotApp(cfg, channel=ch, llm=llm, memory=mem)
                 app.apply_group_settings({
-                    "user_remarks": {"顶级被杀者::...": "萧启锋", "顶级被杀者::(￢_￢)": "叶启俊", "顶级被杀者::路人": "绝密备注"},
+                    "user_remarks": {"测试群1::...": "群友甲", "测试群1::(￢_￢)": "群友乙", "测试群1::路人": "绝密备注"},
                     "user_profiles": {
-                        "顶级被杀者::...": {"call_in_chat": True, "bio": "高中同学爱打瓦"},
-                        "顶级被杀者::(￢_￢)": {"call_in_chat": True, "bio": "大学室友"},
-                        "顶级被杀者::路人": {"call_in_chat": False, "bio": "普通路人"},
+                        "测试群1::...": {"call_in_chat": True, "bio": "高中同学爱打瓦"},
+                        "测试群1::(￢_￢)": {"call_in_chat": True, "bio": "大学室友"},
+                        "测试群1::路人": {"call_in_chat": False, "bio": "普通路人"},
                     },
                     "updated_at": 999,
                 })
-                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u2", "(￢_￢)", "锋哥今天人呢", is_group=True))
+                await app.on_incoming(IncomingMessage("fake", "测试群1", "u2", "(￢_￢)", "群友甲今天人呢", is_group=True))
                 sp = llm.seen_system_prompts[-1]
-                self.assertIn("叶启俊", sp)
-                self.assertIn("萧启锋", sp)
+                self.assertIn("群友乙", sp)
+                self.assertIn("群友甲", sp)
                 self.assertNotIn("绝密备注", sp)
                 self.assertIn("明天要去面试大厂", sp)
                 self.assertIn("此刻状态", sp)
-                self.assertEqual(mem.get_recent_followup_events("顶级被杀者", sender_name="(￢_￢)", is_group=True, now_ts=now_t), [])
+                self.assertEqual(mem.get_recent_followup_events("测试群1", sender_name="(￢_￢)", is_group=True, now_ts=now_t), [])
 
                 # 0-LLM 跟风复读直接发送不走模型
                 llm_before = len(llm.seen_system_prompts)
-                await app.on_incoming(IncomingMessage("fake", "顶级被杀者", "u3", "丙", "确实", is_group=True, raw={"group_echo": "确实"}))
+                await app.on_incoming(IncomingMessage("fake", "测试群1", "u3", "丙", "确实", is_group=True, raw={"group_echo": "确实"}))
                 self.assertEqual(len(llm.seen_system_prompts), llm_before)
-                self.assertEqual(ch.sent_texts[-1], ("顶级被杀者", "确实"))
+                self.assertEqual(ch.sent_texts[-1], ("测试群1", "确实"))
                 await app.stop()
 
             asyncio.run(_run())
@@ -3079,29 +3079,29 @@ class TestCore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cfg = BotConfig(
                 root_dir=Path(td),
-                wx4_listen_chats=["顶级被杀者"],
+                wx4_listen_chats=["测试群1"],
                 wx4_group_at_only=False,
                 wx4_self_name="氢基米",
             )
             wx = WX4DesktopChannel(cfg)
-            wx.set_group_mode("顶级被杀者", "smart")
+            wx.set_group_mode("测试群1", "smart")
 
             # 1. 即使 .env 配置的旧昵称是「氢基米」，群里引用别人并 @Neon 翻译一下 也应精准放行并剥离 @Neon
             ok_smart, cleaned_smart, _, nr_smart = wx._eval_accept(
-                "顶级被杀者",
+                "测试群1",
                 "xw",
                 "@Neon\u2005翻译一下",
                 is_group_hint=True,
-                quoted_text="21软媒8萧启锋: ሰዎች ሆይ፣ 50 ዩዋን",
+                quoted_text="群友A: ሰዎች ሆይ፣ 50 ዩዋን",
             )
             self.assertTrue(ok_smart)
             self.assertEqual(cleaned_smart, "翻译一下")
             self.assertFalse(nr_smart)
 
             # 2. 仅 @ 模式 + 大小写变化 (@neon / @NEON) 同样放行并剥离前缀
-            wx.set_group_mode("顶级被杀者", "at_only")
+            wx.set_group_mode("测试群1", "at_only")
             ok_at, cleaned_at, _, _ = wx._eval_accept(
-                "顶级被杀者", "xw", "@neon 帮我看下这个", is_group_hint=True, quoted_text="群友A: xxx"
+                "测试群1", "xw", "@neon 帮我看下这个", is_group_hint=True, quoted_text="群友A: xxx"
             )
             self.assertTrue(ok_at)
             self.assertEqual(cleaned_at, "帮我看下这个")
@@ -3119,13 +3119,13 @@ class TestCore(unittest.TestCase):
 
             wx._wx = _FakeWx()
             wx._self_wxid = "wxid_self_001"
-            wx._refresh_group_self_names("顶级被杀者", _FakeChat())
-            self.assertIn("Argon", wx._get_self_names("顶级被杀者"))
-            self.assertIn("CarbonGirl", wx._get_self_names("顶级被杀者"))
+            wx._refresh_group_self_names("测试群1", _FakeChat())
+            self.assertIn("Argon", wx._get_self_names("测试群1"))
+            self.assertIn("CarbonGirl", wx._get_self_names("测试群1"))
 
-            wx.set_group_mode("顶级被杀者", "smart")
+            wx.set_group_mode("测试群1", "smart")
             ok_dyn, cleaned_dyn, _, _ = wx._eval_accept(
-                "顶级被杀者", "xw", "@CarbonGirl\u2005哈哈", is_group_hint=True, quoted_text="群友A: 原话"
+                "测试群1", "xw", "@CarbonGirl\u2005哈哈", is_group_hint=True, quoted_text="群友A: 原话"
             )
             self.assertTrue(ok_dyn)
             self.assertEqual(cleaned_dyn, "哈哈")
@@ -3137,12 +3137,12 @@ class TestCore(unittest.TestCase):
                 "</appmsg></msg>"
             )
             _t, _q, is_self_q = parse_quote_and_card(
-                object(), xml_q, self_name=wx.self_name, self_wxid=wx._self_wxid, extra_self_names=wx._get_self_names("顶级被杀者")
+                object(), xml_q, self_name=wx.self_name, self_wxid=wx._self_wxid, extra_self_names=wx._get_self_names("测试群1")
             )
             self.assertTrue(is_self_q)
 
             # 4. @ 其他群友依然严格拦截；普通英文单词含 neon 子串不误触
-            self.assertFalse(wx._eval_accept("顶级被杀者", "xw", "@老王\u2005翻译一下", is_group_hint=True)[0])
+            self.assertFalse(wx._eval_accept("测试群1", "xw", "@老王\u2005翻译一下", is_group_hint=True)[0])
             self.assertFalse(_mentions_bot_alias("neonatal care unit", "氢基米"))
             self.assertTrue(_mentions_bot_alias("问下neon吧", "氢基米"))
 

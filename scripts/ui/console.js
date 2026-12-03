@@ -912,7 +912,7 @@ function renderGrpModalList() {
   const list = $("grpOverrideList");
   list.innerHTML = "";
   if (!draftGroups.length) {
-    list.innerHTML = '<div class="log-line log-dim" style="padding:6px">暂未检测到活跃群聊，可在下方手动添加群名（如：顶级被杀者）</div>';
+    list.innerHTML = '<div class="log-line log-dim" style="padding:6px">暂未检测到活跃群聊，可在下方手动添加群名（如：测试群）</div>';
     return;
   }
   for (const g of draftGroups) {
@@ -1437,7 +1437,7 @@ $("relTopCloseBtn").onclick = () => { closeRelRemarkEditor(); $("relModal").clas
 let biliSnap = {
   bili_surf_dm: true, bili_surf_group: true, bili_auto_share: true,
   bili_share_daily_limit: 2, bili_share_target: "", bili_share_at: "",
-  default_target: "顶级被杀者", default_at: "xw",
+  default_target: "测试群", default_at: "",
   circles: [], matched: [], hot_words: [],
 };
 
@@ -1458,7 +1458,7 @@ function renderBiliModal(d) {
   });
   if (document.activeElement !== $("biliTargetInput")) {
     $("biliTargetInput").value = biliSnap.bili_share_target || "";
-    $("biliTargetInput").placeholder = `默认群：${biliSnap.default_target || "顶级被杀者"}`;
+    $("biliTargetInput").placeholder = `默认群：${biliSnap.default_target || "默认群"}`;
   }
   if (document.activeElement !== $("biliAtInput")) {
     $("biliAtInput").value = biliSnap.bili_share_at || "";

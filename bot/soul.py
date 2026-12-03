@@ -9,17 +9,24 @@ from typing import Any
 from .config import BotConfig
 from .daily_life import get_current_life_beat
 from .llm.agy_cli import needs_detailed_reply
-from .memory import MemoryStore
+from .memory import MemoryStore, classify_user_sentiment
 
-_LAUGH_JOKE_CUES = ("哈哈", "笑死", "xswl", "233", "草", "乐死", "绷不住", "搞笑", "离谱")
+_LAUGH_JOKE_CUES = ("哈哈", "笑死", "xswl", "233", "草", "乐死", "绷不住", "搞笑", "离谱", "呵呵")
+_CONCRETE_SETBACK_CUES = (
+    "被领导", "被老板", "挨批", "挨骂", "挨训", "挂了", "凉了", "失恋", "分手",
+    "被裁", "白干", "白忙", "全白费", "搞砸", "挂科", "考砸", "面试凉", "苦笑", "气笑",
+)
 _DISTRESSED_CUES = (
     "难受", "崩溃", "破防", "失眠", "委屈", "焦虑", "郁闷", "烦死了", "好累", "累死",
     "撑不住", "心态炸", "连跪", "连败", "掉分", "加班到", "被骂", "挂科", "考砸",
     "面试凉", "没过", "分手", "吵架", "孤单", "emo", "想哭", "头疼", "压力好大", "不想干了",
+    "被领导", "被老板", "挨批", "挨训", "白干", "白忙", "全白费", "算了没啥", "算了没什么",
+    "算了不说了", "真服了", "心累", "麻了", "搞砸", "挂了", "凉了", "苦笑", "气笑", "失恋", "被裁",
 )
 _EXCITED_CUES = (
     "上岸", "过了", "出金", "十连双金", "赢麻", "五杀", "翻盘", "拿到offer", "发工资",
     "中奖", "太爽了", "好消息", "涨薪", "升职", "满星", "通关", "上神话", "赋能", "冲上",
+    "终于成", "终于搞定", "终于过", "总算过", "折腾了好久终于", "稳了", "拿下",
 )
 _DEEP_TALK_CUES = (
     "你觉得", "你怎么看", "聊聊", "剧情", "结局", "意义", "人生", "音乐", "歌词",
@@ -100,16 +107,19 @@ class SoulTurnPlan:
 
 
 def detect_user_emotion(user_text: str) -> str:
-    """识别对方真实低落/高压倾诉（distressed）或高涨喜讯（excited），排除带大笑词的纯玩梗调侃。"""
+    """识别对方真实低落/高压倾诉（distressed）或高涨喜讯（excited）；明确受挫事件带苦笑仍判 distressed。"""
     raw = (user_text or "").strip()
     if not raw or raw.startswith("/"):
         return "neutral"
     low = raw.lower()
+    has_setback = any(c in low for c in _CONCRETE_SETBACK_CUES)
+    if has_setback:
+        return "distressed"
     if any(c in low for c in _EXCITED_CUES):
         return "excited"
     has_laugh = any(c in low for c in _LAUGH_JOKE_CUES)
     if any(c in low for c in _DISTRESSED_CUES):
-        # 例如「气死我了哈哈哈」「笑死我了破防」这类带大笑词的玩梗不算真实低落
+        # 纯玩梗大笑（如「气死我了哈哈哈」「笑死我了破防」）且无具体受挫事件才豁免
         if has_laugh and len(raw) < 28:
             return "neutral"
         return "distressed"
@@ -190,14 +200,21 @@ class SoulEngine:
                 pass
 
         cur_u_emo = detect_user_emotion(user_text)
+        cur_sent = classify_user_sentiment(user_text)
         prev_u_emo = str(rel.get("user_mood") or "neutral")
         prev_until = float(rel.get("user_mood_until") or 0.0)
+        excited_carryover = False
         if cur_u_emo == "distressed":
             eff_u_emo = "distressed"
         elif cur_u_emo == "excited":
             eff_u_emo = "excited"
         elif prev_u_emo == "distressed" and now <= prev_until:
             eff_u_emo = "distressed"
+        elif prev_u_emo == "excited" and now < prev_until and cur_sent != "insult":
+            eff_u_emo = "excited"
+            excited_carryover = True
+            if bot_mood == "neutral":
+                bot_mood, bot_int = "happy", max(bot_int, 1.8)
         else:
             eff_u_emo = "neutral"
 
@@ -221,7 +238,7 @@ class SoulEngine:
         lines: list[str] = [f"[PACING:{pacing}]"]
         aff = int(rel.get("affinity") or 55)
         total_turns = int(rel.get("total_turns") or 0)
-        ep_count = self.memory.count_episodic_memories(session_id, subj if is_group else "")
+        ep_count = self.memory.count_episodic_memories(session_id, subj if is_group else "", is_group=is_group)
         legacy_cnt = self.memory.count_session_history(session_id) if (aff >= 75 and total_turns < 10) else 0
         stage_code, stage_label = compute_relationship_stage(
             aff, total_turns, ep_count, legacy_history_count=legacy_cnt
@@ -238,7 +255,12 @@ class SoulEngine:
         if eff_u_emo == "distressed":
             lines.append("- 对方此刻情绪偏低落/有压力：立刻进入共情陪伴态，收起毒舌抬杠与嘲讽，耐心温柔接住对方情绪。")
         elif eff_u_emo == "excited":
-            lines.append("- 对方此刻兴致高涨/有喜讯：顺着对方的开心一起捧场庆祝，别泼冷水。")
+            if excited_carryover:
+                rem_ratio = max(0.0, min(1.0, (prev_until - now) / 1800.0))
+                tone_hint = "保持轻快愉悦的接话氛围" if rem_ratio >= 0.4 else "延续一点轻松好心情"
+                lines.append(f"- 对方刚才的好消息余韵仍在：{tone_hint}即可，自然延续愉悦氛围，不要每轮机械重复道喜。")
+            else:
+                lines.append("- 对方此刻兴致高涨/有喜讯：顺着对方的开心一起捧场庆祝，别泼冷水。")
         elif bot_mood != "neutral" and bot_int >= 1.2:
             lines.append(f"- 你此刻延续的心情余韵：{_MOOD_ZH.get(bot_mood, bot_mood)}（顺着这份情绪自然说话即可，不必刻意解释）。")
 
@@ -250,7 +272,8 @@ class SoulEngine:
         if episodes:
             lines.append("- 脑海里浮现的共同回忆（如话题贴合可像老友般自然顺嘴提起，不贴合别硬扯）：")
             for ep in episodes:
-                lines.append(f"  * [{ep['date_str']}] {ep['title']}：{ep['narrative']}")
+                pfx = f"{ep['display_prefix']} " if ep.get("display_prefix") else ""
+                lines.append(f"  * {pfx}[{ep['date_str']}] {ep['title']}：{ep['narrative']}")
 
         block = "## 氢基米灵魂状态与语流指引\n" + "\n".join(lines)
         return SoulTurnPlan(
@@ -273,11 +296,16 @@ class SoulEngine:
         subject: str,
         user_text: str,
         reply_mood: str | None,
+        llm_user_mood: str | None = None,
         now_ts: float | None = None,
     ) -> None:
         now = now_ts if now_ts is not None else time.time()
         subj = (subject or session_id or "对方").strip()
         cur_u_emo = detect_user_emotion(user_text)
+        if cur_u_emo == "neutral":
+            lm = (llm_user_mood or "").strip().lower()
+            if lm in {"distressed", "excited"}:
+                cur_u_emo = lm
         rel = self.memory.get_relationship_state(session_id, subj, now_ts=now)
 
         # 刷新氢基米自身情绪余韵（有效情绪设初值 4.5~5.5，可自然延续约 1.2~1.6 小时）

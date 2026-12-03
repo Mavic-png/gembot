@@ -62,8 +62,9 @@ def _replace_clock(match: re.Match[str]) -> str:
 
 
 def clean_text_for_tts(text: str) -> str:
-    """清洗并口语化待朗读文本：去颜文字/emoji/网址，保留句号与自然换气停顿，转写常见网语和符号。"""
-    s = _URL_RE.sub("", text or "")
+    """清洗并口语化待朗读文本：去颜文字/emoji/网址/隐藏标签，保留句号与自然换气停顿，转写常见网语和符号。"""
+    s = re.sub(r"\[\s*UMOOD\s*[:：]\s*[^\]]+\]", "", text or "", flags=re.IGNORECASE)
+    s = _URL_RE.sub("", s)
     s = _HEX_SEQ_RE.sub("", s)
     s = _KAOMOJI_RE.sub("", s)
     s = _EMOJI_RE.sub("", s)

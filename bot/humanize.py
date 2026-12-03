@@ -24,6 +24,18 @@ _SING_TAG_RE = re.compile(r"\[\s*SING(?:\s*[:：]\s*([^\[\]\n]{0,60})|\s*)\]", r
 _SING_TAG_PITCH_RE = re.compile(r"\s+([+-]\d{1,2})\s*$")
 _BILI_TAG_RE = re.compile(r"\[\s*BILI\s*[:：]\s*([^\[\]\n]{1,40})\]", re.IGNORECASE)
 _PACING_TAG_RE = re.compile(r"\[\s*PACING\s*[:：]\s*[A-Za-z_]+\s*\]", re.IGNORECASE)
+_UMOOD_TAG_RE = re.compile(r"\[\s*UMOOD\s*[:：]\s*([^\]]+?)\s*\]", re.IGNORECASE)
+
+
+def extract_user_mood_tag(text: str) -> str | None:
+    """提取模型顺带附在末尾的隐性对方情绪标签 [UMOOD:distressed|excited]。"""
+    m = _UMOOD_TAG_RE.search(text or "")
+    if not m:
+        return None
+    val = m.group(1).strip().lower()
+    if val in {"distressed", "excited"}:
+        return val
+    return None
 _NO_REPLY_RE = re.compile(r"^\s*\[?\s*(?:NO_REPLY|SKIP_REPLY|SILENT)\s*\]?\s*$", re.IGNORECASE)
 _SPLIT_PAT = re.compile(r"(?:(?<=[。！？!?~～\n])|(?<=……)|(?<=\.\.\.))\s*")
 _CLAUSE_PAT = re.compile(r"(?<=[，；：,;])\s*")
@@ -141,12 +153,13 @@ def is_no_reply(text: str) -> bool:
     raw = _MOOD_TAG_RE.sub("", raw)
     raw = _MEME_TAG_RE.sub("", raw)
     raw = _SING_TAG_RE.sub("", raw)
-    raw = _BILI_TAG_RE.sub("", raw).strip(" \t\r\n。.,!！~～`\"'“”")
+    raw = _BILI_TAG_RE.sub("", raw)
+    raw = _UMOOD_TAG_RE.sub("", raw).strip(" \t\r\n。.,!！~～`\"'“”")
     return bool(raw and _NO_REPLY_RE.match(raw))
 
 
 def clean_reply_text(text: str, *, strip_periods: bool = True) -> str:
-    """清洗模型回复：剥离内部思考标签、情绪标签、[meme:xxx]/[SING:...]/[BILI:...] 标记；发文字时默认去中文句号，语音可保留句号。"""
+    """清洗模型回复：剥离内部思考标签、情绪标签、[meme:xxx]/[SING:...]/[BILI:...]/[UMOOD:...] 标记；发文字时默认去中文句号，语音可保留句号。"""
     cleaned = _INTERNAL_TAG_RE.sub("", text or "")
     cleaned = _DSML_RE.sub("", cleaned)
     cleaned = _MOOD_TAG_RE.sub("", cleaned)
@@ -154,6 +167,7 @@ def clean_reply_text(text: str, *, strip_periods: bool = True) -> str:
     cleaned = _SING_TAG_RE.sub("", cleaned)
     cleaned = _BILI_TAG_RE.sub("", cleaned)
     cleaned = _PACING_TAG_RE.sub("", cleaned)
+    cleaned = _UMOOD_TAG_RE.sub("", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return strip_casual_periods(cleaned) if strip_periods else cleaned
 

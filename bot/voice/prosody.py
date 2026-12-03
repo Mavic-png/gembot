@@ -13,6 +13,7 @@ _CONJUNCTIONS = ("没想到", "但是", "结果", "不然", "而且", "所以", 
 _MID_ADVERBIALS = ("刚才", "刚刚", "今天", "昨晚", "晚上", "下午", "中午", "平时", "反正", "本来", "感觉", "好像", "突然")
 _PUNCT_SET = set("，,。！？!?；;：:…~～、")
 _STUTTER_RE = re.compile(r"(才、才|我[…\.]{1,3}我|唔[…\.]{1,3}|呃[…\.]{1,3}|那[…\.]{1,3}那个)")
+_UMOOD_TAG_RE = re.compile(r"\[\s*UMOOD\s*[:：]\s*[^\]]+\]", re.IGNORECASE)
 
 _EMOTION_PRESETS: dict[str, dict[str, float]] = {
     "neutral": {
@@ -52,7 +53,7 @@ _EMOTION_PRESETS: dict[str, dict[str, float]] = {
 
 def shape_text_for_natural_prosody(text: str, mood: str | None = None) -> str:
     """在送入 Breeze TTS 前对口语文本做轻量换气与标点塑形，消除机器人平读感。"""
-    s = (text or "").strip()
+    s = _UMOOD_TAG_RE.sub("", text or "").strip()
     if len(s) < 4:
         return s
     # 1. 保留傲娇/害羞小口吃为短气口逗号
@@ -116,6 +117,10 @@ def plan_voice_emotion(
         key = "neutral"
 
     plan = dict(_EMOTION_PRESETS.get(key, _EMOTION_PRESETS["neutral"]))
+    if key == "neutral" and user_mood == "excited" and not deep_night:
+        plan["speed"] = 1.03
+        plan["pause_scale"] = 0.94
+        plan["cfg_scale"] = max(float(plan["cfg_scale"]), 1.14)
     if deep_night:
         plan["speed"] = round(max(0.88, plan["speed"] - 0.03), 3)
         plan["volume_gain"] = round(max(0.84, plan["volume_gain"] - 0.05), 3)

@@ -543,8 +543,16 @@ class AutoMemoryExtractor:
             ep_changed = 0
             day_s = now_dt.strftime("%Y-%m-%d")
             for ep in bundle.get("episodes") or []:
-                ep_subj = ep["subject"] or (sender_name if is_group else "")
-                ep_scope = ep["scope"] if is_group else "session"
+                raw_subj = str(ep.get("subject") or "").strip()
+                raw_scope = str(ep.get("scope") or "session").strip().lower()
+                if is_group:
+                    if raw_scope == "group" and not raw_subj:
+                        ep_scope, ep_subj = "group", ""
+                    else:
+                        ep_subj = raw_subj or (sender_name or "").strip()
+                        ep_scope = "user" if ep_subj else "group"
+                else:
+                    ep_scope, ep_subj = "session", raw_subj
                 if self.memory.upsert_episodic_memory(
                     session_id,
                     title=ep["title"],

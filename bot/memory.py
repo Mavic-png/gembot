@@ -1423,10 +1423,14 @@ class MemoryStore:
         if sc not in {"user", "group", "session"}:
             sc = "session"
         subj = (subject or "").strip()[:40]
+        subj_low = subj.lower()
         with self._lock, self._connect() as conn:
             same_day = conn.execute(
-                "SELECT id, title, narrative, importance FROM episodic_memories WHERE session_id = ? AND date_str = ?",
-                (sid, dstr),
+                """
+                SELECT id, title, narrative, importance FROM episodic_memories
+                WHERE session_id = ? AND date_str = ? AND lower(scope) = ? AND lower(trim(subject)) = ?
+                """,
+                (sid, dstr, sc, subj_low),
             ).fetchall()
             for r in same_day:
                 sim = self._bigram_similarity(f"{ttl} {nar}", f"{r['title']} {r['narrative']}")
@@ -1435,13 +1439,13 @@ class MemoryStore:
                     conn.execute(
                         """
                         UPDATE episodic_memories
-                        SET title = ?, narrative = ?, subject = CASE WHEN ? != '' THEN ? ELSE subject END,
+                        SET title = ?, narrative = ?,
                             user_emotion = CASE WHEN ? != '' THEN ? ELSE user_emotion END,
                             bot_stance = CASE WHEN ? != '' THEN ? ELSE bot_stance END,
                             importance = ?, updated_at = ?
                         WHERE id = ?
                         """,
-                        (ttl, nar, subj, subj, user_emotion, user_emotion, bot_stance, bot_stance, new_imp, now, int(r["id"])),
+                        (ttl, nar, user_emotion, user_emotion, bot_stance, bot_stance, new_imp, now, int(r["id"])),
                     )
                     return int(r["id"])
             cur = conn.execute(
@@ -1493,55 +1497,97 @@ class MemoryStore:
         limit: int = 2,
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
-        """情景回忆混合召回（严格隔离群聊不读私聊回忆；命中追忆词放宽阈值，无关闲聊返回空）。"""
+        """情景回忆双路精准召回：严格按群聊/私聊与发言人硬隔离，带主题强制匹配主题，纯追忆优先 30 分钟~21 天内高优经历。"""
         q = (query or "").strip()
         if not q:
             return []
         now = now_ts if now_ts is not None else time.time()
         subj = (sender_name or "").strip()
-        reminisce_cues = ("还记得", "上次", "之前", "那次", "那天", "那回", "记得吗", "以前")
-        is_reminisce = any(c in q for c in reminisce_cues)
+        subj_low = subj.lower()
+        nostalgia_cues = ("还记得", "记得吗", "上次", "之前", "那次", "那天", "那回", "以前")
+        has_nostalgia = any(c in q for c in nostalgia_cues)
+        shell_words = (
+            "还记得", "记得吗", "记得", "上次", "之前", "那次", "那天", "那回",
+            "跟你说", "聊过", "那件事", "那个事", "那事", "以前", "吗", "嘛", "呀", "啊", "呢",
+        )
+        q_stripped = q
+        for sw in shell_words:
+            q_stripped = q_stripped.replace(sw, " ")
+        q_topic_w, q_topic_b = _extract_features(q_stripped)
+        has_topic_feats = bool(q_topic_w or q_topic_b)
+
         with self._lock, self._connect() as conn:
-            rows = list(
+            raw_rows = list(
                 conn.execute(
                     """
                     SELECT id, session_id, subject, scope, date_str, title, narrative,
                            user_emotion, bot_stance, importance, hit_count, updated_at
                     FROM episodic_memories WHERE session_id = ?
-                    ORDER BY updated_at DESC, id DESC LIMIT 60
+                    ORDER BY updated_at DESC, id DESC LIMIT 80
                     """,
                     (session_id,),
                 ).fetchall()
             )
-            if not is_group and subj:
-                extra = conn.execute(
-                    """
-                    SELECT e.id, e.session_id, e.subject, e.scope, e.date_str, e.title, e.narrative,
-                           e.user_emotion, e.bot_stance, e.importance, e.hit_count, e.updated_at
-                    FROM episodic_memories e
-                    JOIN session_meta s ON e.session_id = s.session_id
-                    WHERE s.is_group = 1 AND e.session_id != ? AND e.subject = ? AND e.scope IN ('user', 'group')
-                    ORDER BY e.updated_at DESC LIMIT 15
-                    """,
-                    (session_id, subj),
-                ).fetchall()
-                rows.extend(extra)
+            rows: list[dict[str, Any]] = []
+            if is_group:
+                for r in raw_rows:
+                    d = dict(r)
+                    sc = str(d.get("scope") or "session").strip().lower()
+                    r_subj = str(d.get("subject") or "").strip().lower()
+                    if sc == "group":
+                        d["display_prefix"] = "[本群共同经历]"
+                        rows.append(d)
+                    elif sc == "user" or r_subj:
+                        if subj_low and r_subj == subj_low:
+                            rows.append(d)
+            else:
+                rows.extend(dict(r) for r in raw_rows)
+                if subj_low:
+                    extra = conn.execute(
+                        """
+                        SELECT e.id, e.session_id, e.subject, e.scope, e.date_str, e.title, e.narrative,
+                               e.user_emotion, e.bot_stance, e.importance, e.hit_count, e.updated_at
+                        FROM episodic_memories e
+                        JOIN session_meta s ON e.session_id = s.session_id
+                        WHERE s.is_group = 1 AND e.session_id != ?
+                          AND lower(trim(e.subject)) = ? AND e.scope IN ('user', 'group')
+                        ORDER BY e.updated_at DESC LIMIT 15
+                        """,
+                        (session_id, subj_low),
+                    ).fetchall()
+                    rows.extend(dict(r) for r in extra)
             if not rows:
                 return []
 
-            qw, qb = _extract_features(q)
-            scored: list[tuple[float, float, sqlite3.Row]] = []
+            scored: list[tuple[float, float, dict[str, Any]]] = []
             for r in rows:
-                blob = f"{r['title']} {r['narrative']} {r['user_emotion']}"
-                ew, eb = _extract_features(blob)
-                rel = len(qw & ew) * 2.5 + len(qb & eb) * 1.5
-                if not is_reminisce and rel < 2.5:
-                    continue
-                imp = int(r["importance"] or 3)
-                freq_b = min(1.2, math.log1p(max(0, int(r["hit_count"] or 0))) * 0.4)
-                subj_b = 1.2 if (subj and str(r["subject"] or "") == subj) else 0.0
-                score = rel + imp * 0.5 + freq_b + subj_b
-                scored.append((score, float(r["updated_at"] or 0.0), r))
+                upd = float(r.get("updated_at") or 0.0)
+                age_sec = max(0.0, now - upd)
+                imp = int(r.get("importance") or 3)
+                freq_boost = min(1.5, math.log1p(max(0, int(r.get("hit_count") or 0))) * 0.5)
+                recency_w = math.exp(-(age_sec / 86400.0) / 14.0)
+                if has_topic_feats:
+                    blob = f"{r['title']} {r['narrative']} {r['user_emotion']}"
+                    ew, eb = _extract_features(blob)
+                    topic_sim = len(q_topic_w & ew) * 2.5 + len(q_topic_b & eb) * 1.5
+                    if topic_sim <= 0.0:
+                        continue
+                    if not has_nostalgia and topic_sim < 2.5:
+                        continue
+                    score = (
+                        topic_sim * 5.5
+                        + (0.9 if has_nostalgia else 0.0)
+                        + recency_w * 0.8
+                        + imp * 0.30
+                        + freq_boost * 0.35
+                    )
+                    scored.append((score, upd, r))
+                elif has_nostalgia:
+                    if age_sec > 21 * 86400.0:
+                        continue
+                    age_bonus = 2.0 if age_sec >= 1800.0 else 0.0
+                    score = age_bonus + imp * 1.2 + recency_w * 0.8 + freq_boost * 0.35
+                    scored.append((score, upd, r))
             if not scored:
                 return []
             scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
@@ -1551,21 +1597,30 @@ class MemoryStore:
                     "UPDATE episodic_memories SET last_recalled_at = ?, hit_count = hit_count + 1 WHERE id = ?",
                     (now, int(r["id"])),
                 )
-            return [dict(r) for r in picked]
+            return picked
 
-    def count_episodic_memories(self, session_id: str, subject: str = "") -> int:
+    def count_episodic_memories(self, session_id: str, subject: str = "", *, is_group: bool = False) -> int:
+        """统计五阶关系弧线用的回忆数：群聊严格只算当前发言人个人回忆，最多折算 +1 条本群公共回忆。"""
         sid = (session_id or "").strip()
-        subj = (subject or "").strip()
+        subj = (subject or "").strip().lower()
         if not sid:
             return 0
         with self._lock, self._connect() as conn:
-            if subj:
-                row = conn.execute(
-                    "SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ? AND (subject = '' OR subject = ?)",
+            if is_group or subj:
+                if not subj:
+                    return 0
+                r_user = conn.execute(
+                    "SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ? AND lower(trim(subject)) = ?",
                     (sid, subj),
                 ).fetchone()
-            else:
-                row = conn.execute("SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ?", (sid,)).fetchone()
+                r_grp = conn.execute(
+                    "SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ? AND lower(scope) = 'group'",
+                    (sid,),
+                ).fetchone()
+                personal = int(r_user["c"] or 0) if r_user else 0
+                grp_bonus = 1 if (r_grp and int(r_grp["c"] or 0) > 0) else 0
+                return personal + grp_bonus
+            row = conn.execute("SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ?", (sid,)).fetchone()
             return int(row["c"] or 0) if row else 0
 
     def count_session_history(self, session_id: str) -> int:

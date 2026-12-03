@@ -1097,7 +1097,9 @@ def get_relationships_snapshot(root: Path = ROOT_DIR) -> dict:
                 subj_i = str(it.get("subject") or "")
                 aff_i = int(it.get("affinity") or 55)
                 turns_i = int(it.get("total_turns") or 0)
-                ep_cnt = ms.count_episodic_memories(sid_i, subj_i if sid_i != subj_i else "")
+                ep_cnt = ms.count_episodic_memories(
+                    sid_i, subj_i if sid_i != subj_i else "", is_group=(sid_i != subj_i)
+                )
                 leg_cnt = ms.count_session_history(sid_i) if (aff_i >= 75 and turns_i < 10) else 0
                 st_code, st_lbl = compute_relationship_stage(aff_i, turns_i, ep_cnt, legacy_history_count=leg_cnt)
                 it["stage"] = st_code

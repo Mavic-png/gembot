@@ -3822,6 +3822,97 @@ class TestCore(unittest.TestCase):
             self.assertLessEqual(ep["cfg_scale"], 1.25)
             self.assertEqual(apply_pcm_prosody(b"not-a-wav", speed=1.05), b"not-a-wav")
 
+    def test_v101_phase2_hardening_suite(self) -> None:
+        import time
+        from bot.humanize import clean_reply_text, extract_user_mood_tag, is_no_reply
+        from bot.memory import MemoryStore
+        from bot.soul import SoulEngine, detect_user_emotion
+        from bot.voice.pipeline import clean_text_for_tts
+        from bot.voice.prosody import plan_voice_emotion, shape_text_for_natural_prosody
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = BotConfig(root_dir=root, db_path=root / "v101.db")
+            mem = MemoryStore(cfg.db_path)
+            now = time.time()
+
+            # 1 & 2. 群聊防串人 + 同日异人防合并 + 五阶 episode_count 隔离
+            id_a = mem.upsert_episodic_memory(
+                "grp1", title="加班写PPT崩溃", narrative="群友Alice今天被老板催着改了十版PPT崩溃吐苦水",
+                subject="Alice", scope="user", date_str="2026-12-04", importance=5, now_ts=now - 3600,
+            )
+            id_b = mem.upsert_episodic_memory(
+                "grp1", title="加班写PPT崩溃", narrative="群友Bob今天被老板催着改了十版PPT崩溃吐苦水",
+                subject="Bob", scope="user", date_str="2026-12-04", importance=4, now_ts=now - 3500,
+            )
+            self.assertNotEqual(id_a, id_b)
+            mem.upsert_episodic_memory(
+                "grp1", title="全群五排连胜", narrative="大家昨晚五排打瓦连赢五把全场起飞",
+                subject="", scope="group", date_str="2026-12-03", importance=4, now_ts=now - 7200,
+            )
+            mem.upsert_episodic_memory(
+                "grp1", title="全群吃瓜夜谈", narrative="群里一起围观离谱八卦聊到凌晨",
+                subject="", scope="group", date_str="2026-12-02", importance=4, now_ts=now - 9000,
+            )
+            # Bob 绝不能召回 Alice 的个人经历，只能看自己的 + 群公共（带 [本群共同经历] 前缀）
+            bob_eps = mem.recall_episodic_memories("grp1", "PPT崩溃", sender_name="Bob", is_group=True, now_ts=now)
+            self.assertEqual(len(bob_eps), 1)
+            self.assertEqual(bob_eps[0]["subject"], "Bob")
+            grp_eps = mem.recall_episodic_memories("grp1", "五排打瓦", sender_name="Charlie", is_group=True, now_ts=now)
+            self.assertEqual(len(grp_eps), 1)
+            self.assertEqual(grp_eps[0].get("display_prefix"), "[本群共同经历]")
+            # Charlie 没有个人回忆，但群里有 2 条公共回忆 + Alice/Bob 各 1 条个人回忆 -> 最多折算 +1
+            self.assertEqual(mem.count_episodic_memories("grp1", "Charlie", is_group=True), 1)
+            self.assertEqual(mem.count_episodic_memories("grp1", "Alice", is_group=True), 2)
+
+            # 3. excited 跨轮延续 + 语音轻快联动
+            soul = SoulEngine(cfg, mem)
+            soul.after_turn(session_id="u_ex", subject="小明", user_text="终于搞定拿到offer了太爽了", reply_mood="neutral", now_ts=now)
+            p_carry = soul.prepare_turn(session_id="u_ex", subject="小明", user_text="晚上吃点啥好呢", now_ts=now + 600)
+            self.assertEqual(p_carry.user_emotion, "excited")
+            self.assertEqual(p_carry.bot_mood, "happy")
+            self.assertIn("不要每轮机械重复道喜", p_carry.prompt_block)
+            vp_ex = plan_voice_emotion(None, user_mood="excited", deep_night=False)
+            self.assertAlmostEqual(vp_ex["speed"], 1.03, places=2)
+            self.assertAlmostEqual(vp_ex["pause_scale"], 0.94, places=2)
+
+            # 4. 苦笑/隐性受挫规则增强 + [UMOOD:...] 提取与全链路剥离
+            self.assertEqual(detect_user_emotion("今天被领导挨批了一顿哈哈，算了"), "distressed")
+            self.assertEqual(detect_user_emotion("算了没啥，不说了"), "distressed")
+            self.assertEqual(detect_user_emotion("折腾了好久终于搞定了"), "excited")
+            raw_reply = "摸摸头别太往心里去呀 [UMOOD:distressed]"
+            self.assertEqual(extract_user_mood_tag(raw_reply), "distressed")
+            self.assertEqual(clean_reply_text(raw_reply), "摸摸头别太往心里去呀")
+            self.assertTrue(is_no_reply("[NO_REPLY] [UMOOD:distressed]"))
+            self.assertNotIn("UMOOD", clean_text_for_tts(raw_reply))
+            shaped_u = shape_text_for_natural_prosody("其实没事啦 [UMOOD:distressed]", mood="tender")
+            self.assertNotIn("UMOOD", shaped_u)
+            self.assertTrue(shaped_u.endswith("。"))
+            soul.after_turn(session_id="u_imp", subject="小红", user_text="嗯还好吧", reply_mood="tender", llm_user_mood="distressed", now_ts=now)
+            p_imp = soul.prepare_turn(session_id="u_imp", subject="小红", user_text="睡前刷会手机", now_ts=now + 300)
+            self.assertEqual(p_imp.user_emotion, "distressed")
+
+            # 5. 带主题追忆精准匹配 + 纯泛指追忆优先 >=30 分钟前高优经历
+            mem.upsert_episodic_memory(
+                "u_rec", title="重要升职加薪", narrative="升职加薪发大红包超级开心",
+                date_str="2026-12-03", importance=5, now_ts=now - 3600,
+            )
+            mem.upsert_episodic_memory(
+                "u_rec", title="换新头戴耳机", narrative="纠结半天终于换了新降噪头戴耳机音质超绝",
+                date_str="2026-12-02", importance=3, now_ts=now - 7200,
+            )
+            mem.upsert_episodic_memory(
+                "u_rec", title="刚聊完的午饭", narrative="两分钟前随口聊了中午吃黄焖鸡",
+                date_str="2026-12-04", importance=5, now_ts=now - 120,
+            )
+            r_topic = mem.recall_episodic_memories("u_rec", "还记得上次换耳机的事吗", is_group=False, limit=1, now_ts=now)
+            self.assertEqual(len(r_topic), 1)
+            self.assertEqual(r_topic[0]["title"], "换新头戴耳机")
+            self.assertEqual(mem.recall_episodic_memories("u_rec", "还记得上次去火星的事吗", is_group=False, now_ts=now), [])
+            r_gen = mem.recall_episodic_memories("u_rec", "还记得上次那件事吗", is_group=False, limit=1, now_ts=now)
+            self.assertEqual(len(r_gen), 1)
+            self.assertEqual(r_gen[0]["title"], "重要升职加薪")
+
 
 if __name__ == "__main__":
     unittest.main()

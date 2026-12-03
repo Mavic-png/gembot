@@ -133,13 +133,13 @@ function applyState(data) {
   if (!st.vm_enabled) {
     setPill("dVm", "tVm", "", "未启用");
     $("svcVmCard").title = "";
-  } else if (!st.vm_running) {
-    setPill("dVm", "tVm", "", "已挂起");
-    $("svcVmCard").title = "VMware 虚拟机未运行";
   } else if (st.vm_bot_online) {
     setPill("dVm", "tVm", "ok", "在线");
     const chats = (st.vm_bot_chats || []).join("、");
     $("svcVmCard").title = `微信机器人心跳正常（${st.vm_bot_last_seen}s前）${chats ? " | 监听：" + chats : ""}`;
+  } else if (!st.vm_running) {
+    setPill("dVm", "tVm", "", "已挂起");
+    $("svcVmCard").title = "VMware 虚拟机未运行";
   } else {
     setPill("dVm", "tVm", "warn", "VM在·未连");
     $("svcVmCard").title = "虚拟机已开机，但未收到微信机器人心跳（可能未登录微信或未启动机器人）";
@@ -588,8 +588,8 @@ async function runAction(action, label, needsVm) {
   poll();
 }
 
-$("btnStart").onclick = () => runAction("start", "启动氢基米", !(lastStatus && lastStatus.vm_running));
-$("btnStop").onclick = () => runAction("stop", "停止氢基米", !!(lastStatus && lastStatus.vm_running));
+$("btnStart").onclick = () => runAction("start", "启动氢基米", !(lastStatus && (lastStatus.vm_running || lastStatus.vm_bot_online)));
+$("btnStop").onclick = () => runAction("stop", "停止氢基米", !!(lastStatus && (lastStatus.vm_running || lastStatus.vm_bot_online)));
 $("btnRestartGw").onclick = () => runAction("restart_gateway", "仅重启网关", false);
 $("btnVmGui").onclick = () => runAction("open_vm", "打开虚拟机画面", false);
 $("btnOpenDir").onclick = () => fetch("/api/open_dir", { method: "POST" });

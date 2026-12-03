@@ -3139,6 +3139,33 @@ class TestCore(unittest.TestCase):
             self.assertFalse(_mentions_bot_alias("neonatal care unit", "氢基米"))
             self.assertTrue(_mentions_bot_alias("问下neon吧", "氢基米"))
 
+    def test_control_ops_background_vm_detection(self) -> None:
+        import sys
+        import unittest.mock as _mock
+
+        scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import control_ops
+
+        with tempfile.TemporaryDirectory() as td:
+            vmx = Path(td) / "kimi-wx.vmx"
+            vmx.write_text("", encoding="utf-8")
+
+            # 无任何 .lck 时即使有 vmware-vmx 进程也判定未运行
+            with _mock.patch.object(control_ops, "has_process_name", return_value=True):
+                self.assertFalse(control_ops.is_vm_running(str(vmx)))
+
+            # VMware 转「在后台运行」后仅保留 *.vmdk.lck（无 .vmx.lck）时，仍应判定运行中
+            vmdk_lck = Path(td) / "kimi-wx.vmdk.lck"
+            vmdk_lck.mkdir()
+            with _mock.patch.object(control_ops, "has_process_name", return_value=True):
+                self.assertTrue(control_ops.is_vm_running(str(vmx)))
+
+            # 若 vmware-vmx.exe 已退出（残留 .lck）仍判定未运行
+            with _mock.patch.object(control_ops, "has_process_name", return_value=False):
+                self.assertFalse(control_ops.is_vm_running(str(vmx)))
+
 
 if __name__ == "__main__":
     unittest.main()

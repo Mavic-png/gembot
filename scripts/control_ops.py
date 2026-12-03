@@ -113,10 +113,19 @@ def has_process_name(target: str) -> bool:
 
 
 def is_vm_running(vmx_path: str) -> bool:
-    if not vmx_path:
+    if not vmx_path or not has_process_name("vmware-vmx.exe"):
         return False
-    lck = Path(vmx_path + ".lck")
-    return lck.exists() and has_process_name("vmware-vmx.exe")
+    vmx = Path(vmx_path)
+    if Path(vmx_path + ".lck").exists():
+        return True
+    # VMware Workstation 选择「在后台运行」关闭 GUI 后会释放 .vmx.lck，但运行中的虚拟机仍持有同目录的 .vmdk.lck / *.lck
+    try:
+        parent = vmx.parent
+        if parent.is_dir():
+            return any(parent.glob("*.lck"))
+    except Exception:
+        pass
+    return False
 
 
 def _read_pid_alive(path: Path) -> int:
@@ -162,6 +171,8 @@ def get_status(root: Path = ROOT_DIR) -> dict:
     gw_up = port_open(gw_port)
     gw_health = _fetch_gateway_health(gw_port) if gw_up else {}
     vm_bot = gw_health.get("vm_bot") if isinstance(gw_health.get("vm_bot"), dict) else {}
+    vm_bot_online = bool(vm_bot.get("online", False))
+    vm_running = (is_vm_running(vmx_path) or vm_bot_online) if vm_enabled else False
     return {
         "gateway_port": gw_port,
         "gateway": gw_up,
@@ -170,8 +181,8 @@ def get_status(root: Path = ROOT_DIR) -> dict:
         "breeze": port_open(8137),
         "rvc": port_open(8141),
         "vm_enabled": vm_enabled,
-        "vm_running": is_vm_running(vmx_path) if vm_enabled else False,
-        "vm_bot_online": bool(vm_bot.get("online", False)),
+        "vm_running": vm_running,
+        "vm_bot_online": vm_bot_online,
         "vm_bot_last_seen": vm_bot.get("last_seen_sec", -1),
         "vm_bot_chats": list(vm_bot.get("chats") or []),
         "vm_password_set": bool(env.get("VMWARE_PASSWORD")),

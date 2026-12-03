@@ -86,6 +86,80 @@ _SLOT_LABELS = {
     "night": "深夜",
 }
 
+# 每日因果微剧场：同一天内按「起因 -> 过程 -> 结果」推进，既能聊也能主动拿来吐槽/炫耀
+_STORY_ARCS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "val_rank",
+        "topic": "打瓦排位",
+        "beats": {
+            "afternoon": ("准备开两把瓦罗兰特热热手，立个flag今天绝不红温", "happy", "val_brush"),
+            "evening": ("刚才那把瓦打得我血压飙升，队友比我还像人机但最后居然翻盘了", "smug", "val_champ"),
+            "night": ("打完瓦手还在抖，发誓明晚绝不连排了（大概）", "lazy", "val_sleep"),
+        },
+    },
+    {
+        "id": "bug_hunt",
+        "topic": "折腾小脚本",
+        "beats": {
+            "morning": ("在电脑前捣鼓一个小脚本，结果刚跑起来就报了一堆红字", "angry", "coding"),
+            "afternoon": ("折腾半天终于揪出那个奇葩 bug，原来是少写个逗号，我真是天才", "smug", "smug"),
+            "evening": ("白天的 bug 修顺了心情贼好，奖励自己晚上彻底摆烂", "happy", "happy"),
+        },
+    },
+    {
+        "id": "takeout_gamble",
+        "topic": "盲盒外卖",
+        "beats": {
+            "noon": ("今天中午胆子大，点了一家评分看着很悬的新店外卖当盲盒", "happy", "happy"),
+            "afternoon": ("中午那家新店外卖居然意外好吃，就是辣得我喝了半壶水", "smug", "smug"),
+            "evening": ("回味了一下午中午那顿辣的，晚上老老实实喝口清淡的续命", "lazy", "lazy"),
+        },
+    },
+    {
+        "id": "sing_practice",
+        "topic": "偷摸练歌",
+        "beats": {
+            "afternoon": ("突然被一首歌的副歌洗脑了，戴着耳机小声跟着哼了两遍", "happy", "happy"),
+            "evening": ("刚才顺了一遍下午那首副歌，感觉有几句唱得还挺像那么回事的", "shy", "shy"),
+        },
+    },
+    {
+        "id": "bili_rabbit_hole",
+        "topic": "刷视频掉坑",
+        "beats": {
+            "noon": ("本来只想午休刷五分钟短视频，结果被一个离谱拉片视频勾住了", "happy", "happy"),
+            "afternoon": ("救命，中午点开的那个系列视频我已经连刷四期停不下来了", "lazy", "disdain"),
+            "evening": ("终于把那个坑填完了，现在满脑子都是弹幕里的烂梗", "smug", "smug"),
+        },
+    },
+    {
+        "id": "hardware_itch",
+        "topic": "手痒看外设",
+        "beats": {
+            "morning": ("一大早手贱点开外设评测，又开始心痒想折腾桌面和键鼠了", "happy", "happy"),
+            "afternoon": ("看了一下午评测对比，最后看一眼余额成功把自己劝退", "lazy", "disdain"),
+            "evening": ("虽然没下单，但把桌面的线重新理了一遍感觉像换了台新电脑", "smug", "smug"),
+        },
+    },
+    {
+        "id": "early_sleep_flag",
+        "topic": "早睡Flag",
+        "beats": {
+            "morning": ("昨晚睡太晚今天脑子像灌了浆糊，发誓今晚十一点前一定躺平", "lazy", "lazy"),
+            "afternoon": ("靠咖啡硬撑过了下午最困那阵，现在精神得有点危险", "happy", "coding"),
+            "evening": ("洗完澡精神百倍，上午立的早睡 flag 已经开始摇摇欲坠", "shy", "val_sleep"),
+        },
+    },
+    {
+        "id": "anime_binge",
+        "topic": "补番上头",
+        "beats": {
+            "afternoon": ("翻出一部收藏夹吃灰好久的番点开第一集，画风居然挺戳我", "happy", "happy"),
+            "evening": ("完了，下午点开那部番越看越上头，刚看到神回鸡皮疙瘩起来了", "happy", "smug"),
+        },
+    },
+)
+
 
 def current_life_slot(now_dt: datetime.datetime | None = None) -> str:
     dt = now_dt or datetime.datetime.now()
@@ -125,14 +199,26 @@ def _generate_day_plan(root: Path, dt: datetime.datetime, yesterday_note: str = 
     seed = int(hashlib.sha256(f"kimi-life:{day_str}".encode("utf-8")).hexdigest()[:12], 16)
     rng = random.Random(seed)
     slots = {k: rng.choice(pools[k]) for k in _SLOT_ORDER}
+    arc = rng.choice(_STORY_ARCS)
+    arc_beats: dict[str, dict[str, str]] = {}
+    for sk, (beat_text, mood, meme_cat) in (arc.get("beats") or {}).items():
+        if sk in slots:
+            slots[sk] = beat_text
+            arc_beats[sk] = {"text": beat_text, "mood": mood, "meme_cat": meme_cat}
     bili_extra = _pick_bili_flavor(root)
     if bili_extra:
         target_slot = "afternoon" if rng.random() < 0.6 else "evening"
-        slots[target_slot] = f"{slots[target_slot]}，{bili_extra}"
+        if target_slot not in arc_beats:
+            slots[target_slot] = f"{slots[target_slot]}，{bili_extra}"
     return {
         "date": day_str,
         "is_weekend": is_weekend,
         "slots": slots,
+        "arc": {
+            "id": str(arc.get("id") or ""),
+            "topic": str(arc.get("topic") or ""),
+            "beats": arc_beats,
+        },
         "yesterday_note": yesterday_note.strip()[:90],
     }
 
@@ -151,7 +237,7 @@ def get_daily_life_state(root: Path, *, now_dt: datetime.datetime | None = None)
                     cur = raw
             except Exception:
                 cur = {}
-        if cur.get("date") == day_str and isinstance(cur.get("slots"), dict):
+        if cur.get("date") == day_str and isinstance(cur.get("slots"), dict) and isinstance(cur.get("arc"), dict):
             return cur
         y_note = ""
         if cur.get("date") and isinstance(cur.get("slots"), dict):
@@ -163,6 +249,33 @@ def get_daily_life_state(root: Path, *, now_dt: datetime.datetime | None = None)
         tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp.replace(p)
         return plan
+
+
+def get_current_life_beat(root: Path, *, now_dt: datetime.datetime | None = None) -> dict[str, Any]:
+    """返回此刻正在发生的微剧场/日常切片，供主动分享冲动引擎直接驱动冒泡。"""
+    dt = now_dt or datetime.datetime.now()
+    plan = get_daily_life_state(root, now_dt=dt)
+    slot = current_life_slot(dt)
+    slots: dict[str, str] = plan.get("slots") or {}
+    arc = plan.get("arc") if isinstance(plan.get("arc"), dict) else {}
+    arc_beats = arc.get("beats") if isinstance(arc.get("beats"), dict) else {}
+    beat = arc_beats.get(slot) if isinstance(arc_beats.get(slot), dict) else None
+    idx = _SLOT_ORDER.index(slot)
+    prev_text = ""
+    if idx > 0:
+        prev_text = str(slots.get(_SLOT_ORDER[idx - 1]) or "").strip()
+    return {
+        "date": str(plan.get("date") or dt.strftime("%Y-%m-%d")),
+        "slot": slot,
+        "label": _SLOT_LABELS.get(slot, slot),
+        "text": str((beat or {}).get("text") or slots.get(slot) or "").strip(),
+        "prev_text": prev_text,
+        "is_arc": bool(beat),
+        "arc_id": str(arc.get("id") or ""),
+        "arc_topic": str(arc.get("topic") or ""),
+        "mood": str((beat or {}).get("mood") or "happy"),
+        "meme_cat": str((beat or {}).get("meme_cat") or ""),
+    }
 
 
 def format_daily_life_prompt_hint(root: Path, *, now_dt: datetime.datetime | None = None) -> str:

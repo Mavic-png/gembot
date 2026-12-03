@@ -222,6 +222,7 @@ class VoicePipeline:
         reply_text: str,
         conf: dict[str, Any],
         force: bool = False,
+        force_proactive: bool = False,
         user_sent_audio: bool = False,
         mood_tag: str | None = None,
     ) -> bool:
@@ -245,6 +246,8 @@ class VoicePipeline:
         if self._in_quiet_hours(conf):
             logger.info("[voice] 当前处于静音时段 quiet_hours=%s，跳过随机语音（发「发语音」或音色词仍可强制触发）", conf.get("quiet_hours"))
             return False
+        if force_proactive:
+            return True
         prob = self._prob_override if self._prob_override is not None else float(conf.get("probability", 0.38))
         if 0.0 < prob < 0.85 and mood_tag in {"happy", "shy", "angry", "tender"} and 12 <= len(reply_text) <= 58:
             prob = min(0.85, prob * 1.18)
@@ -471,6 +474,7 @@ class VoicePipeline:
         reply_text: str,
         mood_tag: str | None = None,
         user_sent_audio: bool = False,
+        force_proactive: bool = False,
     ) -> Path | None:
         conf = self._effective_voice_conf(self.config.load_voice_config())
         requested_timbre = self.detect_timbre_request(user_text, conf)
@@ -487,6 +491,7 @@ class VoicePipeline:
             reply_text=spoken,
             conf=conf,
             force=bool(requested_timbre),
+            force_proactive=force_proactive,
             user_sent_audio=user_sent_audio,
             mood_tag=mood_tag,
         ):

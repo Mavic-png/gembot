@@ -3257,6 +3257,126 @@ class TestCore(unittest.TestCase):
             self.assertNotIn("wenrou_shaonv14", rvc_server.INDEX_FILES)
             self.assertIn("tomorin", rvc_server.INDEX_FILES)
 
+    def test_daily_life_arc_and_proactive_impulse_group_pacing(self) -> None:
+        import datetime, json, time
+        from bot.daily_life import get_current_life_beat, get_daily_life_state
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "data").mkdir()
+            (root / "config/persona.md").write_text("你是氢基米。", encoding="utf-8")
+            (root / "config/proactive.json").write_text(
+                json.dumps({
+                    "enabled": True,
+                    "idle_min_minutes": 10,
+                    "idle_max_minutes": 10,
+                    "group_idle_min_minutes": 20,
+                    "group_idle_max_minutes": 20,
+                    "group_max_daily": 2,
+                    "group_max_consecutive_unreplied": 1,
+                    "group_avoid_busy_minutes": 10,
+                    "max_consecutive_unreplied": 1,
+                    "max_daily_per_session": 3,
+                    "quiet_hours": [23, 8],
+                    "allow_groups": True,
+                    "hot_gossip_enabled": True,
+                    "voice_share_probability": 0.0,
+                    "sing_share_probability": 0.0,
+                }),
+                encoding="utf-8",
+            )
+            dt = datetime.datetime(2026, 12, 3, 19, 30, 0)
+            plan = get_daily_life_state(root, now_dt=dt)
+            self.assertIn("arc", plan)
+            self.assertTrue(plan["arc"]["topic"])
+            beat = get_current_life_beat(root, now_dt=dt)
+            self.assertEqual(beat["slot"], "evening")
+            self.assertTrue(beat["text"])
+
+            c = BotConfig(root_dir=root, db_path=root / "p.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+            app = BotApp(c, channel=FakeChannel(), llm=FakeLLM(reply="哈哈刚翻盘了"))
+            now = time.time()
+            app.memory.touch_user_activity("g_test", is_group=True, sender_name="老王")
+            # 群刚活跃（5 分钟前有 group_log）-> 避让不打扰
+            app.memory.add_group_log("g_test", "老王", "刚打完一把")
+            self.assertEqual(
+                app.proactive.evaluate_due_sessions(now_ts=now + 300, now_dt=dt),
+                [],
+            )
+            # 静默满 30 分钟 -> 群聊可触发一次主动分享
+            due = app.proactive.evaluate_due_sessions(now_ts=now + 1800, now_dt=dt)
+            self.assertEqual([d["session_id"] for d in due], ["g_test"])
+            # 发完 1 次无人接茬 -> 立刻冷却不再刷屏
+            app.memory.record_proactive_sent("g_test", "2026-12-03")
+            self.assertEqual(
+                app.proactive.evaluate_due_sessions(now_ts=now + 7200, now_dt=dt),
+                [],
+            )
+
+            # 冲动池：热搜缓存命中可产出 hot_gossip / life_arc
+            (root / "data/bili_surf_cache.json").write_text(
+                json.dumps({"matched": [], "general": [], "hot_words": ["瓦罗兰特大师赛爆冷"], "updated_at": now}),
+                encoding="utf-8",
+            )
+            app.memory.set_kv("life_arc_shared:g_test:2026-12-03:evening", "1")
+            imp = app.proactive.pick_impulse("g_test", "老王", True, app.proactive.load_settings(), now_ts=now, now_dt=dt)
+            self.assertIn(imp["kind"], {"hot_gossip", "casual"})
+            asyncio.run(app.stop())
+
+    def test_bili_member_targeting_media_pacing_and_auto_meme(self) -> None:
+        from bot.bili_surf import pick_best_target_member
+        from bot.humanize import split_media_comment_segments
+        from bot.meme_maker import pick_reaction_base_image
+        from bot.voice import VoicePipeline
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config" / "memes" / "smug").mkdir(parents=True)
+            img_p = root / "config" / "memes" / "smug" / "base.png"
+            img_p.write_bytes(b"fake")
+            mem = MemoryStore(root / "m.db")
+            mem.upsert_user_ai_profile("g1", "阿伟", "重度穿越机FPV玩家，天天折腾快蜂飞控和图传", tags=["FPV", "穿越机"])
+            mem.upsert_user_ai_profile("g1", "阿杰", "喜欢看漫威电影和拉片", tags=["漫威", "拉片"])
+
+            v_fpv = {"circle": "FPV穿越机", "title": "快蜂飞控新固件实测图传太稳了", "owner": "Acc_FPV", "tname": "科技"}
+            self.assertEqual(pick_best_target_member(v_fpv, mem, "g1", default_at="阿杰"), "阿伟")
+            v_other = {"circle": "美食", "title": "今天做红烧肉", "owner": "厨师", "tname": "美食"}
+            self.assertEqual(pick_best_target_member(v_other, mem, "g1", default_at="阿杰"), "阿杰")
+
+            segs = split_media_comment_segments(
+                "救命这波操作给我看傻了，简直像你昨晚那把空枪。",
+                "https://www.bilibili.com/video/BV1test",
+            )
+            self.assertGreaterEqual(len(segs), 2)
+            self.assertIn("https://www.bilibili.com/video/BV1test", segs[-1])
+
+            cfg = BotConfig(root_dir=root)
+            from bot.memes import MemeManager
+
+            mm = MemeManager(cfg)
+            self.assertEqual(pick_reaction_base_image(mm, mood_tag="smug"), img_p)
+
+            vp = VoicePipeline(cfg)
+            self.assertTrue(
+                vp.should_synthesize(
+                    session_id="u1",
+                    user_text="",
+                    reply_text="刚修好那个烦人的小bug，感觉自己今天简直是天才",
+                    conf={"enabled": True, "probability": 0.0, "max_chars": 120, "quiet_hours": []},
+                    force_proactive=True,
+                )
+            )
+            self.assertFalse(
+                vp.should_synthesize(
+                    session_id="u1",
+                    user_text="",
+                    reply_text="刚修好那个烦人的小bug，感觉自己今天简直是天才",
+                    conf={"enabled": True, "probability": 0.0, "max_chars": 120, "quiet_hours": [0, 24]},
+                    force_proactive=True,
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

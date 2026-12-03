@@ -26,6 +26,7 @@ from .bili_surf import (
     format_surf_prompt_hint,
     learn_from_bili_share,
     load_sent_bvids,
+    pick_best_target_member,
     pick_bili_recommendations,
     pick_unshared_bili_video,
     record_sent_bvid,
@@ -48,13 +49,14 @@ from .humanize import (
     extract_sing_tag,
     is_no_reply,
     maybe_inject_typo,
+    split_media_comment_segments,
     split_reply_segments,
 )
 from .llm import BaseLLM, build_system_instruction, create_llm
 from .llm.agy_cli import needs_detailed_reply, needs_image_gen
 from .llm.base import is_deep_night
 from .link_preview import extract_first_url, fetch_link_preview_sync, fetch_tldr_source_sync
-from .meme_maker import make_captioned_meme
+from .meme_maker import make_auto_reaction_meme, make_captioned_meme
 from .memes import MemeManager, should_send_sticker_only
 from .memory import MemoryStore, format_time_gap
 from .memory_extractor import AutoMemoryExtractor
@@ -118,6 +120,7 @@ class BotApp:
         self.bili_share_daily_limit: int = 2
         self.bili_share_target: str = ""
         self.bili_share_at: str = ""
+        self._last_auto_meme_ts: dict[str, float] = {}
         self.user_remarks: dict[str, str] = {}
         self.user_profiles: dict[str, dict] = {}
         self.group_remarks: dict[str, str] = {}
@@ -580,6 +583,12 @@ class BotApp:
         if not chosen or not chosen.get("title"):
             logger.warning("[bili] 主动推视频跳过：暂无可分享的新视频")
             return False
+        if target and target != at_who:
+            matched_member = pick_best_target_member(
+                chosen, self.memory, target, default_at=at_who
+            )
+            if matched_member and matched_member != target:
+                at_who = matched_member
         card_dir = self.config.resolve_path("data/bili_cards")
         card_path = await asyncio.to_thread(render_bili_card_image, chosen, card_dir, proxy=proxy)
         detail = str(chosen.get("detail") or "").strip() or (
@@ -588,8 +597,8 @@ class BotApp:
         circle = str(chosen.get("circle") or chosen.get("tname") or "热门")
         sys_p = (
             "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人损友，自称“我”）。你刚才自己刷 B 站刷到了下面这条很对胃口的视频，顺手发到微信喊对方来看。\n"
-            "请结合视频内容或热评，写 1~2 句极其自然、有活人感的简短安利或吐槽（20~60字）：\n"
-            "- 像真朋友随手丢个视频喊你过来看一样，可以吐槽热评或亮点\n"
+            "请结合视频内容或热评，写 1~2 句极其自然、有活人感的简短安利或吐槽（18~55字）：\n"
+            "- 像真朋友刚甩完视频卡片、隔两秒顺手补一句主观锐评那样，可以吐槽热评或亮点\n"
             "- 不要复读完整视频标题，不要客服腔，不要自己加 @名字，不要自己附带网址（系统会自动发送卡片并补直链）"
         )
         reaction = ""
@@ -605,14 +614,21 @@ class BotApp:
         except Exception as exc:
             logger.warning("[bili] 主动安利文案生成失败，使用保底台词: %s", exc)
         if not reaction:
-            reaction = f"刚刷到 {chosen.get('owner') or '这个UP'} 这期太有意思了，快来看两眼！"
+            reaction = f"刚刷到 {chosen.get('owner') or '这个UP'} 这期太有意思了，快来看两眼"
         url = str(chosen.get("url") or "").strip()
-        body = reaction if (not url or url in reaction) else f"{reaction}\n{url}"
+        comment_segs = split_media_comment_segments(reaction, url)
         async with self._lock_for(target):
             if card_path is not None and card_path.is_file():
                 await self.channel.send_image(target, card_path)
-                await asyncio.sleep(0.4)
-            await self.channel.send_text_at(target, body, at_user=at_who)
+                if self._can_human_delay():
+                    await self._interruptible_sleep(target, random.uniform(1.8, 3.2))
+            for idx, seg in enumerate(comment_segs):
+                if idx > 0 and self._can_human_delay():
+                    await self._interruptible_sleep(target, random.uniform(0.8, 1.5))
+                if idx == 0:
+                    await self.channel.send_text_at(target, seg, at_user=at_who)
+                else:
+                    await self.channel.send_text(target, seg)
         record_sent_bvid(self.memory, str(chosen.get("bvid") or ""))
         self.memory.add_message(target, "assistant", f"[分享B站视频《{chosen.get('title', '')}》] {reaction}")
         logger.info("[bili] 已向 %s (at=%s) 发送视频卡片与安利：《%s》", target, at_who or "无", chosen.get("title", ""))
@@ -1206,12 +1222,39 @@ class BotApp:
         if gen_images:
             self.memory.increment_daily_quota(msg.session_id, "image_gen", today_str)
 
+        is_guide_reply = needs_detailed_reply(user_text) or (len(cleaned) >= 85 and any(k in cleaned for k in ("1.", "1、", "①", "→", "起手", "循环", "爆发")))
+        # 群聊潜水接茬或短吐槽时极低概率现场把金句/槽点压成梗图甩出（单群 20 分钟冷却防刷屏）
+        if (
+            msg.is_group
+            and not is_sys_event
+            and not gen_images
+            and not is_guide_reply
+            and self.channel.channel_name != "cli"
+            and 5 <= len(cleaned) <= 18
+            and "?" not in cleaned
+            and "？" not in cleaned
+            and "http" not in cleaned
+            and (time.time() - self._last_auto_meme_ts.get(msg.session_id, 0.0)) >= 1200.0
+        ):
+            meme_prob = 0.14 if allow_no_reply else 0.05
+            if random.random() < meme_prob:
+                auto_m = await asyncio.to_thread(
+                    make_auto_reaction_meme,
+                    self.memes,
+                    cleaned,
+                    self.config.resolve_path("data/meme_out"),
+                    mood_tag=mood,
+                )
+                if auto_m is not None and auto_m.is_file():
+                    self._last_auto_meme_ts[msg.session_id] = time.time()
+                    gen_images = [auto_m]
+                    logger.info("[meme_maker] 群聊自动现做梗图 session=%s: %s", msg.session_id, cleaned[:20])
+
         logger.info("[%s/%s] 回复 (%d字, 生图=%d): %s", result.provider, result.model, len(cleaned), len(gen_images), cleaned[:80])
         group_scrolled = msg.is_group and (
             self.channel.group_message_seq(msg.session_id) > start_seq
             or bool(self._pending_inbox.get(msg.session_id))
         )
-        is_guide_reply = needs_detailed_reply(user_text) or (len(cleaned) >= 85 and any(k in cleaned for k in ("1.", "1、", "①", "→", "起手", "循环", "爆发")))
         delivered_record = await self._deliver_reply(
             msg.session_id,
             user_text,
@@ -1258,6 +1301,7 @@ class BotApp:
         extra_images: list[Path] | None = None,
         allow_casual_quirks: bool = True,
         skip_voice: bool = False,
+        force_voice: bool = False,
         llm_elapsed: float | None = None,
     ) -> str:
         vconf = self.config.load_voice_config()
@@ -1272,7 +1316,9 @@ class BotApp:
         }
         if user_sent_audio:
             synth_kwargs["user_sent_audio"] = True
-        voice_task = None if skip_voice else asyncio.create_task(self.voice.synthesize(**synth_kwargs))
+        if force_voice:
+            synth_kwargs["force_proactive"] = True
+        voice_task = None if (skip_voice and not force_voice) else asyncio.create_task(self.voice.synthesize(**synth_kwargs))
         sleepy = is_deep_night()
         effective_mood = mood or ("lazy" if sleepy else None)
         meme_path = (
@@ -1388,6 +1434,38 @@ class BotApp:
             logger.info("[voice] 当前通道不支持发语音，音频已保存至 %s", audio_path)
         return "[发送了一个表情包]" if sticker_only else reply_text
 
+    async def _try_send_proactive_sing(self, session_id: str) -> bool:
+        """偶发主动分享一段 15 秒左右练歌副歌片段（宿主机 RVC 在线才发，离线静默回退文字）。"""
+        if self.channel.channel_name in {"cli", "fake"} or self._sing_lock.locked():
+            return False
+        timbre = self.voice.get_session_timbre(session_id)
+        async with self._sing_lock:
+            ok, wav_bytes, meta, _err = await asyncio.to_thread(
+                self._call_host_sing_sync, "", None, timbre
+            )
+        if not ok or not wav_bytes:
+            return False
+        out_dir = self.config.resolve_path("data/sing_out")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / f"proactive_sing_{int(time.time())}.wav"
+        out_path.write_bytes(wav_bytes)
+        title = str(meta.get("title") or meta.get("query") or "").strip()
+        intro = random.choice((
+            f"刚顺了一遍《{title}》副歌，你听听怪不怪" if title else "刚偷摸顺了段副歌，你听听怪不怪",
+            f"突然手痒录了段《{title}》，给你听两耳" if title else "突然手痒哼了一小段，给你听两耳",
+            f"刚才在哼《{title}》感觉这段还行，发你验收下" if title else "刚才在哼歌感觉这段还行，发你验收下",
+        ))
+        sent_v = await self.channel.send_voice(session_id, out_path)
+        if not sent_v:
+            return False
+        if self._can_human_delay():
+            await self._interruptible_sleep(session_id, random.uniform(1.2, 2.2))
+        await self.channel.send_text(session_id, intro)
+        self.memory.set_kv(f"proactive_sing_ts:{session_id}", f"{time.time():.0f}")
+        self.memory.add_message(session_id, "assistant", f"[主动分享练歌片段] {intro}")
+        logger.info("[proactive] 已主动分享练歌片段 session=%s title=%s", session_id, title or "随机")
+        return True
+
     async def _send_proactive(
         self, session_id: str, sender_name: str, is_group: bool, excuse: str
     ) -> None:
@@ -1397,6 +1475,15 @@ class BotApp:
     async def _send_proactive_unlocked(
         self, session_id: str, sender_name: str, is_group: bool, excuse: str
     ) -> None:
+        impulse = self.proactive.pop_pending_impulse(session_id) or self.proactive.pick_impulse(
+            session_id, sender_name, is_group, self.proactive.load_settings()
+        )
+        kind = str(impulse.get("kind") or "casual")
+        if kind == "sing_snippet":
+            if await self._try_send_proactive_sing(session_id):
+                return
+            kind = "casual"
+
         history = self.memory.get_recent_messages(
             session_id, max_turns=min(8, self.config.max_history_turns)
         )
@@ -1412,16 +1499,55 @@ class BotApp:
         p_life = format_daily_life_prompt_hint(self.config.root_dir)
         if p_life:
             p_extras.append(p_life)
+
         p_ev_id: int | None = None
-        p_evs = self.memory.get_recent_followup_events(
-            session_id, sender_name=sender_name, is_group=is_group, limit=1
-        )
-        if p_evs:
-            p_ev_id = int(p_evs[0]["id"])
+        if kind == "followup" and impulse.get("event_id"):
+            p_ev_id = int(impulse["event_id"])
             p_extras.append(
-                "## 可优先随口关心的近事（对方前几天刚提过，用来自然开场极佳）\n"
-                f"- {p_evs[0]['date_str']} 记下：{p_evs[0]['fact']}"
+                "## 可优先随口关心的近事（对方刚提过不久，顺嘴追问一句最自然）\n"
+                f"- {impulse.get('event_date', '')} 记下：{impulse.get('event_fact', '')}"
             )
+            trigger_prompt = (
+                "（系统触发：想起对方之前提过的近事。请像熟人朋友突然想起来一样，用 1~2 句轻松口语自然顺嘴问一句进展，"
+                "不要像客服回访，不要写长篇大论。）"
+            )
+        elif kind == "life_arc" and isinstance(impulse.get("beat"), dict):
+            beat = impulse["beat"]
+            meme_tip = f"，情绪对得上可在末尾附 `[meme:{beat.get('meme_cat')}]`" if beat.get("meme_cat") else ""
+            p_extras.append(
+                "## 此刻刚发生想吐槽/炫耀的日常小事\n"
+                f"- 主题：{beat.get('arc_topic') or '今日碎片'}\n"
+                f"- 刚发生：{beat.get('text', '')}"
+            )
+            trigger_prompt = (
+                f"（系统触发：分享欲上来了。请顺着「此刻刚发生的日常小事」用 1~2 句活人微信口语随口吐槽、炫耀或碎碎念"
+                f"（不要生硬问「你在干嘛」{meme_tip}），像真朋友冒泡一样松弛。）"
+            )
+        elif kind == "hot_gossip" and impulse.get("hot_topic"):
+            p_extras.append(f"## 刚刷到的热梗/圈子瓜\n- {impulse['hot_topic']}")
+            trigger_prompt = (
+                "（系统触发：刚刷到一个好玩的瓜或热点想开团。用 1~2 句主观锐评或吐槽丢进聊天里，"
+                "像损友顺手吃瓜一样自然，绝不写成新闻播报或附带网址。）"
+            )
+        else:
+            p_evs = self.memory.get_recent_followup_events(
+                session_id, sender_name=sender_name, is_group=is_group, limit=1
+            )
+            if p_evs:
+                p_ev_id = int(p_evs[0]["id"])
+                p_extras.append(
+                    "## 可优先随口关心的近事（对方前几天刚提过，用来自然开场极佳）\n"
+                    f"- {p_evs[0]['date_str']} 记下：{p_evs[0]['fact']}"
+                )
+            trigger_prompt = (
+                f"（系统触发：距离上次聊天过了一会儿。请结合日常状态或参考「{excuse}」自然发 1~2 句简短微信冒泡，"
+                "保持熟人朋友的松弛感，绝不写长篇大论。）"
+            )
+
+        prefer_voice = bool(impulse.get("prefer_voice"))
+        if prefer_voice:
+            trigger_prompt += "（本条打算直接发 3~6 秒短语音碎碎念，控制在 14~36 字纯口语，不要颜文字和网址。）"
+
         system_prompt = build_system_instruction(
             self.config.load_persona(),
             memories,
@@ -1430,16 +1556,12 @@ class BotApp:
             extra_hint="\n\n".join(p for p in p_extras if p),
             relationship_hint=rel_hint,
         )
-        trigger_prompt = (
-            f"（系统触发：距离用户上次发消息已经过了一段时间。请优先结合「可优先随口关心的近事」或「你今天的真实日常状态」自然发 1~2 句简短微信搭话，"
-            f"比如随口问问近况或分享你此刻在干嘛；若暂无可聊近事，再参考「{excuse}」。保持熟人朋友的松弛感，绝不写长篇大论。）"
-        )
         result = await self.llm.generate(
             system_prompt=system_prompt,
             history=history,
             user_message=ChatMessage(role="user", content=trigger_prompt, session_id=session_id),
         )
-        mood = extract_mood_tag(result.text)
+        mood = extract_mood_tag(result.text) or str(impulse.get("mood") or "") or None
         cleaned = clean_reply_text(result.text)
         if not cleaned:
             return
@@ -1450,11 +1572,17 @@ class BotApp:
                 anger=float(rel_state.get("anger") or 0.0),
                 deep_night=is_deep_night(),
             )
-        logger.info("[proactive] 主动搭话 session=%s: %s", session_id, cleaned[:80])
-        await self._deliver_reply(session_id, "", result.text, cleaned, mood)
+        logger.info("[proactive/%s] 主动分享 session=%s (voice=%s): %s", kind, session_id, prefer_voice, cleaned[:80])
+        await self._deliver_reply(
+            session_id, "", result.text, cleaned, mood, force_voice=prefer_voice
+        )
         self.memory.add_message(session_id, "assistant", cleaned)
         if p_ev_id is not None:
             self.memory.mark_event_followed(p_ev_id)
+        if kind == "life_arc" and impulse.get("beat_kv_key"):
+            self.memory.set_kv(str(impulse["beat_kv_key"]), "1")
+        if kind == "hot_gossip" and impulse.get("hot_key"):
+            self.proactive.mark_hot_gossip_used(session_id, str(impulse["hot_key"]))
 
     async def _send_reminder_due(self, item: dict) -> None:
         sid = str(item["session_id"])

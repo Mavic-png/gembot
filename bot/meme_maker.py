@@ -114,3 +114,53 @@ def make_captioned_meme(image_path: Path, caption: str, out_dir: Path) -> Path:
     for old in sorted((p for p in out_dir.iterdir() if p.is_file()), key=lambda x: x.stat().st_mtime, reverse=True)[25:]:
         old.unlink(missing_ok=True)
     return out_path
+
+
+_REACTION_MOOD_CATS: dict[str, tuple[str, ...]] = {
+    "angry": ("angry", "disdain", "smug", "collected"),
+    "smug": ("smug", "disdain", "happy", "collected"),
+    "disdain": ("disdain", "smug", "angry", "collected"),
+    "happy": ("happy", "smug", "collected"),
+    "lazy": ("lazy", "disdain", "collected"),
+    "shy": ("shy", "happy", "collected"),
+}
+
+
+def pick_reaction_base_image(memes_mgr: object, mood_tag: str | None = None) -> Path | None:
+    """从现有表情包库里挑一张静态图作为底图，供群聊偷听现场压字做梗图。"""
+    import random
+
+    scan = getattr(memes_mgr, "scan_catalog", None)
+    if not callable(scan):
+        return None
+    catalog: dict[str, list[Path]] = scan() or {}
+    if not catalog:
+        return None
+    static_exts = {".png", ".jpg", ".jpeg", ".webp"}
+    prefs = _REACTION_MOOD_CATS.get((mood_tag or "").strip().lower(), ("disdain", "smug", "happy", "collected"))
+    for cat in prefs:
+        cands = [p for p in (catalog.get(cat) or []) if p.suffix.lower() in static_exts]
+        if cands:
+            return random.choice(cands)
+    all_static = [p for files in catalog.values() for p in files if p.suffix.lower() in static_exts]
+    return random.choice(all_static) if all_static else None
+
+
+def make_auto_reaction_meme(
+    memes_mgr: object,
+    caption: str,
+    out_dir: Path,
+    *,
+    mood_tag: str | None = None,
+) -> Path | None:
+    """将一句短槽点/群友金句现场压在底图上，失败静默返回 None 不影响正常聊天。"""
+    text = (caption or "").strip().strip("「」\"'“”")
+    if len(text) < 3 or len(text) > 22:
+        return None
+    base = pick_reaction_base_image(memes_mgr, mood_tag=mood_tag)
+    if base is None:
+        return None
+    try:
+        return make_captioned_meme(base, text, out_dir)
+    except Exception:
+        return None

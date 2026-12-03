@@ -458,6 +458,71 @@ def pick_unshared_bili_video(
     return chosen
 
 
+def pick_best_target_member(
+    video: dict[str, Any],
+    memory: Any,
+    session_id: str,
+    *,
+    default_at: str = "",
+    exclude_names: tuple[str, ...] = ("氢基米", "neon", "bot", "系统"),
+) -> str:
+    """结合群友的兴趣标签/画像/记忆，挑出和这条 B 站视频最对胃口的人来 @，无明显命中则回退默认对象。"""
+    if memory is None or not session_id:
+        return default_at
+    hay = " ".join(
+        str(video.get(k) or "") for k in ("circle", "title", "owner", "tname", "desc")
+    ).lower()
+    if not hay.strip():
+        return default_at
+    ex_low = {e.lower() for e in exclude_names}
+    scores: dict[str, int] = {}
+
+    _STOP_TOKS = frozenset({
+        "喜欢", "经常", "平时", "最近", "群友", "视频", "这个", "那个",
+        "一个", "觉得", "天天", "重度", "玩家", "有点", "比较", "非常",
+    })
+
+    def _score_blob(name: str, blob: str, weight: int) -> None:
+        nm = (name or "").strip()
+        if not nm or nm == session_id or nm.lower() in ex_low:
+            return
+        import re
+
+        low = (blob or "").lower()
+        cands: set[str] = set(re.findall(r"[a-z0-9]{2,}", low))
+        for run in re.findall(r"[\u4e00-\u9fff]{2,}", low):
+            if len(run) <= 4:
+                cands.add(run)
+            for i in range(len(run) - 1):
+                cands.add(run[i : i + 2])
+        hits = sum(1 for tok in cands if tok not in _STOP_TOKS and tok in hay)
+        if hits > 0:
+            scores[nm] = scores.get(nm, 0) + hits * weight
+
+    try:
+        for rel in memory.list_all_relationships(limit=60):
+            if str(rel.get("session_id") or "") != session_id:
+                continue
+            subj = str(rel.get("subject") or "").strip()
+            tags_list = rel.get("ai_tags") or rel.get("tags") or []
+            for t in tags_list:
+                ts = str(t or "").strip().lower()
+                if len(ts) >= 2 and ts in hay and subj and subj != session_id and subj.lower() not in ex_low:
+                    scores[subj] = scores.get(subj, 0) + 4
+            _score_blob(subj, str(rel.get("ai_profile") or ""), weight=2)
+    except Exception:
+        pass
+    try:
+        for entry in memory.list_memory_entries(session_id, limit=40):
+            _score_blob(str(entry.get("subject") or ""), str(entry.get("fact") or ""), weight=2)
+    except Exception:
+        pass
+    if not scores:
+        return default_at
+    best_name, best_sc = max(scores.items(), key=lambda kv: kv[1])
+    return best_name if best_sc >= 3 else default_at
+
+
 def load_sent_bvids(memory: Any) -> list[str]:
     if memory is None:
         return []

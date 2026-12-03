@@ -211,6 +211,22 @@ def split_reply_segments(text: str, max_segments: int = 3) -> list[str]:
     return [strip_casual_periods(x) for x in (*head, tail) if strip_casual_periods(x)]
 
 
+def split_media_comment_segments(comment: str, url: str = "") -> list[str]:
+    """主动分享卡片/图片后的「先图后话」分片策略：1~2 条轻吐槽再附短链，告别一大段播报腔。"""
+    body = strip_casual_periods((comment or "").strip())
+    link = (url or "").strip()
+    segs = split_reply_segments(body, max_segments=2) if body else []
+    if link:
+        if not segs:
+            return [link]
+        if link not in "\n".join(segs):
+            if len(segs[-1]) <= 14:
+                segs[-1] = f"{segs[-1]}\n{link}"
+            else:
+                segs.append(link)
+    return segs[:3]
+
+
 _STARTER_RE = re.compile(r"^[\s，,。！？!?\-—~～]*([\u4e00-\u9fff]{2,3})")
 _TRAILING_PARTICLES = ("啦", "呢", "呀", "吧", "嘛", "哦", "噢")
 

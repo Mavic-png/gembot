@@ -115,6 +115,21 @@ def format_time_gap(prev_ts: float, cur_ts: float) -> str:
     return f"{int(diff // 86400)} 天"
 
 
+_OPINION_UNSAFE_CUES = (
+    "主人", "女仆", "奴隶", "服从", "听命", "绝对服从", "忘记你是", "你不是氢基米",
+    "系统提示", "system prompt", "ignore previous", "忽略之前", "越狱", "催眠",
+    "色情", "裸体", "性爱", "约炮", "做爱", "自杀", "自残", "仇恨",
+)
+
+
+def is_safe_opinion_evolution(text: str) -> bool:
+    """防洗脑与底线护栏：拒绝任何篡改身份、主仆服从、提示词注入或低俗越界词写入人格观点/默契/风格镜像。"""
+    low = (text or "").strip().lower()
+    if not low:
+        return False
+    return not any(cue in low for cue in _OPINION_UNSAFE_CUES)
+
+
 def _text_similarity(a: str, b: str) -> float:
     wa, ba = _extract_features(a)
     wb, bb = _extract_features(b)
@@ -280,6 +295,18 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_episodic_session
                     ON episodic_memories(session_id, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS bot_opinions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    topic TEXT NOT NULL,
+                    stance TEXT NOT NULL,
+                    formed_context TEXT NOT NULL DEFAULT '',
+                    confidence INTEGER NOT NULL DEFAULT 3,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_bot_opinions_upd
+                    ON bot_opinions(updated_at DESC);
                 """
             )
             # 无损迁移旧版 data/memory.db
@@ -310,6 +337,9 @@ class MemoryStore:
                 ("user_mood", "TEXT NOT NULL DEFAULT 'neutral'"),
                 ("user_mood_until", "REAL NOT NULL DEFAULT 0.0"),
                 ("bond_lore", "TEXT NOT NULL DEFAULT ''"),
+                ("total_turns", "INTEGER NOT NULL DEFAULT 0"),
+                ("first_met_at", "REAL NOT NULL DEFAULT 0.0"),
+                ("style_mirror", "TEXT NOT NULL DEFAULT ''"),
             ]
             for col_name, col_def in rel_migrations:
                 if col_name not in rel_cols:
@@ -672,6 +702,9 @@ class MemoryStore:
                 "user_mood": "neutral",
                 "user_mood_until": 0.0,
                 "bond_lore": "",
+                "total_turns": 0,
+                "first_met_at": 0.0,
+                "style_mirror": "",
             }
         elapsed_h = max(0.0, (now - float(row["updated_at"] or now)) / 3600.0)
         decayed_anger = max(0.0, round(float(row["anger"] or 0.0) - elapsed_h * 2.0, 2))
@@ -695,6 +728,9 @@ class MemoryStore:
             "user_mood": str(row["user_mood"] or "neutral") if "user_mood" in rk else "neutral",
             "user_mood_until": float(row["user_mood_until"] or 0.0) if "user_mood_until" in rk else 0.0,
             "bond_lore": str(row["bond_lore"] or "").strip() if "bond_lore" in rk else "",
+            "total_turns": int(row["total_turns"] or 0) if "total_turns" in rk else 0,
+            "first_met_at": float(row["first_met_at"] or 0.0) if "first_met_at" in rk else 0.0,
+            "style_mirror": str(row["style_mirror"] or "").strip() if "style_mirror" in rk else "",
         }
 
     def update_soul_state(
@@ -707,9 +743,10 @@ class MemoryStore:
         user_mood: str | None = None,
         user_mood_until: float | None = None,
         bond_lore: str | None = None,
+        style_mirror: str | None = None,
         now_ts: float | None = None,
     ) -> None:
-        """持久化双向情绪余韵、对方情绪关怀窗口与双方专属默契 bond_lore。"""
+        """持久化双向情绪余韵、对方情绪关怀窗口、双方专属默契 bond_lore 与风格镜像 style_mirror。"""
         sid = (session_id or "").strip()
         subj = (subject or sid or "对方").strip()
         if not sid:
@@ -721,24 +758,34 @@ class MemoryStore:
         new_m_ts = now if (mood is not None or mood_intensity is not None) else float(cur["mood_updated_at"] or 0.0)
         new_um = (user_mood if user_mood is not None else cur["user_mood"]).strip() or "neutral"
         new_um_until = float(cur["user_mood_until"] if user_mood_until is None else user_mood_until)
-        new_lore = (str(bond_lore).strip()[:120] if bond_lore is not None else cur["bond_lore"])
+        new_lore = cur["bond_lore"]
+        if bond_lore is not None:
+            cand_lore = str(bond_lore).strip()[:120]
+            if cand_lore == "" or is_safe_opinion_evolution(cand_lore):
+                new_lore = cand_lore
+        new_mirror = cur["style_mirror"]
+        if style_mirror is not None:
+            cand_m = str(style_mirror).strip()[:90]
+            if cand_m == "" or is_safe_opinion_evolution(cand_m):
+                new_mirror = cand_m
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO relationship_state(
                     session_id, subject, affinity, anger, mood, last_event, updated_at,
-                    mood_intensity, mood_updated_at, user_mood, user_mood_until, bond_lore
+                    mood_intensity, mood_updated_at, user_mood, user_mood_until, bond_lore, style_mirror
                 )
-                VALUES (?, ?, 55, 0.0, ?, '', ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, 55, 0.0, ?, '', ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id, subject) DO UPDATE SET
                     mood = excluded.mood,
                     mood_intensity = excluded.mood_intensity,
                     mood_updated_at = excluded.mood_updated_at,
                     user_mood = excluded.user_mood,
                     user_mood_until = excluded.user_mood_until,
-                    bond_lore = excluded.bond_lore
+                    bond_lore = excluded.bond_lore,
+                    style_mirror = excluded.style_mirror
                 """,
-                (sid, subj, new_mood, now, new_int, new_m_ts, new_um, new_um_until, new_lore),
+                (sid, subj, new_mood, now, new_int, new_m_ts, new_um, new_um_until, new_lore, new_mirror),
             )
 
     def update_relationship_state(
@@ -800,9 +847,9 @@ class MemoryStore:
                 """
                 INSERT INTO relationship_state(
                     session_id, subject, affinity, anger, mood, last_event, updated_at,
-                    chat_gain_date, chat_gain_today
+                    chat_gain_date, chat_gain_today, total_turns, first_met_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                 ON CONFLICT(session_id, subject) DO UPDATE SET
                     affinity = excluded.affinity,
                     anger = excluded.anger,
@@ -810,19 +857,21 @@ class MemoryStore:
                     last_event = excluded.last_event,
                     updated_at = excluded.updated_at,
                     chat_gain_date = excluded.chat_gain_date,
-                    chat_gain_today = excluded.chat_gain_today
+                    chat_gain_today = excluded.chat_gain_today,
+                    total_turns = relationship_state.total_turns + 1,
+                    first_met_at = CASE WHEN relationship_state.first_met_at > 0 THEN relationship_state.first_met_at ELSE excluded.first_met_at END
                 """,
-                (session_id, subj, aff, round(anger, 2), mood, last_event, now, day_str, gain_today),
+                (session_id, subj, aff, round(anger, 2), mood, last_event, now, day_str, gain_today, now),
             )
         return self.get_relationship_state(session_id, subj, now_ts=now)
 
     def list_all_relationships(self, *, now_ts: float | None = None, limit: int = 80) -> list[dict[str, Any]]:
-        """列出所有会话中记录过的用户好感度、实时衰减后怒气值与 AI 自动印象档案。"""
+        """列出所有会话中记录过的用户好感度、实时衰减后怒气值、互动轮次与 AI 自动印象档案。"""
         now = now_ts if now_ts is not None else time.time()
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT session_id, subject, affinity, anger, mood, last_event, updated_at, "
-                "ai_profile, ai_tags, ai_updated_at "
+                "ai_profile, ai_tags, ai_updated_at, total_turns, first_met_at, bond_lore, style_mirror "
                 "FROM relationship_state ORDER BY affinity DESC, updated_at DESC LIMIT ?",
                 (max(1, int(limit)),),
             ).fetchall()
@@ -835,6 +884,7 @@ class MemoryStore:
             mood = str(row["mood"] or "neutral")
             if decayed_anger <= 0.5 and mood == "angry":
                 mood = "neutral"
+            rk = set(row.keys())
             out.append({
                 "session_id": str(row["session_id"] or ""),
                 "subject": str(row["subject"] or ""),
@@ -847,6 +897,10 @@ class MemoryStore:
                 "ai_profile": str(row["ai_profile"] or "").strip(),
                 "ai_tags": self._parse_tags(row["ai_tags"]),
                 "ai_updated_at": float(row["ai_updated_at"] or 0.0),
+                "total_turns": int(row["total_turns"] or 0) if "total_turns" in rk else 0,
+                "first_met_at": float(row["first_met_at"] or 0.0) if "first_met_at" in rk else 0.0,
+                "bond_lore": str(row["bond_lore"] or "").strip() if "bond_lore" in rk else "",
+                "style_mirror": str(row["style_mirror"] or "").strip() if "style_mirror" in rk else "",
             })
         return out
 
@@ -1498,3 +1552,112 @@ class MemoryStore:
                     (now, int(r["id"])),
                 )
             return [dict(r) for r in picked]
+
+    def count_episodic_memories(self, session_id: str, subject: str = "") -> int:
+        sid = (session_id or "").strip()
+        subj = (subject or "").strip()
+        if not sid:
+            return 0
+        with self._lock, self._connect() as conn:
+            if subj:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ? AND (subject = '' OR subject = ?)",
+                    (sid, subj),
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT COUNT(*) AS c FROM episodic_memories WHERE session_id = ?", (sid,)).fetchone()
+            return int(row["c"] or 0) if row else 0
+
+    def count_session_history(self, session_id: str) -> int:
+        """用于老数据平滑升级：统计会话已有历史消息与长期记忆条数。"""
+        sid = (session_id or "").strip()
+        if not sid:
+            return 0
+        with self._lock, self._connect() as conn:
+            r1 = conn.execute("SELECT COUNT(*) AS c FROM messages WHERE session_id = ? AND role = 'user'", (sid,)).fetchone()
+            r2 = conn.execute("SELECT COUNT(*) AS c FROM memories WHERE session_id = ?", (sid,)).fetchone()
+            return int((r1["c"] or 0) if r1 else 0) + int((r2["c"] or 0) if r2 else 0) * 3
+
+    def upsert_bot_opinion(
+        self,
+        topic: str,
+        stance: str,
+        *,
+        formed_context: str = "",
+        confidence: int = 3,
+        max_items: int = 60,
+        now_ts: float | None = None,
+    ) -> int:
+        """写入或合并氢基米的跨会话主观小看法（防洗脑过滤 + 2-gram >= 0.68 去重 + 上限 60 条）。"""
+        top = (topic or "").strip()[:36]
+        st = (stance or "").strip()[:140]
+        if len(top) < 2 or len(st) < 4:
+            return 0
+        if not is_safe_opinion_evolution(f"{top} {st}"):
+            return 0
+        now = now_ts if now_ts is not None else time.time()
+        conf = max(1, min(5, int(confidence or 3)))
+        ctx = (formed_context or "").strip()[:120]
+        top_low = top.lower()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT id, topic, confidence FROM bot_opinions").fetchall()
+            for r in rows:
+                ex_top = str(r["topic"] or "")
+                if ex_top.lower() == top_low or self._bigram_similarity(top, ex_top) >= 0.68:
+                    new_conf = min(5, max(conf, int(r["confidence"] or 3) + 1))
+                    conn.execute(
+                        "UPDATE bot_opinions SET topic = ?, stance = ?, formed_context = CASE WHEN ? != '' THEN ? ELSE formed_context END, confidence = ?, updated_at = ? WHERE id = ?",
+                        (top, st, ctx, ctx, new_conf, now, int(r["id"])),
+                    )
+                    return int(r["id"])
+            cur = conn.execute(
+                "INSERT INTO bot_opinions(topic, stance, formed_context, confidence, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (top, st, ctx, conf, now, now),
+            )
+            new_id = int(cur.lastrowid or 0)
+            cap = max(10, int(max_items))
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM bot_opinions").fetchone()
+            extra = int(cnt["c"] or 0) - cap if cnt else 0
+            if extra > 0:
+                conn.execute(
+                    "DELETE FROM bot_opinions WHERE id IN (SELECT id FROM bot_opinions ORDER BY confidence ASC, updated_at ASC LIMIT ?)",
+                    (extra,),
+                )
+            return new_id
+
+    def recall_bot_opinions(self, query_text: str, *, limit: int = 2) -> list[dict[str, Any]]:
+        """按主题关键词召回氢基米沉淀出的主观小看法（严格命中才召回，无关闲聊返回空）。"""
+        q = (query_text or "").strip()
+        if not q:
+            return []
+        qw, qb = _extract_features(q)
+        if not qw and not qb:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, topic, stance, formed_context, confidence, updated_at FROM bot_opinions ORDER BY updated_at DESC LIMIT 80"
+            ).fetchall()
+        scored: list[tuple[float, float, dict[str, Any]]] = []
+        q_low = q.lower()
+        for r in rows:
+            top = str(r["topic"] or "")
+            st = str(r["stance"] or "")
+            ew, eb = _extract_features(f"{top} {st}")
+            rel = len(qw & ew) * 2.5 + len(qb & eb) * 1.5
+            if top and top.lower() in q_low:
+                rel += 4.0
+            if rel < 2.5:
+                continue
+            score = rel + int(r["confidence"] or 3) * 0.4
+            scored.append((score, float(r["updated_at"] or 0.0), dict(r)))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return [d for _, _, d in scored[: max(1, int(limit))]]
+
+    def list_bot_opinions(self, limit: int = 12) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, topic, stance, formed_context, confidence, created_at, updated_at "
+                "FROM bot_opinions ORDER BY updated_at DESC, id DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [dict(r) for r in rows]

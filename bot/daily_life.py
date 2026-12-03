@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 
 _WEEKDAY_POOLS: dict[str, tuple[str, ...]] = {
     "morning": (
@@ -229,6 +229,258 @@ _STORY_ARCS: tuple[dict[str, Any], ...] = (
     },
 )
 
+# 跨天多日兴趣支线模板（10 套涵盖追番、练枪、拼装、练歌、单机与折腾）
+_HOBBY_TEMPLATES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "hobby_anime_frieren",
+        "title": "重刷催泪高分番",
+        "category": "anime",
+        "card_kind": "",
+        "steps": [
+            "翻出压箱底的高分老番重温第 1~3 集，刚听见 OP 就有点上头",
+            "追番进度过半，今晚看到名场面差点把纸巾抽空",
+            "一口气把这部番大结局补完了，后劲大得有点不想回现实",
+        ],
+    },
+    {
+        "id": "hobby_val_sens",
+        "title": "调瓦罗兰特鼠标灵敏度",
+        "category": "game",
+        "card_kind": "val",
+        "steps": [
+            "决定把瓦的鼠标灵敏度降一档重练拉枪，前两把准星晃得像帕金森",
+            "适应新灵敏度第二天，靶场微调爆头率明显稳了不少",
+            "新灵敏度彻底顺手了，今晚排位连拿好几个干净利落的颗秒",
+        ],
+    },
+    {
+        "id": "hobby_gundam_kit",
+        "title": "拼装桌搭模型",
+        "category": "craft",
+        "card_kind": "",
+        "steps": [
+            "拆了囤了好久的模型盒子，剪件修水口修得大拇指微微发酸",
+            "模型躯干和涂装细节拼出一大半了，摆在灯下越看越帅",
+            "终于把最后一片水贴贴完摆上桌面，顺手拍照欣赏了半天",
+        ],
+    },
+    {
+        "id": "hobby_sing_chorus",
+        "title": "死磕一首高难副歌",
+        "category": "music",
+        "card_kind": "music",
+        "steps": [
+            "挑了首转音贼多的歌打算练熟，第一遍副歌差点唱到断气",
+            "把难唱的那两句拆开慢速跟唱，今天假声切得比昨天顺滑多了",
+            "整首副歌终于能一口气顺下来了，戴着耳机偷偷得意了一下",
+        ],
+    },
+    {
+        "id": "hobby_indie_game",
+        "title": "通关高口碑独立单机",
+        "category": "game",
+        "card_kind": "",
+        "steps": [
+            "开了款种草很久的独立单机新档，美术和配乐直接把氛围拉满",
+            "卡在中期那个阴间 Boss 死了七八次，摸清出招前摇终于险胜",
+            "把独立单机的真结局打出来了，看着制作人员名单发了好一会儿呆",
+        ],
+    },
+    {
+        "id": "hobby_kb_mod",
+        "title": "折腾客制化键盘轴体",
+        "category": "hardware",
+        "card_kind": "",
+        "steps": [
+            "买了一小罐新线性轴准备给常用键位换上，先拔键帽清了遍灰",
+            "换完大半排轴体顺手试打了一段，麻将音脆得让人停不下来",
+            "整把键盘换轴收工，现在光敲字听声儿都觉得心情舒畅",
+        ],
+    },
+    {
+        "id": "hobby_py_widget",
+        "title": "写桌面番茄钟小工具",
+        "category": "code",
+        "card_kind": "code",
+        "steps": [
+            "心血来潮想给自己写个极简桌面小挂件，先把丑丑的骨架跑起来了",
+            "给小挂件调完暗色毛玻璃配色和快捷键，越改越像那么回事",
+            "小挂件终于收尾打包好放桌面了，顺手记了个小笔记防忘",
+        ],
+    },
+    {
+        "id": "hobby_coffee_brew",
+        "title": "试喝手冲冷萃豆子",
+        "category": "life",
+        "card_kind": "",
+        "steps": [
+            "拆了包柑橘风味的新豆子泡进冷萃壶，期待明早开盲盒",
+            "第一杯冷萃入口微酸挺清爽，就是好像稍微泡浓了一点点",
+            "调好粉水比泡出的第三杯绝了，感觉自己快能开家庭咖啡角了",
+        ],
+    },
+    {
+        "id": "hobby_playlist_curate",
+        "title": "整理深夜治愈歌单",
+        "category": "music",
+        "card_kind": "music",
+        "steps": [
+            "把散落在红心里的深夜歌翻出来分类，一不小心又重温了好几首",
+            "给歌单顺好了情绪起伏顺序，从轻快到微醺过渡得巨舒服",
+            "深夜歌单攒满三十首正式封存，今晚洗完澡就靠它单曲循环了",
+        ],
+    },
+    {
+        "id": "hobby_manga_catchup",
+        "title": "一口气补连载漫画",
+        "category": "anime",
+        "card_kind": "",
+        "steps": [
+            "捡起囤了二十话没看的连载漫画，刚翻两页就想起之前埋的伏笔",
+            "看到最新篇章大反转直接坐直了，作者这脑洞也太会吊胃口了",
+            "成功追平最新话，现在正式加入痛苦等周更的大军",
+        ],
+    },
+)
+
+
+def _hobbies_path(root: Path) -> Path:
+    return root / "data" / "ongoing_hobbies.json"
+
+
+def _save_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def _load_hobbies_state(root: Path) -> dict[str, Any]:
+    p = _hobbies_path(root)
+    if p.is_file():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("active"), list):
+                return raw
+        except Exception:
+            pass
+    return {"active": [], "completed": [], "last_advance_date": ""}
+
+
+def get_ongoing_hobbies(root: Path) -> list[dict[str, Any]]:
+    """读取氢基米当前正在进行的跨天兴趣支线（只读，供控制台展示与 prompt 参考）。"""
+    with _LOCK:
+        st = _load_hobbies_state(root)
+        return [dict(h) for h in (st.get("active") or []) if isinstance(h, dict)]
+
+
+def add_ongoing_hobby(
+    root: Path,
+    title: str,
+    steps: list[str] | None = None,
+    *,
+    category: str = "custom",
+    triggered_by: str = "",
+    now_dt: datetime.datetime | None = None,
+) -> dict[str, Any] | None:
+    """将聊天中种草的新长期坑加入 ongoing_hobbies.json（最多保持 2 条活跃支线）。"""
+    ttl = (title or "").strip()[:28]
+    if len(ttl) < 2:
+        return None
+    dt = now_dt or datetime.datetime.now()
+    day_str = dt.strftime("%Y-%m-%d")
+    clean_steps = [str(s).strip()[:80] for s in (steps or []) if str(s).strip()][:4]
+    if not clean_steps:
+        clean_steps = [
+            f"被种草开始折腾「{ttl}」，刚入门感觉挺有意思",
+            f"继续推进「{ttl}」，已经摸出一点门道了",
+            f"「{ttl}」阶段性告一段落，回头得找人显摆一下",
+        ]
+    item = {
+        "id": f"custom_{hashlib.sha256(ttl.encode('utf-8')).hexdigest()[:8]}",
+        "title": ttl,
+        "category": (category or "custom").strip()[:16],
+        "card_kind": "",
+        "steps": clean_steps,
+        "step": 0,
+        "started_date": day_str,
+        "triggered_by": (triggered_by or "").strip()[:32],
+    }
+    with _LOCK:
+        st = _load_hobbies_state(root)
+        active = [h for h in st.get("active") or [] if isinstance(h, dict) and str(h.get("title") or "") != ttl]
+        active.insert(0, item)
+        st["active"] = active[:2]
+        _save_json_atomic(_hobbies_path(root), st)
+    return item
+
+
+def advance_ongoing_hobbies(root: Path, *, now_dt: datetime.datetime | None = None) -> dict[str, Any] | None:
+    """按自然日自动推进 1 步当前跨天兴趣支线，空缺时从内置模板补齐 1~2 条。"""
+    dt = now_dt or datetime.datetime.now()
+    day_str = dt.strftime("%Y-%m-%d")
+    with _LOCK:
+        st = _load_hobbies_state(root)
+        active: list[dict[str, Any]] = [h for h in (st.get("active") or []) if isinstance(h, dict)]
+        completed: list[str] = [str(x) for x in (st.get("completed") or []) if str(x)]
+        last_adv = str(st.get("last_advance_date") or "")
+
+        # 确保至少有 1 条活跃支线
+        if not active:
+            used_ids = {str(h.get("id") or "") for h in active} | set(completed[-6:])
+            cands = [t for t in _HOBBY_TEMPLATES if t["id"] not in used_ids] or list(_HOBBY_TEMPLATES)
+            seed = int(hashlib.sha256(f"kimi-hobby:{day_str}".encode("utf-8")).hexdigest()[:12], 16)
+            pick = random.Random(seed).choice(cands)
+            active.append({
+                "id": pick["id"],
+                "title": pick["title"],
+                "category": pick["category"],
+                "card_kind": pick.get("card_kind", ""),
+                "steps": list(pick["steps"]),
+                "step": 0,
+                "started_date": day_str,
+                "triggered_by": "",
+            })
+
+        highlight: dict[str, Any] | None = None
+        if last_adv != day_str:
+            cur = active[0]
+            steps = list(cur.get("steps") or [])
+            step_idx = max(0, int(cur.get("step") or 0))
+            if steps and step_idx < len(steps):
+                highlight = {
+                    "id": str(cur.get("id") or ""),
+                    "title": str(cur.get("title") or ""),
+                    "progress_text": str(steps[step_idx]),
+                    "step": step_idx + 1,
+                    "total_steps": len(steps),
+                    "card_kind": str(cur.get("card_kind") or ""),
+                    "triggered_by": str(cur.get("triggered_by") or ""),
+                }
+                cur["step"] = step_idx + 1
+                if cur["step"] >= len(steps):
+                    completed.append(str(cur.get("id") or cur.get("title") or ""))
+                    active = active[1:]
+            st["active"] = active[:2]
+            st["completed"] = completed[-16:]
+            st["last_advance_date"] = day_str
+            _save_json_atomic(_hobbies_path(root), st)
+        elif active:
+            cur = active[0]
+            steps = list(cur.get("steps") or [])
+            idx = max(0, min(len(steps) - 1, int(cur.get("step") or 1) - 1)) if steps else 0
+            if steps:
+                highlight = {
+                    "id": str(cur.get("id") or ""),
+                    "title": str(cur.get("title") or ""),
+                    "progress_text": str(steps[idx]),
+                    "step": idx + 1,
+                    "total_steps": len(steps),
+                    "card_kind": str(cur.get("card_kind") or ""),
+                    "triggered_by": str(cur.get("triggered_by") or ""),
+                }
+        return highlight
+
 
 def current_life_slot(now_dt: datetime.datetime | None = None) -> str:
     dt = now_dt or datetime.datetime.now()
@@ -288,6 +540,18 @@ def _generate_day_plan(root: Path, dt: datetime.datetime, yesterday_note: str = 
         target_slot = "afternoon" if rng.random() < 0.6 else "evening"
         if target_slot not in arc_beats:
             slots[target_slot] = f"{slots[target_slot]}，{bili_extra}"
+    hobby_hl = advance_ongoing_hobbies(root, now_dt=dt)
+    if hobby_hl and hobby_hl.get("progress_text"):
+        h_slot = "evening" if "evening" not in arc_beats else ("afternoon" if "afternoon" not in arc_beats else "evening")
+        if h_slot not in arc_beats:
+            slots[h_slot] = str(hobby_hl["progress_text"])
+            arc_beats[h_slot] = {
+                "text": str(hobby_hl["progress_text"]),
+                "mood": "happy",
+                "meme_cat": "happy",
+                "card_kind": str(hobby_hl.get("card_kind") or ""),
+                "hobby_title": str(hobby_hl.get("title") or ""),
+            }
     return {
         "date": day_str,
         "is_weekend": is_weekend,
@@ -298,6 +562,8 @@ def _generate_day_plan(root: Path, dt: datetime.datetime, yesterday_note: str = 
             "beats": arc_beats,
         },
         "yesterday_note": yesterday_note.strip()[:90],
+        "ongoing_hobby": hobby_hl or {},
+        "ripples_today": 0,
     }
 
 
@@ -354,7 +620,54 @@ def get_current_life_beat(root: Path, *, now_dt: datetime.datetime | None = None
         "mood": str((beat or {}).get("mood") or "happy"),
         "meme_cat": str((beat or {}).get("meme_cat") or ""),
         "card_kind": str((beat or {}).get("card_kind") or ""),
+        "ripple_from": str((beat or {}).get("ripple_from") or ""),
     }
+
+
+def apply_chat_life_ripple(
+    root: Path,
+    ripple_text: str,
+    *,
+    triggered_by: str = "",
+    mood: str = "happy",
+    now_dt: datetime.datetime | None = None,
+) -> dict[str, Any] | None:
+    """聊天反哺生活轨迹：仅改写当天尚未到达的下一个未来时段（每天最多 2 次，绝不篡改已过去的时段）。"""
+    txt = (ripple_text or "").strip()[:85]
+    if len(txt) < 4:
+        return None
+    dt = now_dt or datetime.datetime.now()
+    cur_slot = current_life_slot(dt)
+    cur_idx = _SLOT_ORDER.index(cur_slot)
+    if cur_idx + 1 >= len(_SLOT_ORDER):
+        return None
+    next_slot = _SLOT_ORDER[cur_idx + 1]
+    clean_mood = (mood or "happy").strip().lower()
+    if clean_mood not in {"happy", "smug", "angry", "lazy", "shy", "tender"}:
+        clean_mood = "happy"
+    who = (triggered_by or "").strip()[:32]
+    with _LOCK:
+        plan = get_daily_life_state(root, now_dt=dt)
+        rip_cnt = int(plan.get("ripples_today") or 0)
+        if rip_cnt >= 2:
+            return None
+        slots = dict(plan.get("slots") or {})
+        arc = dict(plan.get("arc") or {})
+        arc_beats = dict(arc.get("beats") or {})
+        slots[next_slot] = txt
+        arc_beats[next_slot] = {
+            "text": txt,
+            "mood": clean_mood,
+            "meme_cat": clean_mood,
+            "card_kind": "",
+            "ripple_from": who,
+        }
+        arc["beats"] = arc_beats
+        plan["slots"] = slots
+        plan["arc"] = arc
+        plan["ripples_today"] = rip_cnt + 1
+        _save_json_atomic(root / "data" / "daily_life.json", plan)
+    return {"slot": next_slot, "label": _SLOT_LABELS[next_slot], "text": txt, "ripple_from": who}
 
 
 async def maybe_generate_llm_daily_life(
@@ -377,10 +690,13 @@ async def maybe_generate_llm_daily_life(
 
     wk = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")[dt.weekday()]
     hots = " / ".join(str(x) for x in (bili_hots or [])[:4] if x)
+    hobby_hl = cur.get("ongoing_hobby") if isinstance(cur.get("ongoing_hobby"), dict) else {}
+    hobby_hint = f"{hobby_hl.get('title', '')}：{hobby_hl.get('progress_text', '')}".strip("：")
     prompt = (
         f"日期：{day_str}（{wk}）\n"
         f"天气：{weather_hint or '未知'}\n"
         f"昨日印象：{cur.get('yesterday_note') or '无'}\n"
+        f"跨天进行中的个人坑：{hobby_hint or '无'}\n"
         f"近期冲浪热词：{hots or '无'}\n"
         "请为俏皮随和的二次元宅女「氢基米」生成今天的真实轻量生活剧本，严格输出 JSON：\n"
         '{"topic":"今日主线主题(4~8字)","card_kind":"val/code/music/空串四选一",'
@@ -457,6 +773,10 @@ def format_daily_life_prompt_hint(root: Path, *, now_dt: datetime.datetime | Non
         if prev_act:
             lines.append(f"- 今天{_SLOT_LABELS[prev_k]}：{prev_act}")
     lines.append(f"- 此刻状态（{_SLOT_LABELS[slot]}）：{now_act}")
+    arc_beats = (plan.get("arc") or {}).get("beats") if isinstance(plan.get("arc"), dict) else {}
+    cur_beat = arc_beats.get(slot) if isinstance(arc_beats, dict) else None
+    if isinstance(cur_beat, dict) and cur_beat.get("ripple_from"):
+        lines.append(f"  （注：这件事是之前和「{cur_beat['ripple_from']}」聊起后被种草才打算做的，聊到时可自然呼应）")
     y_note = str(plan.get("yesterday_note") or "").strip()
     if y_note:
         lines.append(f"- 昨天印象：{y_note}")

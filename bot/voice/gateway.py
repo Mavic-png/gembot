@@ -207,10 +207,14 @@ def _write_rel_cache_unlocked(obj: dict, root: Path | None = None) -> None:
 
 
 def save_relationships_from_vm(
-    items: list[dict], *, ack_edit_id: int = 0, root: Path | None = None
+    items: list[dict],
+    *,
+    ack_edit_id: int = 0,
+    persona_growth: dict | None = None,
+    root: Path | None = None,
 ) -> dict:
     with _REL_LOCK:
-        cur = {"items": [], "updated_at": 0, "source": "", "pending_edits": []}
+        cur = {"items": [], "updated_at": 0, "source": "", "pending_edits": [], "persona_growth": {}}
         p = _rel_cache_path(root)
         if p.is_file():
             try:
@@ -232,6 +236,8 @@ def save_relationships_from_vm(
             aff = None if aff_raw is None else max(0, min(100, int(aff_raw)))
             ang = ed.get("anger")
             clear_ai = bool(ed.get("clear_ai_profile"))
+            clear_lore = bool(ed.get("clear_bond_lore"))
+            clear_mirror = bool(ed.get("clear_style_mirror"))
             hit = False
             for it in merged:
                 if str(it.get("session_id") or "") == sid and str(it.get("subject") or "") == subj:
@@ -244,6 +250,10 @@ def save_relationships_from_vm(
                     if clear_ai:
                         it["ai_profile"] = ""
                         it["ai_tags"] = []
+                    if clear_lore:
+                        it["bond_lore"] = ""
+                    if clear_mirror:
+                        it["style_mirror"] = ""
                     hit = True
                     break
             if not hit and sid and subj and aff is not None:
@@ -256,6 +266,8 @@ def save_relationships_from_vm(
                 })
         merged.sort(key=lambda x: (-int(x.get("affinity") or 0), -float(x.get("updated_at") or 0)))
         cur["items"] = merged
+        if isinstance(persona_growth, dict):
+            cur["persona_growth"] = persona_growth
         cur["updated_at"] = time.time()
         cur["source"] = "vm"
         cur["pending_edits"] = pending
@@ -270,6 +282,8 @@ def queue_relationship_edit(
     *,
     anger: float | None = None,
     clear_ai_profile: bool = False,
+    clear_bond_lore: bool = False,
+    clear_style_mirror: bool = False,
     root: Path | None = None,
 ) -> dict:
     sid = (session_id or "").strip()
@@ -292,6 +306,7 @@ def queue_relationship_edit(
         pending.append({
             "edit_id": eid, "session_id": sid, "subject": subj,
             "affinity": aff, "anger": ang, "clear_ai_profile": bool(clear_ai_profile),
+            "clear_bond_lore": bool(clear_bond_lore), "clear_style_mirror": bool(clear_style_mirror),
         })
         cur["pending_edits"] = pending[-30:]
         items = list(cur.get("items") or [])
@@ -307,6 +322,10 @@ def queue_relationship_edit(
                 if clear_ai_profile:
                     it["ai_profile"] = ""
                     it["ai_tags"] = []
+                if clear_bond_lore:
+                    it["bond_lore"] = ""
+                if clear_style_mirror:
+                    it["style_mirror"] = ""
                 it["updated_at"] = time.time()
                 hit = True
                 break
@@ -977,8 +996,8 @@ def _trim_tail_ghost_breath(pcm: "object", sr: int) -> "object":
     return pcm
 
 
-def _polish_voice_bubble_wav(wav_bytes: bytes) -> bytes:
-    """为日常聊天语音去句尾幽灵吸气，并加轻微首尾柔化淡入淡出与极微弱室温底噪(-60dBFS)。"""
+def _polish_voice_bubble_wav(wav_bytes: bytes, *, volume_gain: float = 1.0) -> bytes:
+    """为日常聊天语音去句尾幽灵吸气，做情绪音量微调，并加轻微首尾柔化淡入淡出与极微弱室温底噪(-60dBFS)。"""
     import wave
 
     try:
@@ -995,6 +1014,12 @@ def _polish_voice_bubble_wav(wav_bytes: bytes) -> bytes:
         if nch > 1:
             pcm = pcm.reshape(-1, nch)
         pcm = _trim_tail_ghost_breath(pcm, sr)
+        vg = max(0.75, min(1.20, float(volume_gain or 1.0)))
+        if abs(vg - 1.0) >= 0.02:
+            pcm = pcm * vg
+            over = np.abs(pcm) > 0.92
+            if np.any(over):
+                pcm[over] = np.sign(pcm[over]) * (0.92 + 0.07 * np.tanh((np.abs(pcm[over]) - 0.92) / 0.07))
         n = pcm.shape[0]
         rng = np.random.default_rng()
         noise = rng.normal(0.0, 0.0009, size=pcm.shape).astype(np.float32)
@@ -1057,11 +1082,16 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
     import random
     from urllib.parse import urlencode
     from bot.voice.pipeline import clean_text_for_tts
+    from bot.voice.prosody import apply_pcm_prosody, shape_text_for_natural_prosody
 
     raw_text = str(req_obj.get("text") or "").strip()
     if not raw_text:
         raise ValueError("empty text")
-    text = _ensure_tts_terminal_punct(clean_text_for_tts(raw_text) or raw_text)
+    mood_hint = str(req_obj.get("mood") or "").strip() or None
+    text = shape_text_for_natural_prosody(
+        _ensure_tts_terminal_punct(clean_text_for_tts(raw_text) or raw_text),
+        mood=mood_hint,
+    )
     instruction = str(req_obj.get("instruction") or "").strip()
     cfg_scale = _pick_breeze_cfg_scale(instruction, req_obj.get("cfg_scale"))
     seed_raw = req_obj.get("seed")
@@ -1091,6 +1121,12 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
                 continue
             raise
 
+    speed = float(req_obj.get("speed") or 1.0)
+    pause_scale = float(req_obj.get("pause_scale") or 1.0)
+    volume_gain = float(req_obj.get("volume_gain") or 1.0)
+    if abs(speed - 1.0) >= 0.015 or abs(pause_scale - 1.0) >= 0.03:
+        wav = apply_pcm_prosody(wav, speed=speed, pause_scale=pause_scale, volume_gain=1.0)
+
     if req_obj.get("rvc_enabled", True) and _probe_port(8141):
         if callable(on_progress):
             on_progress(62, "RVC 声线转换")
@@ -1109,6 +1145,8 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
             "deesser": f"{max(0.0, min(1.0, deesser)):.2f}",
             "filter_radius": str(max(0, min(7, filter_radius))),
         }
+        if req_obj.get("rvc_index_rate") is not None:
+            params["index_rate"] = f"{max(0.0, min(1.0, float(req_obj['rvc_index_rate']))):.2f}"
         if rvc_model:
             params["model"] = rvc_model
         rvc_url = f"{RVC_URL}?{urlencode(params)}"
@@ -1117,7 +1155,7 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
         except Exception:
             pass
 
-    wav = _polish_voice_bubble_wav(wav)
+    wav = _polish_voice_bubble_wav(wav, volume_gain=volume_gain)
     dur_sec = _estimate_wav_sec(wav)
     if req_obj.get("convert_to_mp3", True):
         if callable(on_progress):
@@ -1275,6 +1313,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     (None if raw_aff is None else int(raw_aff)),
                     anger=(None if req_obj.get("anger") is None else float(req_obj.get("anger"))),
                     clear_ai_profile=bool(req_obj.get("clear_ai_profile")),
+                    clear_bond_lore=bool(req_obj.get("clear_bond_lore")),
+                    clear_style_mirror=bool(req_obj.get("clear_style_mirror")),
                 )
                 self._send(200, json.dumps({"ok": True, **data}, ensure_ascii=False).encode("utf-8"), "application/json")
             except Exception as exc:
@@ -1286,7 +1326,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
                 items = req_obj.get("items") if isinstance(req_obj.get("items"), list) else []
                 ack_id = int(req_obj.get("ack_edit_id") or 0)
-                data = save_relationships_from_vm(items, ack_edit_id=ack_id)
+                pg = req_obj.get("persona_growth") if isinstance(req_obj.get("persona_growth"), dict) else None
+                data = save_relationships_from_vm(items, ack_edit_id=ack_id, persona_growth=pg)
                 self._send(200, json.dumps({"ok": True, "pending_edits": data.get("pending_edits") or []}, ensure_ascii=False).encode("utf-8"), "application/json")
             except Exception as exc:
                 self._send(400, json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False).encode("utf-8"), "application/json")

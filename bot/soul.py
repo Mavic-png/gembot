@@ -40,15 +40,63 @@ _MOOD_ZH = {
 }
 
 
+_STAGE_LABELS = {
+    "stranger": "初识边界期",
+    "acquaintance": "点头熟人期",
+    "buddy": "互损损友期",
+    "confidant": "偏爱死党期",
+    "bonded": "灵魂羁绊期",
+}
+_STAGE_GUIDANCE = {
+    "stranger": "保持礼貌与适度距离，不开过火玩笑，不主动追问隐私，用轻松克制的语气搭话。",
+    "acquaintance": "自然寒暄、偶尔接梗，略带一点小傲娇但留有分寸，还在互相摸清脾气。",
+    "buddy": "已经很熟的损友状态，自然接梗吐槽、轻松拌嘴、松弛随和，偶尔互相安利。",
+    "confidant": "嘴硬心软、明显护短、话更密更放松，会顺口记挂对方的近况与小习惯。",
+    "bonded": "彼此极度默契的灵魂挚友，懂对方没说出口的弦外之音，既能毫无包袱互损，也能在关键时刻稳稳托住对方。",
+}
+
+
+def compute_relationship_stage(
+    affinity: int,
+    total_turns: int,
+    episode_count: int = 0,
+    *,
+    legacy_history_count: int = 0,
+) -> tuple[str, str]:
+    """5 阶段渐进关系弧线（防单日速通，同时兼容老库历史数据平滑过渡）。"""
+    aff = int(affinity or 0)
+    turns = max(0, int(total_turns or 0))
+    eps = max(0, int(episode_count or 0))
+    # 老库平滑升级：已有高好感但刚加 total_turns 字段时，用已有消息/记忆量补足过渡
+    if aff >= 75 and turns < 10 and legacy_history_count > 0:
+        turns = max(turns, int(legacy_history_count))
+        eps = max(eps, 2 if legacy_history_count >= 35 else 1)
+
+    if aff < 45 or turns < 6:
+        code = "stranger"
+    elif turns >= 90 and eps >= 4 and aff >= 86:
+        code = "bonded"
+    elif turns >= 45 and eps >= 2 and aff >= 74:
+        code = "confidant"
+    elif turns >= 22 and aff >= 60:
+        code = "buddy"
+    else:
+        code = "acquaintance"
+    return code, _STAGE_LABELS[code]
+
+
 @dataclass
 class SoulTurnPlan:
     pacing: str = "casual"
     user_emotion: str = "neutral"
     bot_mood: str = "neutral"
     bot_mood_intensity: float = 0.0
+    affinity: int = 55
+    relationship_stage: str = "acquaintance"
     prompt_block: str = ""
     exclude_meme_categories: set[str] = field(default_factory=set)
     recalled_episodes: list[dict[str, Any]] = field(default_factory=list)
+    recalled_opinions: list[dict[str, Any]] = field(default_factory=list)
 
 
 def detect_user_emotion(user_text: str) -> str:
@@ -158,7 +206,7 @@ class SoulEngine:
         if pacing == "empathy":
             exclude_memes = {"disdain", "smug", "angry"}
 
-        # 2. 情景回忆召回（严格隔离私聊隐私）
+        # 2. 情景回忆与主观小看法召回（严格隔离私聊隐私）
         episodes = self.memory.recall_episodic_memories(
             session_id,
             user_text,
@@ -167,18 +215,25 @@ class SoulEngine:
             limit=2,
             now_ts=now,
         )
+        opinions = self.memory.recall_bot_opinions(user_text, limit=2)
 
-        # 3. 组装紧凑灵魂上下文块（含跨进程 [PACING:<mode>] 标记）
+        # 3. 5 阶段渐进关系弧线 + 紧凑灵魂上下文块（含跨进程 [PACING:<mode>] 标记）
         lines: list[str] = [f"[PACING:{pacing}]"]
         aff = int(rel.get("affinity") or 55)
+        total_turns = int(rel.get("total_turns") or 0)
+        ep_count = self.memory.count_episodic_memories(session_id, subj if is_group else "")
+        legacy_cnt = self.memory.count_session_history(session_id) if (aff >= 75 and total_turns < 10) else 0
+        stage_code, stage_label = compute_relationship_stage(
+            aff, total_turns, ep_count, legacy_history_count=legacy_cnt
+        )
         lore = str(rel.get("bond_lore") or "").strip()
-        if aff < 45:
-            lines.append("- 相处阶段（慢热边界期）：保持礼貌与适度距离，不开过火玩笑，不主动追问隐私。")
-        elif aff < 70:
-            lines.append("- 相处阶段（熟络损友期）：自然接梗吐槽、轻松拌嘴，松弛随和。")
-        else:
-            lore_note = f" 双方专属默契/共同梗：{lore}" if lore else ""
-            lines.append(f"- 相处阶段（死党偏爱期）：嘴硬心软、明显护短、话更密更放松。{lore_note}")
+        mirror = str(rel.get("style_mirror") or "").strip()
+        stage_line = f"- 相处阶段（{stage_label} · 已聊约 {max(total_turns, legacy_cnt)} 轮）：{_STAGE_GUIDANCE[stage_code]}"
+        if lore and stage_code in {"buddy", "confidant", "bonded"}:
+            stage_line += f" 双方专属默契/共同梗：{lore}"
+        lines.append(stage_line)
+        if mirror:
+            lines.append(f"- 潜移默化的对话风格共鸣：{mirror}（仅作自然语感微调，切勿生硬复读）。")
 
         if eff_u_emo == "distressed":
             lines.append("- 对方此刻情绪偏低落/有压力：立刻进入共情陪伴态，收起毒舌抬杠与嘲讽，耐心温柔接住对方情绪。")
@@ -186,6 +241,11 @@ class SoulEngine:
             lines.append("- 对方此刻兴致高涨/有喜讯：顺着对方的开心一起捧场庆祝，别泼冷水。")
         elif bot_mood != "neutral" and bot_int >= 1.2:
             lines.append(f"- 你此刻延续的心情余韵：{_MOOD_ZH.get(bot_mood, bot_mood)}（顺着这份情绪自然说话即可，不必刻意解释）。")
+
+        if opinions:
+            lines.append("- 你自己慢慢攒下的真实小看法（话题贴合时可自然带出你的偏好，保持观点一贯性）：")
+            for op in opinions:
+                lines.append(f"  * 关于「{op['topic']}」：{op['stance']}")
 
         if episodes:
             lines.append("- 脑海里浮现的共同回忆（如话题贴合可像老友般自然顺嘴提起，不贴合别硬扯）：")
@@ -198,9 +258,12 @@ class SoulEngine:
             user_emotion=eff_u_emo,
             bot_mood=bot_mood,
             bot_mood_intensity=bot_int,
+            affinity=aff,
+            relationship_stage=stage_code,
             prompt_block=block,
             exclude_meme_categories=exclude_memes,
             recalled_episodes=episodes,
+            recalled_opinions=opinions,
         )
 
     def after_turn(

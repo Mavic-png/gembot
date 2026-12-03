@@ -286,6 +286,8 @@ def _start_server(state: ConsoleState, on_win_cmd) -> tuple[ThreadingHTTPServer,
                     (None if raw_aff is None else int(raw_aff)),
                     anger=(None if data.get("anger") is None else float(data.get("anger"))),
                     clear_ai_profile=bool(data.get("clear_ai_profile")),
+                    clear_bond_lore=bool(data.get("clear_bond_lore")),
+                    clear_style_mirror=bool(data.get("clear_style_mirror")),
                     root=ROOT_DIR,
                 )
                 state.add_log(msg, "ok" if ok else "err")

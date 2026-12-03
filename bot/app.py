@@ -1369,6 +1369,8 @@ class BotApp:
             allow_casual_quirks=(not is_guide_reply),
             skip_voice=is_guide_reply,
             exclude_meme_categories=soul_plan.exclude_meme_categories,
+            user_mood=soul_plan.user_emotion,
+            affinity=soul_plan.affinity,
             llm_elapsed=llm_elapsed,
         )
         if msg.is_group and hasattr(self.channel, "mark_group_engaged"):
@@ -1418,6 +1420,8 @@ class BotApp:
         skip_voice: bool = False,
         force_voice: bool = False,
         exclude_meme_categories: set[str] | None = None,
+        user_mood: str = "neutral",
+        affinity: int = 55,
         llm_elapsed: float | None = None,
     ) -> str:
         vconf = self.config.load_voice_config()
@@ -1430,6 +1434,14 @@ class BotApp:
             "reply_text": tts_reply_text,
             "mood_tag": mood,
         }
+        if not (skip_voice and not force_voice):
+            import inspect
+
+            _vparams = inspect.signature(self.voice.synthesize).parameters
+            if "user_mood" in _vparams:
+                synth_kwargs["user_mood"] = user_mood
+            if "affinity" in _vparams:
+                synth_kwargs["affinity"] = affinity
         if user_sent_audio:
             synth_kwargs["user_sent_audio"] = True
         if force_voice:
@@ -1834,10 +1846,12 @@ class BotApp:
             if self.channel.channel_name != "cli" and (impulse.get("force_card") or random.random() < card_prob):
                 pre_card_path = await asyncio.to_thread(self._maybe_render_life_card, beat)
             meme_tip = "" if pre_card_path else (f"，情绪对得上可在末尾附 `[meme:{beat.get('meme_cat')}]`" if beat.get("meme_cat") else "")
+            rip_from = str(beat.get("ripple_from") or "").strip()
+            rip_line = f"\n- 因果来源：之前和「{rip_from}」聊起后被种草才打算去做的（顺口自然呼应一下）" if rip_from else ""
             p_extras.append(
                 "## 此刻刚发生想吐槽/炫耀的日常小事\n"
                 f"- 主题：{beat.get('arc_topic') or '今日碎片'}\n"
-                f"- 刚发生：{beat.get('text', '')}"
+                f"- 刚发生：{beat.get('text', '')}{rip_line}"
             )
             trigger_prompt = (
                 f"（系统触发：分享欲上来了。请顺着「此刻刚发生的日常小事」用 1~2 句活人微信口语随口吐槽、炫耀或碎碎念"
@@ -2276,8 +2290,28 @@ class BotApp:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
         def _post(ack_id: int) -> list[dict]:
+            from .daily_life import get_ongoing_hobbies
+            from .soul import compute_relationship_stage
+
+            raw_items = self.memory.list_all_relationships()
+            for it in raw_items:
+                sid_i = str(it.get("session_id") or "")
+                subj_i = str(it.get("subject") or "")
+                aff_i = int(it.get("affinity") or 55)
+                turns_i = int(it.get("total_turns") or 0)
+                ep_cnt = self.memory.count_episodic_memories(sid_i, subj_i if sid_i != subj_i else "")
+                leg_cnt = self.memory.count_session_history(sid_i) if (aff_i >= 75 and turns_i < 10) else 0
+                st_code, st_lbl = compute_relationship_stage(aff_i, turns_i, ep_cnt, legacy_history_count=leg_cnt)
+                it["stage"] = st_code
+                it["stage_label"] = st_lbl
+                if leg_cnt > turns_i:
+                    it["total_turns"] = leg_cnt
             payload = {
-                "items": self.memory.list_all_relationships(),
+                "items": raw_items,
+                "persona_growth": {
+                    "opinions": self.memory.list_bot_opinions(limit=12),
+                    "hobbies": get_ongoing_hobbies(self.config.root_dir),
+                },
                 "ack_edit_id": ack_id,
             }
             req = urllib.request.Request(
@@ -2308,6 +2342,13 @@ class BotApp:
                             if ed.get("clear_ai_profile"):
                                 self.memory.clear_user_ai_profile(sid, subj)
                                 logger.info("[rel] 已同步宿主机控制台清除 AI 印象档案: %s/%s", sid, subj)
+                            if ed.get("clear_bond_lore") or ed.get("clear_style_mirror"):
+                                self.memory.update_soul_state(
+                                    sid,
+                                    subj,
+                                    bond_lore=("" if ed.get("clear_bond_lore") else None),
+                                    style_mirror=("" if ed.get("clear_style_mirror") else None),
+                                )
                             if ed.get("affinity") is not None:
                                 self.memory.set_relationship_affinity(
                                     sid,

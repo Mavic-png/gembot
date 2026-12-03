@@ -196,6 +196,7 @@ def convert(
     rms_mix: float = 1.0,
     protect: float = 0.33,
     filter_radius: int = 3,
+    index_rate: float | None = None,
 ) -> bytes:
     import numpy as np, soundfile as sf
 
@@ -204,6 +205,7 @@ def convert(
     rm = max(0.0, min(1.0, float(rms_mix)))
     pr = max(0.0, min(0.5, float(protect)))
     fr = max(0, min(7, int(filter_radius)))
+    ir = DEFAULT_INDEX_RATE if index_rate is None else max(0.0, min(1.0, float(index_rate)))
     with LOCK:
         switch_weight_locked(target)
         audio_opt = VC.pipeline.pipeline(
@@ -216,7 +218,7 @@ def convert(
             int(pitch),
             "rmvpe",
             "",
-            DEFAULT_INDEX_RATE if CURRENT_INDEX_BUNDLE is not None else 0.0,
+            ir if CURRENT_INDEX_BUNDLE is not None else 0.0,
             VC.if_f0,
             fr,
             VC.tgt_sr,
@@ -435,9 +437,11 @@ class Handler(BaseHTTPRequestHandler):
             rm_raw = (qs.get("rms_mix") or [""])[0]
             pr_raw = (qs.get("protect") or [""])[0]
             fr_raw = (qs.get("filter_radius") or [""])[0]
+            ir_raw = (qs.get("index_rate") or [""])[0]
             rm = float(rm_raw) if rm_raw else 1.0
             pr = float(pr_raw) if pr_raw else 0.33
             fr = int(fr_raw) if fr_raw else 3
+            ir = float(ir_raw) if ir_raw else None
             out = convert(
                 data,
                 pitch,
@@ -446,6 +450,7 @@ class Handler(BaseHTTPRequestHandler):
                 rms_mix=rm,
                 protect=pr,
                 filter_radius=fr,
+                index_rate=ir,
             )
             self._send(200, out, "audio/wav")
         except Exception as exc:

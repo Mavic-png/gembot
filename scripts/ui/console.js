@@ -1185,6 +1185,53 @@ function renderRelModal(snap) {
     ? `已记录 ${all.length} 位用户 · 平均好感度 ${avg}/100 · 来源：${srcTxt}`
     : "暂未同步到用户好感度记录（聊天互动后或推送更新到虚拟机后自动显示）";
 
+  const gbar = $("relGrowthBar");
+  if (gbar) {
+    const pg = relCache.persona_growth || {};
+    const hobbies = Array.isArray(pg.hobbies) ? pg.hobbies.filter(Boolean) : [];
+    const opinions = Array.isArray(pg.opinions) ? pg.opinions.filter(Boolean) : [];
+    gbar.innerHTML = "";
+    if (hobbies.length || opinions.length) {
+      gbar.style.display = "";
+      if (hobbies.length) {
+        const r = document.createElement("div");
+        r.className = "rel-growth-row";
+        const l = document.createElement("span");
+        l.className = "rel-growth-lbl";
+        l.textContent = "✦ 近期小坑";
+        r.appendChild(l);
+        for (const h of hobbies.slice(0, 2)) {
+          const steps = Array.isArray(h.steps) ? h.steps : [];
+          const stp = Math.min(steps.length || 1, Number(h.step || 0) + 1);
+          const ch = document.createElement("span");
+          ch.className = "rel-growth-chip";
+          ch.textContent = `${h.title || "日常坑"} (${stp}/${Math.max(1, steps.length)})`;
+          ch.title = steps[Math.max(0, Math.min(steps.length - 1, Number(h.step || 0)))] || h.title || "";
+          r.appendChild(ch);
+        }
+        gbar.appendChild(r);
+      }
+      if (opinions.length) {
+        const r = document.createElement("div");
+        r.className = "rel-growth-row";
+        const l = document.createElement("span");
+        l.className = "rel-growth-lbl";
+        l.textContent = "✧ 主观看法";
+        r.appendChild(l);
+        for (const op of opinions.slice(0, 5)) {
+          const ch = document.createElement("span");
+          ch.className = "rel-growth-chip op";
+          ch.textContent = op.topic || "";
+          ch.title = `${op.topic || ""}：${op.stance || ""}`;
+          r.appendChild(ch);
+        }
+        gbar.appendChild(r);
+      }
+    } else {
+      gbar.style.display = "none";
+    }
+  }
+
   const sessions = Array.from(new Set(all.map((x) => x.session_id).filter(Boolean)));
   if (relFilterSess !== "__all__" && !sessions.includes(relFilterSess)) relFilterSess = "__all__";
   const tabs = $("relTabs");
@@ -1283,6 +1330,15 @@ function renderRelModal(snap) {
       ab.textContent = `怒气 ${ang.toFixed(1)}`;
       right.appendChild(ab);
     }
+    const stageLbl = String(it.stage_label || "").trim();
+    const turns = Number(it.total_turns || 0);
+    if (stageLbl) {
+      const stEl = document.createElement("span");
+      stEl.className = "rel-stage";
+      stEl.textContent = turns > 0 ? `${stageLbl} · ${turns}轮` : stageLbl;
+      stEl.title = `关系弧线阶段：${stageLbl}（累计互动 ${turns} 轮）`;
+      right.appendChild(stEl);
+    }
     const lbl = document.createElement("span");
     lbl.className = "rel-lbl";
     lbl.textContent = it.label || "";
@@ -1358,9 +1414,56 @@ function renderRelModal(snap) {
       aibox.append(ahead, atxt);
       card.append(aibox);
     }
+    const bondLore = String(it.bond_lore || "").trim();
+    if (bondLore) {
+      const sr = document.createElement("div");
+      sr.className = "rel-soul-row";
+      const st = document.createElement("span");
+      st.className = "rel-soul-txt";
+      st.textContent = `♥ 专属默契：${bondLore}`;
+      st.title = bondLore;
+      const sx = document.createElement("button");
+      sx.className = "rel-ai-x";
+      sx.textContent = "×";
+      sx.title = "重置双方专属默契";
+      sx.onclick = () => clearSoulField(it.session_id, it.subject, { clear_bond_lore: true });
+      sr.append(st, sx);
+      card.append(sr);
+    }
+    const styleMirror = String(it.style_mirror || "").trim();
+    if (styleMirror) {
+      const sr = document.createElement("div");
+      sr.className = "rel-soul-row";
+      const st = document.createElement("span");
+      st.className = "rel-soul-txt";
+      st.textContent = `≈ 风格共鸣：${styleMirror}`;
+      st.title = styleMirror;
+      const sx = document.createElement("button");
+      sx.className = "rel-ai-x";
+      sx.textContent = "×";
+      sx.title = "重置对话风格镜像";
+      sx.onclick = () => clearSoulField(it.session_id, it.subject, { clear_style_mirror: true });
+      sr.append(st, sx);
+      card.append(sr);
+    }
     card.append(mid, bot);
     list.appendChild(card);
   }
+}
+
+async function clearSoulField(session_id, subject, flags) {
+  try {
+    const res = await fetch("/api/relationships/set", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id, subject, ...(flags || {}) }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.relationships) renderRelModal(d.relationships);
+      poll();
+    }
+  } catch (_) {}
 }
 
 async function refreshRelModal() {

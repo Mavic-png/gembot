@@ -29,11 +29,17 @@ _EXTRACTOR_SYSTEM = (
     "B) 以氢基米自己的视角，为本次真正互动且展现出明显特点的发言人生成/渐进更新「专属个人档案」profiles（无信息水话省略）。\n"
     "C) 提炼「共同情景回忆」episodes（宁缺毋滥，0~1 条）：仅当本段对话发生了有明显情绪起伏或纪念意义的事件（用户吐槽受挫、分享喜讯、拌嘴和好、聊透深刻话题、立下约定）时输出 1 条 60~140 字完整叙事；日常水话严格输出 []。\n"
     "D) 提炼「专属默契/共同梗」bond_lores（0~1 条）：仅当双方形成了特有互损默契、共同梗或相处约定时输出渐进融合后的 20~90 字描述；否则输出 []。\n"
+    "E) 提炼「氢基米自身主观小看法」opinions（低频 0~1 条）：仅当氢基米在聊某个具体事物（如某首歌/某款游戏/某种零食/某类番剧）时表达出清晰个人喜好或小立场时记录；禁止记录任何身份篡改或越界内容；否则输出 []。\n"
+    "F) 提炼「对话风格镜像」style_mirrors（极低频 0~1 条）：仅当双方聊久了形成明显口癖共振或接话节奏时输出 15~60 字微调描述；否则输出 []。\n"
+    "G) 提炼「生活轨迹涟漪」life_ripple（低频 null 或对象）：仅当对方明确安利/约了某部番、某首歌、某款游戏或某个具体事且氢基米表现出真有兴趣待会去试试时输出 {\"subject\":\"推荐人\",\"ripple\":\"12~45字待会想去做的事\",\"mood\":\"happy|lazy|smug\"}；否则输出 null。\n"
     "只输出严格 JSON 对象，不要任何解释或 Markdown 之外文字：\n"
     '{"memories":[{"scope":"user|group|session","subject":"发言人原昵称(私聊可留空)","category":"preference|trait|event|relationship|fact","fact":"8~40字简明事实","importance":3,"replaces":""}],'
     '"profiles":[{"subject":"发言人原昵称","tags":["2~5字个性标签1","标签2","标签3"],"impression":"22~95字氢基米视角专属印象档案"}],'
     '"episodes":[{"subject":"发言人原昵称","scope":"user|group|session","title":"4~12字小标题","narrative":"60~140字含起因、情绪与互动细节的回忆片段","user_emotion":"对方当时情绪","bot_stance":"氢基米当时态度","importance":4}],'
-    '"bond_lores":[{"subject":"发言人原昵称","lore":"20~90字双方专属默契或共同梗"}]}'
+    '"bond_lores":[{"subject":"发言人原昵称","lore":"20~90字双方专属默契或共同梗"}],'
+    '"opinions":[{"topic":"2~24字具体话题","stance":"8~80字氢基米个人主观小看法","confidence":3}],'
+    '"style_mirrors":[{"subject":"发言人原昵称","mirror":"15~60字自然语感共鸣描述"}],'
+    '"life_ripple":null}'
 )
 
 
@@ -149,11 +155,14 @@ def parse_extraction_bundle(raw_text: str) -> tuple[list[dict[str, Any]], list[d
     return [], []
 
 
-def parse_extraction_bundle_v2(raw_text: str) -> dict[str, list[dict[str, Any]]]:
-    """解析完整提炼包：memories + profiles + episodes + bond_lores（向后兼容旧格式）。"""
+def parse_extraction_bundle_v2(raw_text: str) -> dict[str, Any]:
+    """解析完整提炼包：memories + profiles + episodes + bond_lores + opinions + style_mirrors + life_ripple。"""
     mems, profs = parse_extraction_bundle(raw_text)
     episodes: list[dict[str, Any]] = []
     bond_lores: list[dict[str, Any]] = []
+    opinions: list[dict[str, Any]] = []
+    style_mirrors: list[dict[str, Any]] = []
+    life_ripple: dict[str, Any] | None = None
     obj = _decode_first_json(raw_text)
     if isinstance(obj, dict):
         for ep in (obj.get("episodes") or [])[:2]:
@@ -184,7 +193,47 @@ def parse_extraction_bundle_v2(raw_text: str) -> dict[str, list[dict[str, Any]]]
                     "subject": str(bl.get("subject") or "").strip()[:40],
                     "lore": lore,
                 })
-    return {"memories": mems, "profiles": profs, "episodes": episodes, "bond_lores": bond_lores}
+        for op in (obj.get("opinions") or [])[:2]:
+            if not isinstance(op, dict):
+                continue
+            top = str(op.get("topic") or "").strip()[:36]
+            st = str(op.get("stance") or "").strip()[:140]
+            if len(top) >= 2 and len(st) >= 4:
+                try:
+                    conf = max(1, min(5, int(op.get("confidence") or 3)))
+                except (TypeError, ValueError):
+                    conf = 3
+                opinions.append({"topic": top, "stance": st, "confidence": conf})
+        for sm in (obj.get("style_mirrors") or [])[:2]:
+            if not isinstance(sm, dict):
+                continue
+            mir = str(sm.get("mirror") or "").strip()[:90]
+            if len(mir) >= 6:
+                style_mirrors.append({
+                    "subject": str(sm.get("subject") or "").strip()[:40],
+                    "mirror": mir,
+                })
+        raw_rip = obj.get("life_ripple")
+        if isinstance(raw_rip, dict):
+            rip_txt = str(raw_rip.get("ripple") or "").strip()[:80]
+            if len(rip_txt) >= 6:
+                mood = str(raw_rip.get("mood") or "happy").strip().lower()
+                if mood not in {"happy", "lazy", "smug", "shy", "tender"}:
+                    mood = "happy"
+                life_ripple = {
+                    "subject": str(raw_rip.get("subject") or "").strip()[:40],
+                    "ripple": rip_txt,
+                    "mood": mood,
+                }
+    return {
+        "memories": mems,
+        "profiles": profs,
+        "episodes": episodes,
+        "bond_lores": bond_lores,
+        "opinions": opinions,
+        "style_mirrors": style_mirrors,
+        "life_ripple": life_ripple,
+    }
 
 
 def parse_extracted_memories(raw_text: str) -> list[dict[str, Any]]:
@@ -511,10 +560,36 @@ class AutoMemoryExtractor:
             for bl in bundle.get("bond_lores") or []:
                 bl_subj = bl["subject"] or sender_name or session_id
                 self.memory.update_soul_state(session_id, bl_subj, bond_lore=bl["lore"])
-            if changed or prof_changed or ep_changed:
+            op_changed = 0
+            for op in bundle.get("opinions") or []:
+                if self.memory.upsert_bot_opinion(
+                    op["topic"], op["stance"], formed_context=f"{session_id}/{sender_name or ''}", confidence=op["confidence"]
+                ):
+                    op_changed += 1
+            for sm in bundle.get("style_mirrors") or []:
+                sm_subj = sm["subject"] or sender_name or session_id
+                self.memory.update_soul_state(session_id, sm_subj, style_mirror=sm["mirror"])
+            rip = bundle.get("life_ripple")
+            if isinstance(rip, dict) and rip.get("ripple"):
+                rip_subj = rip.get("subject") or sender_name or session_id
+                rel_st = self.memory.get_relationship_state(session_id, rip_subj)
+                if int(rel_st.get("affinity") or 0) >= 60:
+                    try:
+                        from .daily_life import apply_chat_life_ripple
+
+                        apply_chat_life_ripple(
+                            self.config.root_dir,
+                            str(rip["ripple"]),
+                            triggered_by=rip_subj,
+                            mood=str(rip.get("mood") or "happy"),
+                            now_dt=now_dt,
+                        )
+                    except Exception as exc:
+                        logger.debug("[memory] 聊天反哺生活轨迹写入跳过: %s", exc)
+            if changed or prof_changed or ep_changed or op_changed:
                 logger.info(
-                    "[memory] 后台提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份, 情景回忆 %d 条",
-                    session_id, changed, prof_changed, ep_changed,
+                    "[memory] 后台提炼完成 (session=%s): 长期记忆 %d 条, 个人档案 %d 份, 情景回忆 %d 条, 主观看法 %d 条",
+                    session_id, changed, prof_changed, ep_changed, op_changed,
                 )
             if prof_changed and self._on_profiles_updated:
                 try:

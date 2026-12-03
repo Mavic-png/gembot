@@ -242,6 +242,8 @@ class VoicePipeline:
         force_proactive: bool = False,
         user_sent_audio: bool = False,
         mood_tag: str | None = None,
+        user_mood: str = "neutral",
+        affinity: int = 55,
     ) -> bool:
         enabled = self._session_override.get(session_id, bool(conf.get("enabled", False)))
         if not enabled:
@@ -273,6 +275,8 @@ class VoicePipeline:
         prob = self._prob_override if self._prob_override is not None else float(conf.get("probability", 0.38))
         if 0.0 < prob < 0.85 and mood_tag in {"happy", "shy", "angry", "tender"} and 12 <= len(reply_text) <= 58:
             prob = min(0.85, prob * 1.18)
+        if 0.0 < prob < 0.85 and user_mood == "distressed" and int(affinity or 0) >= 65 and 12 <= len(reply_text) <= 75:
+            prob = min(0.85, max(prob * 1.25, 0.55))
         if user_sent_audio:
             prob = max(prob, float(conf.get("mirror_audio_probability", 0.75)))
         hit = random.random() < prob
@@ -356,6 +360,7 @@ class VoicePipeline:
         *,
         rvc_model: str = "",
         rvc_pitch: int | None = None,
+        prosody_plan: dict[str, Any] | None = None,
     ) -> bytes:
         provider = str(conf.get("provider") or "openai_tts").lower()
         url = str(conf.get("tts_url") or "http://127.0.0.1:8137/v1/audio/speech")
@@ -364,8 +369,9 @@ class VoicePipeline:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
+        pp = prosody_plan or {}
         if provider == "voice_gateway":
-            gw_payload = {
+            gw_payload: dict[str, Any] = {
                 "text": text,
                 "instruction": instruction,
                 "voice": str(conf.get("voice") or "dafeiyu"),
@@ -373,13 +379,21 @@ class VoicePipeline:
                 "rvc_enabled": bool(conf.get("rvc_enabled", True)),
                 "rvc_pitch": int(conf.get("rvc_pitch", 0) if rvc_pitch is None else rvc_pitch),
                 "rvc_model": rvc_model,
-                "rvc_rms_mix": float(conf.get("rvc_rms_mix", 0.25)),
-                "rvc_protect": float(conf.get("rvc_protect", 0.45)),
+                "rvc_rms_mix": float(pp.get("rvc_rms_mix", conf.get("rvc_rms_mix", 0.25))),
+                "rvc_protect": float(pp.get("rvc_protect", conf.get("rvc_protect", 0.45))),
                 "rvc_deesser": float(conf.get("rvc_deesser", 0.25)),
                 "rvc_filter_radius": int(conf.get("rvc_filter_radius", 1)),
                 "convert_to_mp3": bool(conf.get("convert_to_mp3", True)),
+                "mood": str(pp.get("emotion_key") or ""),
+                "speed": float(pp.get("speed", 1.0)),
+                "pause_scale": float(pp.get("pause_scale", 1.0)),
+                "volume_gain": float(pp.get("volume_gain", 1.0)),
             }
-            if conf.get("breeze_cfg_scale") is not None:
+            if pp.get("rvc_index_rate") is not None:
+                gw_payload["rvc_index_rate"] = float(pp["rvc_index_rate"])
+            if pp.get("cfg_scale") is not None:
+                gw_payload["cfg_scale"] = float(pp["cfg_scale"])
+            elif conf.get("breeze_cfg_scale") is not None:
                 gw_payload["cfg_scale"] = float(conf["breeze_cfg_scale"])
             async with httpx.AsyncClient(timeout=150.0, trust_env=False) as client:
                 resp = await client.post(url, json=gw_payload, headers=headers)
@@ -498,7 +512,11 @@ class VoicePipeline:
         mood_tag: str | None = None,
         user_sent_audio: bool = False,
         force_proactive: bool = False,
+        user_mood: str = "neutral",
+        affinity: int = 55,
     ) -> Path | None:
+        from .prosody import apply_pcm_prosody, plan_voice_emotion, shape_text_for_natural_prosody
+
         conf = self._effective_voice_conf(self.config.load_voice_config())
         requested_timbre = self.detect_timbre_request(user_text, conf)
         if requested_timbre:
@@ -517,26 +535,39 @@ class VoicePipeline:
             force_proactive=force_proactive,
             user_sent_audio=user_sent_audio,
             mood_tag=mood_tag,
+            user_mood=user_mood,
+            affinity=affinity,
         ):
             return None
 
+        now_h = datetime.datetime.now().hour
+        prosody_plan = plan_voice_emotion(
+            mood_tag,
+            user_mood=user_mood,
+            affinity=affinity,
+            deep_night=(now_h >= 23 or now_h < 6),
+            conf=conf,
+        )
+        eff_mood = "tender" if user_mood == "distressed" else mood_tag
         timbre_name = self.get_session_timbre(session_id, conf)
         profiles = conf.get("timbre_profiles") or {}
         profile = profiles.get(timbre_name) if isinstance(profiles.get(timbre_name), dict) else {}
         rvc_model = str(profile.get("rvc_model") or (timbre_name if timbre_name and not profile else "")).strip()
-        rvc_pitch = int(profile.get("pitch", conf.get("rvc_pitch", 0)))
+        rvc_pitch = int(profile.get("pitch", conf.get("rvc_pitch", 0))) + int(prosody_plan.get("pitch_delta") or 0)
         preferred_tone = str(profile.get("tone") or "") if (requested_timbre or timbre_name != conf.get("default_timbre")) else ""
         instruction = self.pick_tone_instruction(
-            mood_tag, conf, preferred_tone=preferred_tone, force_preferred=bool(requested_timbre)
+            eff_mood, conf, preferred_tone=preferred_tone, force_preferred=bool(requested_timbre)
         )
         provider = str(conf.get("provider") or "openai_tts").lower()
+        shaped_spoken = shape_text_for_natural_prosody(spoken, mood=eff_mood)
         logger.info(
-            "[voice] 开始合成语音 (provider=%s, 音色=%s, 情绪=%s, 字数=%d)",
-            provider, timbre_name or "默认", mood_tag or (preferred_tone or "默认"), len(spoken),
+            "[voice] 开始合成语音 (provider=%s, 音色=%s, 情绪=%s, 语速=%.2f, 字数=%d)",
+            provider, timbre_name or "默认", eff_mood or (preferred_tone or "默认"),
+            float(prosody_plan.get("speed", 1.0)), len(shaped_spoken),
         )
         try:
             raw_audio = await self._call_tts(
-                spoken, instruction, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch
+                shaped_spoken, instruction, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch, prosody_plan=prosody_plan
             )
             out_dir = self.config.resolve_path(conf.get("output_dir") or "data/voice_out")
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -545,8 +576,17 @@ class VoicePipeline:
                 out_path = out_dir / f"voice_{uuid.uuid4().hex[:10]}{ext}"
                 out_path.write_bytes(raw_audio)
             else:
+                raw_audio = apply_pcm_prosody(
+                    raw_audio,
+                    speed=float(prosody_plan.get("speed", 1.0)),
+                    pause_scale=float(prosody_plan.get("pause_scale", 1.0)),
+                    volume_gain=1.0,
+                )
                 final_audio = await self._call_rvc(
                     raw_audio, conf, rvc_model=rvc_model, rvc_pitch=rvc_pitch
+                )
+                final_audio = apply_pcm_prosody(
+                    final_audio, speed=1.0, pause_scale=1.0, volume_gain=float(prosody_plan.get("volume_gain", 1.0))
                 )
                 wav_path = out_dir / f"voice_{uuid.uuid4().hex[:10]}.wav"
                 wav_path.write_bytes(final_audio)

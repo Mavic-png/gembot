@@ -1070,48 +1070,52 @@ def get_relationships_snapshot(root: Path = ROOT_DIR) -> dict:
         try:
             obj = json.loads(cache_p.read_text(encoding="utf-8"))
             if isinstance(obj, dict) and isinstance(obj.get("items"), list) and obj["items"]:
+                if not isinstance(obj.get("persona_growth"), dict):
+                    obj["persona_growth"] = {"opinions": [], "hobbies": []}
+                if not obj["persona_growth"].get("hobbies"):
+                    try:
+                        from bot.daily_life import get_ongoing_hobbies
+
+                        obj["persona_growth"]["hobbies"] = get_ongoing_hobbies(root)
+                    except Exception:
+                        pass
                 return obj
         except Exception:
             pass
     db_p = _resolve_memory_db_path(root)
     if db_p.is_file():
         try:
-            import sqlite3
             import time as _t
+            from bot.daily_life import get_ongoing_hobbies
+            from bot.memory import MemoryStore
+            from bot.soul import compute_relationship_stage
 
-            uri = f"file:{db_p.as_posix()}?mode=ro"
-            with sqlite3.connect(uri, uri=True, timeout=0.6) as conn:
-                conn.row_factory = sqlite3.Row
-                rows = conn.execute(
-                    "SELECT session_id, subject, affinity, anger, mood, last_event, updated_at "
-                    "FROM relationship_state ORDER BY affinity DESC, updated_at DESC LIMIT 80"
-                ).fetchall()
-            now = _t.time()
-            items = []
-            for row in rows:
-                upd = float(row["updated_at"] or now)
-                dec = max(0.0, round(float(row["anger"] or 0.0) - max(0.0, (now - upd) / 3600.0) * 2.0, 2))
-                aff = int(row["affinity"] or 55)
-                lbl = (
-                    "极度偏爱/嘴硬心软" if aff >= 80 else
-                    "熟络信任/关系很铁" if aff >= 65 else
-                    "普通熟人/轻松拌嘴" if aff >= 45 else
-                    "略带嫌弃/有点冷淡" if aff >= 25 else "拉黑边缘/懒得搭理"
-                )
-                items.append({
-                    "session_id": str(row["session_id"] or ""),
-                    "subject": str(row["subject"] or ""),
-                    "affinity": aff,
-                    "anger": dec,
-                    "mood": str(row["mood"] or "neutral"),
-                    "last_event": str(row["last_event"] or ""),
-                    "label": lbl,
-                    "updated_at": upd,
-                })
-            return {"items": items, "updated_at": now, "source": "local"}
+            ms = MemoryStore(db_p)
+            items = ms.list_all_relationships()
+            for it in items:
+                sid_i = str(it.get("session_id") or "")
+                subj_i = str(it.get("subject") or "")
+                aff_i = int(it.get("affinity") or 55)
+                turns_i = int(it.get("total_turns") or 0)
+                ep_cnt = ms.count_episodic_memories(sid_i, subj_i if sid_i != subj_i else "")
+                leg_cnt = ms.count_session_history(sid_i) if (aff_i >= 75 and turns_i < 10) else 0
+                st_code, st_lbl = compute_relationship_stage(aff_i, turns_i, ep_cnt, legacy_history_count=leg_cnt)
+                it["stage"] = st_code
+                it["stage_label"] = st_lbl
+                if leg_cnt > turns_i:
+                    it["total_turns"] = leg_cnt
+            return {
+                "items": items,
+                "persona_growth": {
+                    "opinions": ms.list_bot_opinions(limit=12),
+                    "hobbies": get_ongoing_hobbies(root),
+                },
+                "updated_at": _t.time(),
+                "source": "local",
+            }
         except Exception:
             pass
-    return {"items": [], "updated_at": 0, "source": ""}
+    return {"items": [], "persona_growth": {"opinions": [], "hobbies": []}, "updated_at": 0, "source": ""}
 
 
 def set_relationship_override(
@@ -1121,9 +1125,11 @@ def set_relationship_override(
     *,
     anger: float | None = None,
     clear_ai_profile: bool = False,
+    clear_bond_lore: bool = False,
+    clear_style_mirror: bool = False,
     root: Path = ROOT_DIR,
 ) -> tuple[bool, str, dict]:
-    """调整指定用户好感度或清除 AI 自动印象档案（同步至宿主机网关队列待虚拟机 5 秒内落库）。"""
+    """调整指定用户好感度或清除 AI 自动印象/默契/风格镜像（同步至宿主机网关队列待虚拟机 5 秒内落库）。"""
     import sys as _sys
 
     if str(root) not in _sys.path:
@@ -1143,7 +1149,10 @@ def set_relationship_override(
         body = json.dumps(
             {
                 "session_id": sid, "subject": subj,
-                "affinity": aff, "anger": anger, "clear_ai_profile": bool(clear_ai_profile),
+                "affinity": aff, "anger": anger,
+                "clear_ai_profile": bool(clear_ai_profile),
+                "clear_bond_lore": bool(clear_bond_lore),
+                "clear_style_mirror": bool(clear_style_mirror),
             },
             ensure_ascii=False,
         ).encode("utf-8")
@@ -1162,7 +1171,13 @@ def set_relationship_override(
     if snap is None:
         from bot.voice.gateway import queue_relationship_edit
 
-        snap = queue_relationship_edit(sid, subj, aff, anger=anger, clear_ai_profile=clear_ai_profile, root=root)
+        snap = queue_relationship_edit(
+            sid, subj, aff, anger=anger,
+            clear_ai_profile=clear_ai_profile,
+            clear_bond_lore=clear_bond_lore,
+            clear_style_mirror=clear_style_mirror,
+            root=root,
+        )
     db_p = _resolve_memory_db_path(root)
     if db_p.is_file():
         try:
@@ -1171,10 +1186,18 @@ def set_relationship_override(
             ms = MemoryStore(db_p)
             if clear_ai_profile:
                 ms.clear_user_ai_profile(sid, subj)
+            if clear_bond_lore or clear_style_mirror:
+                ms.update_soul_state(
+                    sid, subj,
+                    bond_lore=("" if clear_bond_lore else None),
+                    style_mirror=("" if clear_style_mirror else None),
+                )
             if aff is not None:
                 ms.set_relationship_affinity(sid, subj, aff, anger=anger)
         except Exception:
             pass
+    if (clear_bond_lore or clear_style_mirror) and aff is None and not clear_ai_profile:
+        return True, f"已重置「{subj}」的默契/风格镜像记录", snap
     if clear_ai_profile and aff is None:
         return True, f"已清除「{subj}」的氢基米印象档案（下次聊天会重新了解 ta）", snap
     return True, f"已将「{subj}」的好感度调整为 {aff}/100（5 秒内自动同步到虚拟机）", snap

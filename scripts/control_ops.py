@@ -494,6 +494,8 @@ def _has_matching_index(pth_file: Path) -> bool:
 
 
 def _scan_rvc_catalog(root: Path = ROOT_DIR, *, force: bool = False) -> list[dict[str, object]]:
+    import time
+
     global _RVC_CAT_CACHE
     now = time.time()
     if not force and (now - _RVC_CAT_CACHE[0]) < 30.0 and _RVC_CAT_CACHE[1]:

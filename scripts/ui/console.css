@@ -240,19 +240,6 @@ html, body {
 .panel-sub { font-size: 10.5px; color: var(--muted-2); font-family: Consolas, "Microsoft YaHei UI", monospace; }
 .panel-div { height: 1px; background: var(--divider); margin: 9px 0; }
 
-.model-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.chip {
-  height: 30px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--border-soft);
-  background: rgba(12, 14, 34, 0.54); color: var(--text); font-size: 11.5px; font-weight: 600;
-  cursor: pointer; text-align: center; transition: all 0.15s ease;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.chip:hover { border-color: var(--border-bright); background: rgba(124, 108, 255, 0.18); color: #fff; }
-.chip.active, .chip.ds-active {
-  background: linear-gradient(135deg, rgba(124, 108, 255, 0.30), rgba(76, 168, 255, 0.24));
-  border-color: rgba(162, 168, 255, 0.62); color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
 .panel-head-r { display: flex; align-items: center; gap: 7px; }
 .mini-cfg {
   padding: 2px 8px; border-radius: 7px; font-size: 10.5px; font-weight: 600; cursor: pointer;
@@ -296,8 +283,9 @@ html, body {
 .seg-btn.active.mode-on { background: rgba(52, 211, 153, 0.18); border-color: rgba(52, 211, 153, 0.42); color: #a7f3d0; }
 .seg-btn.active.mode-off { background: rgba(245, 158, 11, 0.18); border-color: rgba(251, 191, 36, 0.42); color: #fde68a; }
 .seg-btn.active.mode-ultra { background: linear-gradient(135deg, rgba(168, 85, 247, 0.28), rgba(56, 189, 248, 0.24)); border-color: rgba(192, 132, 252, 0.56); color: #f3e8ff; }
+.seg-btn.active.mode-smart { background: rgba(56, 189, 248, 0.20); border-color: rgba(125, 211, 252, 0.48); color: #bae6fd; }
+.seg-btn.active.mode-free { background: linear-gradient(135deg, rgba(244, 114, 182, 0.24), rgba(168, 85, 247, 0.24)); border-color: rgba(244, 114, 182, 0.50); color: #fbcfe8; }
 
-.timbre-wrap { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .dd-wrap { position: relative; }
 .dd-trigger {
   width: 100%; height: 32px; padding: 0 11px; border-radius: 9px;
@@ -421,15 +409,6 @@ html, body {
 }
 .tog-btn.on .td { background: #7dd3fc; box-shadow: 0 0 7px rgba(125, 211, 252, 0.7); }
 
-.mini-cfg.pink {
-  border-color: rgba(244, 114, 182, 0.45); color: #f9a8d4; background: rgba(190, 24, 93, 0.16);
-}
-.mini-cfg.pink:hover { background: rgba(236, 72, 153, 0.30); color: #fff; border-style: solid; }
-.mini-cfg.cyan {
-  border-color: rgba(56, 189, 248, 0.48); color: #7dd3fc; background: rgba(14, 116, 144, 0.18);
-}
-.mini-cfg.cyan:hover { background: rgba(56, 189, 248, 0.30); color: #fff; border-style: solid; }
-.mini-cfg.off-dim { opacity: 0.52; border-color: var(--border); color: var(--muted); background: rgba(15, 18, 40, 0.4); }
 .mini-cfg:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .log-tabs { display: inline-flex; gap: 4px; align-items: center; }
@@ -652,7 +631,7 @@ html, body {
 .bili-share-row input[type="text"] {
   flex: 1; min-width: 0; padding: 6px 9px; border-radius: 8px;
   background: rgba(7, 9, 22, 0.82); border: 1px solid var(--border);
-  color: #f1f5f9; font-size: 11.5px; outline: none;
+  color: #f1f5f9; font-size: 11.5px; outline: none; margin-bottom: 0 !important;
 }
 .bili-share-row input[type="text"]:focus { border-color: rgba(56, 189, 248, 0.65); }
 .bili-share-row .m-btn { padding: 6px 8px; font-size: 11px; }
@@ -740,7 +719,7 @@ html, body {
 .log-dim { color: var(--muted); }
 
 .modal-mask {
-  position: fixed; inset: 0; z-index: 20; border-radius: 20px;
+  position: fixed; inset: 0; z-index: 200; border-radius: 20px;
   background: rgba(5, 7, 18, 0.68); backdrop-filter: blur(10px);
   display: none; place-items: center; cursor: grab;
 }

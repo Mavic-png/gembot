@@ -269,22 +269,26 @@ function renderAudioJob(job) {
   }
 }
 
+function stopReplayAudio() {
+  if (!replayAudioObj) return;
+  try { replayAudioObj.pause(); } catch (_) {}
+  replayAudioObj = null;
+  const btn = $("btnAudioReplay");
+  if (btn) btn.textContent = "▶ 回听";
+}
+
 $("btnAudioReplay").onclick = () => {
   const btn = $("btnAudioReplay");
   if (replayAudioObj) {
-    try { replayAudioObj.pause(); } catch (_) {}
-    replayAudioObj = null;
-    btn.textContent = "▶ 回听";
+    stopReplayAudio();
     return;
   }
+  stopPreviewAudio();
   const au = new Audio(`/api/last_audio?t=${Date.now()}`);
   replayAudioObj = au;
   btn.textContent = "■ 停止";
   const done = () => {
-    if (replayAudioObj === au) {
-      replayAudioObj = null;
-      btn.textContent = "▶ 回听";
-    }
+    if (replayAudioObj === au) stopReplayAudio();
   };
   au.onended = done;
   au.onerror = done;
@@ -494,7 +498,6 @@ function toggleDropdown(wrapId) {
 $("btnModelDd").onclick = (e) => { e.stopPropagation(); toggleDropdown("modelDdWrap"); };
 $("btnTimbreDd").onclick = (e) => { e.stopPropagation(); toggleDropdown("timbreDdWrap"); };
 document.addEventListener("click", () => closeAllDropdowns());
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAllDropdowns(); });
 
 document.querySelectorAll("#modelDdMenu .dd-opt[data-fam]").forEach((btn) => {
   btn.onclick = (e) => {
@@ -592,7 +595,20 @@ $("btnVmGui").onclick = () => runAction("open_vm", "打开虚拟机画面", fals
 $("btnOpenDir").onclick = () => fetch("/api/open_dir", { method: "POST" });
 $("btnOpenLogs").onclick = () => fetch("/api/open_logs", { method: "POST" });
 $("btnPersona").onclick = () => fetch("/api/open_persona", { method: "POST" });
-$("btnSyncVm").onclick = async () => { await fetch("/api/sync_vm", { method: "POST" }); poll(); };
+let syncVmBusy = false;
+$("btnSyncVm").onclick = async () => {
+  if (syncVmBusy) return;
+  const btn = $("btnSyncVm");
+  syncVmBusy = true;
+  btn.disabled = true;
+  try {
+    await fetch("/api/sync_vm", { method: "POST" });
+    poll();
+  } catch (_) {
+  } finally {
+    setTimeout(() => { syncVmBusy = false; btn.disabled = false; }, 1800);
+  }
+};
 
 for (const id of ["segAuto", "segOn", "segOff"]) {
   $(id).onclick = () => switchAudio($(id).dataset.mode);
@@ -638,6 +654,7 @@ document.addEventListener("keydown", (e) => {
     else $("grpModal").classList.remove("show");
   }
   else if ($("pwdModal").classList.contains("show")) closeModal({ mode: "cancel" });
+  else if (document.querySelector(".dd-wrap.open")) closeAllDropdowns();
 });
 
 poll();
@@ -693,14 +710,30 @@ setInterval(() => { if (activeLogTab === "gw") fetchGatewayLog(); }, 2200);
 
 // === 音色试听 ===
 let previewAudio = null;
+let previewAudioUrl = null;
+function stopPreviewAudio() {
+  if (!previewAudio && !previewAudioUrl) return;
+  if (previewAudio) {
+    try { previewAudio.pause(); } catch (_) {}
+    previewAudio = null;
+  }
+  if (previewAudioUrl) {
+    try { URL.revokeObjectURL(previewAudioUrl); } catch (_) {}
+    previewAudioUrl = null;
+  }
+  const btn = $("btnPreviewVoice");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "▶ 试听";
+  }
+}
 $("btnPreviewVoice").onclick = async () => {
   const btn = $("btnPreviewVoice");
   if (previewAudio && !previewAudio.paused) {
-    previewAudio.pause();
-    previewAudio = null;
-    btn.textContent = "▶ 试听";
+    stopPreviewAudio();
     return;
   }
+  stopReplayAudio();
   const timbre = (lastStatus && lastStatus.timbre) || "温柔";
   btn.disabled = true;
   btn.textContent = "◌ 合成中";
@@ -712,12 +745,19 @@ $("btnPreviewVoice").onclick = async () => {
     });
     if (!res.ok) { poll(); return; }
     const blob = await res.blob();
+    stopReplayAudio();
     const url = URL.createObjectURL(blob);
-    previewAudio = new Audio(url);
+    const au = new Audio(url);
+    previewAudio = au;
+    previewAudioUrl = url;
     btn.disabled = false;
     btn.textContent = "■ 停止";
-    previewAudio.onended = () => { URL.revokeObjectURL(url); previewAudio = null; btn.textContent = "▶ 试听"; };
-    previewAudio.play();
+    const done = () => {
+      if (previewAudio === au) stopPreviewAudio();
+    };
+    au.onended = done;
+    au.onerror = done;
+    au.play().catch(done);
   } catch (_) {
     poll();
   } finally {

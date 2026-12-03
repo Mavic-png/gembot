@@ -41,6 +41,7 @@ from .hot_surf import pick_rich_hot_gossip
 from .life_cards import (
     render_code_terminal_card,
     render_gossip_card,
+    render_life_note_card,
     render_music_share_card,
     render_val_match_card,
 )
@@ -388,6 +389,8 @@ class BotApp:
                         else "这会儿嗓子有点哑唱不动了，晚点再唱给你听吧"
                     )
                     await self.channel.send_text(msg.session_id, offline_msg)
+                elif "暂未搜到" in (err or ""):
+                    await self.channel.send_text(msg.session_id, f"嘶，刚才没找到合适的《{query or '这首'}》高潮伴奏，换首歌点试试？")
                 elif err_low.startswith("http_5") or any(
                     k in err_low
                     for k in (
@@ -1546,8 +1549,6 @@ class BotApp:
 
     def _maybe_render_life_card(self, beat: dict) -> Path | None:
         ck = str((beat or {}).get("card_kind") or "").strip().lower()
-        if ck not in {"val", "code", "music"}:
-            return None
         out_dir = self.config.resolve_path("data/life_cards")
         if ck == "val":
             return render_val_match_card(beat, out_dir)
@@ -1560,10 +1561,18 @@ class BotApp:
                 else ["$ python tool.py", "Traceback (most recent call last):", "SyntaxError: invalid syntax at line 42"]
             )
             return render_code_terminal_card(str(beat.get("arc_topic") or "kimi — terminal"), lines, is_fixed, out_dir)
-        return render_music_share_card(
-            str(beat.get("arc_topic") or "深夜单曲循环"),
-            "氢基米耳机电台",
-            str(beat.get("text") or "单曲循环中")[:26],
+        if ck == "music":
+            return render_music_share_card(
+                str(beat.get("arc_topic") or "深夜单曲循环"),
+                "氢基米耳机电台",
+                str(beat.get("text") or "单曲循环中")[:26],
+                out_dir,
+            )
+        return render_life_note_card(
+            str(beat.get("label") or "此刻"),
+            str(beat.get("arc_topic") or "今日碎片"),
+            str(beat.get("text") or ""),
+            str(beat.get("mood") or "happy"),
             out_dir,
         )
 
@@ -1613,8 +1622,8 @@ class BotApp:
         )
         target_user = str(impulse.get("target_user") or "").strip() if is_group else ""
         sys_p = (
-            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人损友，自称“我”）。你刷 B 站时碰巧刷到一条和对方平时兴趣相关的视频，顺手发过来。\n"
-            "写 1~2 句极其自然、带一点挂念感的简短安利/吐槽（18~45字），不要复读完整标题，不要自己加 @ 或网址。"
+            "[UTILITY_TASK]\n你是氢基米（俏皮随和的活人损友，自称“我”）。你刷 B 站时碰巧刷到一条很对对方胃口的视频，顺手发过来。\n"
+            "写 1~2 句极其自然的简短安利/吐槽（18~45字），严禁把系统给的兴趣词加引号生硬念出来穿帮，不要复读完整标题，不要自己加 @ 或网址。"
         )
         reaction = ""
         try:
@@ -1623,7 +1632,7 @@ class BotApp:
                 history=[],
                 user_message=ChatMessage(
                     role="user",
-                    content=f"对方兴趣词：{kw}\n视频标题：{chosen.get('title')}\nUP主：{chosen.get('owner')}",
+                    content=f"参考方向：{kw}\n视频标题：{chosen.get('title')}\nUP主：{chosen.get('owner')}",
                     session_id=session_id,
                 ),
             )
@@ -1631,7 +1640,7 @@ class BotApp:
         except Exception:
             pass
         if not reaction:
-            reaction = f"刚摸鱼刷到这个，第一反应就想起你之前聊的「{kw}」哈哈"
+            reaction = "刚摸鱼刷到这期感觉巨对胃口，顺手甩给你看两眼"
         url = str(chosen.get("url") or "").strip()
         segs = split_media_comment_segments(reaction, url)
         if card_path is not None and card_path.is_file():
@@ -1701,6 +1710,13 @@ class BotApp:
             chats = [str(c).strip() for c in (getattr(self.channel, "listen_chats", None) or self.config.wx4_listen_chats or []) if str(c).strip() and str(c).strip() != "文件传输助手"]
             sid = chats[0] if chats else ""
         if not sid:
+            metas = sorted(
+                (m for m in self.memory.list_sessions_meta() if str(m.get("session_id") or "").lower() not in {"local_user", "cli", "__warmup__"}),
+                key=lambda m: float(m.get("last_user_at") or 0.0),
+                reverse=True,
+            )
+            sid = str(metas[0]["session_id"]) if metas else ""
+        if not sid:
             logger.warning("[proactive/test] 未找到可用目标会话")
             return
         is_group = self._is_group_session(sid)
@@ -1718,7 +1734,7 @@ class BotApp:
             imp: dict = {"kind": k, "excuse": excuse}
             if k == "life_arc":
                 beat = get_current_life_beat(self.config.root_dir)
-                imp.update({"beat": beat, "mood": beat.get("mood") or "happy", "meme_cat": beat.get("meme_cat") or ""})
+                imp.update({"beat": beat, "mood": beat.get("mood") or "happy", "meme_cat": beat.get("meme_cat") or "", "force_card": True})
             elif k == "poke_first":
                 beat = get_current_life_beat(self.config.root_dir)
                 imp = {"kind": "life_arc", "poke_first": True, "beat": beat, "excuse": excuse, "mood": beat.get("mood") or "happy", "meme_cat": beat.get("meme_cat") or ""}
@@ -1797,7 +1813,7 @@ class BotApp:
         elif kind == "life_arc" and isinstance(impulse.get("beat"), dict):
             beat = impulse["beat"]
             card_prob = float(self.proactive.load_settings().get("life_card_probability", 0.70))
-            if self.channel.channel_name != "cli" and beat.get("card_kind") and random.random() < card_prob:
+            if self.channel.channel_name != "cli" and (impulse.get("force_card") or random.random() < card_prob):
                 pre_card_path = await asyncio.to_thread(self._maybe_render_life_card, beat)
             meme_tip = "" if pre_card_path else (f"，情绪对得上可在末尾附 `[meme:{beat.get('meme_cat')}]`" if beat.get("meme_cat") else "")
             p_extras.append(

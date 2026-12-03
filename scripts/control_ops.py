@@ -1325,10 +1325,11 @@ def get_proactive_settings(root: Path = ROOT_DIR) -> dict:
         "poke_first_probability": 0.22,
         "voice_share_probability": 0.25,
         "sing_share_probability": 0.08,
-        "idle_min_minutes": 90,
-        "idle_max_minutes": 210,
-        "group_idle_min_minutes": 140,
-        "group_idle_max_minutes": 280,
+        "life_card_probability": 0.70,
+        "idle_min_minutes": 60,
+        "idle_max_minutes": 145,
+        "group_idle_min_minutes": 100,
+        "group_idle_max_minutes": 210,
     }
     if p.is_file():
         try:
@@ -1343,6 +1344,14 @@ def get_proactive_settings(root: Path = ROOT_DIR) -> dict:
     chats = [str(x).strip() for x in vm_chats if str(x).strip() and str(x).strip() != "文件传输助手"] or [
         x.strip() for x in (env.get("WX4_LISTEN_CHATS") or "").split(",") if x.strip() and x.strip() != "文件传输助手"
     ]
+    if not vm_chats:
+        try:
+            for it in (get_relationships_snapshot(root).get("items") or []):
+                sid = str(it.get("session_id") or "").strip()
+                if sid and sid != "文件传输助手" and sid.lower() not in {"local_user", "cli", "__warmup__"} and sid not in chats:
+                    chats.append(sid)
+        except Exception:
+            pass
     cfg["available_sessions"] = chats
     return cfg
 
@@ -1410,6 +1419,7 @@ def render_life_card_preview(kind: str, root: Path = ROOT_DIR) -> tuple[bool, by
     from bot.life_cards import (
         render_code_terminal_card,
         render_gossip_card,
+        render_life_note_card,
         render_music_share_card,
         render_val_match_card,
     )
@@ -1436,6 +1446,14 @@ def render_life_card_preview(kind: str, root: Path = ROOT_DIR) -> tuple[bool, by
             "B站 · 吃瓜热议",
             beat.get("text") or "这波离谱操作直接给评论区看沉默了",
             ["热评1：不是哥们，这都能被翻盘？", "热评2：像极了昨晚空枪的某人"],
+            out_dir,
+        )
+    elif k == "note":
+        card_path = render_life_note_card(
+            str(beat.get("label") or "此刻"),
+            str(beat.get("arc_topic") or "今日碎片"),
+            str(beat.get("text") or "刚伸完懒腰发了会儿呆，耳机里刚好随机到一首老歌"),
+            str(beat.get("mood") or "happy"),
             out_dir,
         )
     else:

@@ -138,8 +138,12 @@ class ProactiveScheduler:
         return imp if now <= exp_ts else None
 
     def _pick_memory_surf_target(self, session_id: str, is_group: bool) -> dict[str, str] | None:
-        """从好友印象标签（优先好感度>=60）或 preference/event 记忆里抽一个具体兴趣词，用于顺着记忆野生安利 B 站视频。"""
+        """从好友具体兴趣词（过滤性格/作息标签）、preference 记忆或常看 UP 中抽取关键词，用于野生安利 B 站视频。"""
         stop = {"喜欢", "经常", "平时", "最近", "群友", "视频", "这个", "那个", "聊天", "熬夜", "摸鱼", "开心", "无聊"}
+        trait_cues = (
+            "党", "狂魔", "冠军", "老哥", "损友", "潜水", "话痨", "嘴硬",
+            "傲娇", "夜猫", "社畜", "水群", "窥屏", "风格", "性格", "大佬", "战神", "大师",
+        )
         cands: list[tuple[int, str, str]] = []
         try:
             for rel in self.memory.list_all_relationships(limit=40):
@@ -149,7 +153,7 @@ class ProactiveScheduler:
                 subj = str(rel.get("subject") or "").strip()
                 for tag in (rel.get("ai_tags") or []):
                     t = str(tag or "").strip()
-                    if 2 <= len(t) <= 10 and t not in stop:
+                    if 2 <= len(t) <= 10 and t not in stop and not any(tc in t for tc in trait_cues):
                         cands.append((aff + 15 if aff >= 60 else aff, t, subj))
         except Exception:
             pass
@@ -163,9 +167,20 @@ class ProactiveScheduler:
                     fact = str(entry.get("fact") or "")
                     subj = str(entry.get("subject") or "").strip()
                     for tok in re.findall(r"[A-Za-z0-9]{3,12}|[\u4e00-\u9fff]{2,5}", fact):
-                        if tok not in stop:
-                            cands.append((55, tok, subj))
+                        if tok not in stop and not any(tc in tok for tc in trait_cues):
+                            cands.append((58, tok, subj))
                             break
+            except Exception:
+                pass
+        if not cands:
+            try:
+                lp = self.config.root_dir / "data" / "bili_learned.json"
+                if lp.is_file():
+                    lraw = json.loads(lp.read_text(encoding="utf-8"))
+                    for up in (lraw.get("ups") or [])[:6]:
+                        u = str(up or "").strip()
+                        if len(u) >= 2:
+                            cands.append((50, u, ""))
             except Exception:
                 pass
         if not cands:
@@ -468,20 +483,26 @@ class ProactiveScheduler:
                 continue
             if self.memory.get_kv(f"afterthought_day:{sid}") == day_str:
                 continue
-            last_user = float(meta["last_user_at"] or 0.0)
-            if last_user <= 0 or not (240.0 <= (ts - last_user) <= 720.0):
-                continue
-            last_user_sec = int(last_user)
-            if roll is None and self._afterthought_checked.get(sid) == last_user_sec:
-                continue
             recent = self.memory.get_recent_messages(sid, max_turns=6)
+            if not recent:
+                continue
+            anchor_ts = float(recent[-1].created_at or 0.0)
+            if anchor_ts <= 0 or not (240.0 <= (ts - anchor_ts) <= 720.0):
+                continue
+            if is_group:
+                grp_recent = self.memory.get_last_chat_activity_ts(sid)
+                if grp_recent > 0 and 0.0 <= (ts - grp_recent) < 90.0:
+                    continue
+            anchor_sec = int(anchor_ts)
+            if roll is None and self._afterthought_checked.get(sid) == anchor_sec:
+                continue
             user_recent_20m = sum(
                 1 for m in recent if m.role == "user" and m.created_at > 0 and (ts - m.created_at) <= 1200.0
             )
             if user_recent_20m < 2:
                 continue
             if roll is None:
-                self._afterthought_checked[sid] = last_user_sec
+                self._afterthought_checked[sid] = anchor_sec
             r = roll if roll is not None else random.random()
             if r < prob:
                 due.append(meta)

@@ -148,7 +148,7 @@ def sign_bili_wbi_params(params: dict[str, Any], *, force_refresh: bool = False)
     mixin = "".join(raw_key[i] for i in _WBI_MIXIN_TAB if i < len(raw_key))[:32]
     clean["wts"] = str(int(time.time()))
     ordered = sorted(clean.items())
-    qs = urllib.parse.urlencode(ordered)
+    qs = urllib.parse.urlencode(ordered, safe="", quote_via=urllib.parse.quote)
     w_rid = hashlib.md5((qs + mixin).encode("utf-8")).hexdigest()
     return f"{qs}&w_rid={w_rid}"
 

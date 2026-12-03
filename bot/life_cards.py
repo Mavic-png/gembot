@@ -235,3 +235,52 @@ def render_gossip_card(
             by += 28
         y += bh + 10
     return _save_and_prune(img, out_dir, "gossip")
+
+
+def render_life_note_card(
+    slot_label: str, topic: str, text: str, mood: str, out_dir: Path
+) -> Path | None:
+    """通用日常状态便签卡（精致暗色圆角便签，展示时段角标、心情色点与日常碎碎念）。"""
+    try:
+        from PIL import Image, ImageDraw
+    except Exception:
+        return None
+    body = (text or "").strip()
+    if not body:
+        return None
+    mood_pal = {
+        "happy": ((56, 189, 248), "元气"),
+        "smug": ((167, 139, 250), "小得意"),
+        "angry": ((251, 113, 133), "炸毛中"),
+        "lazy": ((148, 163, 184), "摸鱼中"),
+        "shy": ((244, 114, 182), "碎碎念"),
+    }
+    accent, mood_zh = mood_pal.get((mood or "happy").strip().lower(), ((167, 139, 250), "日常"))
+    w, pad = 560, 26
+    f_tag = _load_font(17)
+    f_topic = _load_font(23)
+    f_body = _load_font(20)
+    probe = ImageDraw.Draw(Image.new("RGB", (w, 100)))
+    lines = _wrap_px(probe, body, f_body, w - pad * 2 - 20, max_lines=3)
+    h = max(160, 88 + len(lines) * 30 + 28)
+
+    img = Image.new("RGB", (w, h), (20, 22, 36))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((10, 10, w - 10, h - 10), radius=16, fill=(28, 31, 49), outline=(62, 68, 102), width=1)
+    draw.rounded_rectangle((10, 10, 17, h - 10), radius=4, fill=accent)
+
+    tag_txt = f"{(slot_label or '此刻').strip()} · {mood_zh}"
+    tw = int(draw.textlength(tag_txt, font=f_tag)) + 26
+    draw.rounded_rectangle((pad + 6, 24, pad + 6 + tw, 52), radius=10, fill=(39, 43, 68), outline=accent, width=1)
+    draw.ellipse((pad + 15, 34, pad + 23, 42), fill=accent)
+    draw.text((pad + 28, 27), tag_txt, font=f_tag, fill=(235, 240, 255))
+
+    ttl = _wrap_px(draw, (topic or "今日碎片").strip(), f_topic, w - pad * 2 - tw - 24, max_lines=1)[0]
+    draw.text((pad + 18 + tw, 25), ttl, font=f_topic, fill=accent)
+    draw.line((pad + 6, 64, w - pad, 64), fill=(48, 54, 82), width=1)
+
+    y = 78
+    for ln in lines:
+        draw.text((pad + 8, y), ln, font=f_body, fill=(228, 234, 248))
+        y += 30
+    return _save_and_prune(img, out_dir, "note")

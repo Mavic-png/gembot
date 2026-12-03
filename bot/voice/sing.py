@@ -500,12 +500,26 @@ def download_bili_audio_wav44k(bvid: str, ffmpeg_bin: str = "") -> bytes:
     cid = (vdata.get("data") or {}).get("cid")
     if not cid:
         raise RuntimeError(f"无法获取 B 站视频 cid ({bvid})")
-    preq = urllib.request.Request(
+    from ..link_preview import sign_bili_wbi_params
+
+    play_params = {"bvid": bvid, "cid": cid, "fnval": 16, "try_look": 1}
+    wbi_pqs = sign_bili_wbi_params(play_params)
+    pdata: dict[str, Any] = {}
+    for purl in (
+        f"https://api.bilibili.com/x/player/wbi/playurl?{wbi_pqs}",
         f"https://api.bilibili.com/x/player/playurl?bvid={bvid}&cid={cid}&fnval=16&try_look=1",
-        headers=hdr,
-    )
-    with opener.open(preq, timeout=10.0) as resp:
-        pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+    ):
+        try:
+            preq = urllib.request.Request(purl, headers=hdr)
+            with opener.open(preq, timeout=10.0) as resp:
+                cand = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(cand, dict) and ((cand.get("data") or {}).get("dash") or {}).get("audio"):
+                pdata = cand
+                break
+            if not pdata and isinstance(cand, dict):
+                pdata = cand
+        except Exception:
+            continue
     dash = (pdata.get("data") or {}).get("dash") or {}
     auds = dash.get("audio") or []
     urls: list[str] = []

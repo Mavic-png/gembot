@@ -21,3 +21,4 @@ vm_iso/
 *.vmdk
 *.vmem
 *.avif
+docs/review/

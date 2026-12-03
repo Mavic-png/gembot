@@ -721,7 +721,7 @@ document.querySelectorAll(".modal-mask").forEach((mask) => {
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if ($("proactiveModal").classList.contains("show")) $("proactiveModal").classList.remove("show");
-  if ($("biliModal").classList.contains("show")) $("biliModal").classList.remove("show");
+  else if ($("biliModal").classList.contains("show")) $("biliModal").classList.remove("show");
   else if ($("relModal").classList.contains("show")) {
     if ($("relEditBar").style.display !== "none") closeRelRemarkEditor();
     else $("relModal").classList.remove("show");
@@ -1639,7 +1639,7 @@ $("biliKbInput").addEventListener("keydown", (e) => { if (e.key === "Enter") sub
 let proState = {
   enabled: true, allow_groups: true, hot_gossip_enabled: true, memory_surf_enabled: true,
   afterthought_probability: 0.18, poke_first_probability: 0.22,
-  voice_share_probability: 0.25, sing_share_probability: 0.08,
+  voice_share_probability: 0.25, sing_share_probability: 0.08, life_card_probability: 0.70,
 };
 let lifeCardBlobUrl = null;
 
@@ -1675,6 +1675,7 @@ function renderProModal() {
   setSl("slPokeFirst", "valPokeFirst", proState.poke_first_probability);
   setSl("slVoiceShare", "valVoiceShare", proState.voice_share_probability);
   setSl("slSingShare", "valSingShare", proState.sing_share_probability);
+  setSl("slLifeCard", "valLifeCard", proState.life_card_probability);
   if ($("proNavBadge")) {
     $("proNavBadge").classList.toggle("on", !!proState.enabled);
     $("proNavBadge").textContent = proState.enabled ? "三层开" : "已关闭";
@@ -1723,6 +1724,7 @@ $("proTopCloseBtn").onclick = () => $("proactiveModal").classList.remove("show")
   ["slPokeFirst", "valPokeFirst", "poke_first_probability"],
   ["slVoiceShare", "valVoiceShare", "voice_share_probability"],
   ["slSingShare", "valSingShare", "sing_share_probability"],
+  ["slLifeCard", "valLifeCard", "life_card_probability"],
 ].forEach(([slId, valId, key]) => {
   $(slId).oninput = () => {
     const pct = Number($(slId).value) || 0;

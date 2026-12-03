@@ -3576,9 +3576,11 @@ class TestCore(unittest.TestCase):
         old_cache = dict(_BILI_COOKIE_CACHE)
         try:
             _BILI_COOKIE_CACHE.update({"cookie": "buvid3=test", "img_key": "7cd084941338484aae1ad9425b84077c", "sub_key": "4932caff0ff746eab6f01bf08b70ac45", "ts": 9999999999.0})
-            qs = sign_bili_wbi_params({"search_type": "video", "keyword": "九万字"})
+            qs = sign_bili_wbi_params({"search_type": "video", "keyword": "黄诗扶 九万字"})
             self.assertIn("wts=", qs)
             self.assertIn("w_rid=", qs)
+            self.assertIn("%20", qs)
+            self.assertNotIn("+", qs)
         finally:
             _BILI_COOKIE_CACHE.clear()
             _BILI_COOKIE_CACHE.update(old_cache)
@@ -3618,6 +3620,12 @@ class TestCore(unittest.TestCase):
             self.assertIsNotNone(app.proactive.peek_deferred_impulse("u_hi"))
             self.assertIsNotNone(app.proactive.pop_deferred_impulse("u_hi"))
             self.assertIsNone(app.proactive.peek_deferred_impulse("u_hi"))
+
+            # 性格类标签被 memory_surf 过滤，只取具体兴趣词
+            app.memory.upsert_user_ai_profile("g_flt", "阿强", "话痨嘴硬损友", tags=["熬夜党", "话痨", "嘴硬", "显卡"])
+            ms_flt = app.proactive._pick_memory_surf_target("g_flt", True)
+            self.assertIsNotNone(ms_flt)
+            self.assertEqual(ms_flt["keyword"], "显卡")
             asyncio.run(app.stop())
 
 

@@ -37,7 +37,7 @@ _FOLLOWUP_PLACEHOLDERS = frozenset({
     "[发送了一张图片]", "[发送了一个表情包]", "[发送了一条语音消息]", "[发送了一段视频]",
 })
 _GROUP_HOT_TOGGLE_CMDS = frozenset({"/要炸就炸的暴力点", "/回家睡觉", "/智能模式"})
-_BOT_WAKE_ALIASES = ("氢基米", "基米", "米米", "氢氢", "氢大小姐", "hydrogen")
+_BOT_WAKE_ALIASES = ("氢基米", "基米", "米米", "氢氢", "氢大小姐", "hydrogen", "neon")
 _GROUP_ACTIVE_WINDOW_SEC = 150.0
 _TRIVIAL_ACK_WORDS = frozenset({
     "嗯", "嗯嗯", "哦", "哦哦", "行", "好的", "好", "ok", "okay", "收到", "1", "6",
@@ -83,15 +83,56 @@ def _has_other_at(text: str) -> bool:
     return False
 
 
-def _mentions_bot_alias(text: str, self_name: str = "") -> bool:
-    """检查群消息是否点名喊了机器人昵称或常见别名。"""
+def _matches_name_token(low_text: str, name: str) -> bool:
+    """判断小写文本中是否包含机器人名称；纯 ASCII 词加字母数字边界避免英文单词误触。"""
+    sn = (name or "").strip().lower()
+    if len(sn) < 2 or not low_text:
+        return False
+    if sn.isascii() and sn.replace("_", "").isalnum():
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(sn)}(?![a-z0-9])", low_text))
+    return sn in low_text
+
+
+def _mentions_bot_alias(
+    text: str, self_name: str = "", extra_self_names: tuple[str, ...] | list[str] | set[str] = ()
+) -> bool:
+    """检查群消息是否点名喊了机器人昵称、群昵称或常见别名。"""
     low = (text or "").lower()
     if not low:
         return False
-    if any(alias in low for alias in _BOT_WAKE_ALIASES):
-        return True
-    sn = (self_name or "").strip().lower()
-    return len(sn) >= 2 and sn in low
+    for cand in (*_BOT_WAKE_ALIASES, self_name, *extra_self_names):
+        if _matches_name_token(low, cand):
+            return True
+    return False
+
+
+def _strip_self_mentions(text: str, names: list[str]) -> tuple[bool, str]:
+    """大小写不敏感地识别并剥离 @机器人（兼容 env 昵称、微信实时昵称、群昵称与内置别名）。"""
+    if not text or "@" not in text or not names:
+        return False, text
+    cleaned = text
+    mentioned = False
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw_n in names:
+        n = (raw_n or "").strip()
+        if not n or n.lower() in seen:
+            continue
+        seen.add(n.lower())
+        ordered.append(n)
+    ordered.sort(key=len, reverse=True)
+    for n in ordered:
+        is_ascii_tail = n[-1].isascii() and (n[-1].isalnum() or n[-1] == "_")
+        pat = (
+            rf"@{re.escape(n)}(?:[\u2005\u00a0\s]+|(?![a-zA-Z0-9_]))"
+            if is_ascii_tail
+            else rf"@{re.escape(n)}[\u2005\u00a0\s]*"
+        )
+        new_txt, count = re.subn(pat, "", cleaned, flags=re.IGNORECASE)
+        if count > 0:
+            mentioned = True
+            cleaned = new_txt
+    return mentioned, cleaned.strip()
 
 
 def _is_trivial_ack(text: str) -> bool:
@@ -180,13 +221,22 @@ def extract_quote_media_ref(raw_content: str) -> dict[str, str]:
 
 
 def parse_quote_and_card(
-    msg: Any, raw_content: str, *, self_name: str = "", self_wxid: str = ""
+    msg: Any,
+    raw_content: str,
+    *,
+    self_name: str = "",
+    self_wxid: str = "",
+    extra_self_names: tuple[str, ...] | list[str] | set[str] = (),
 ) -> tuple[str, str, bool]:
     """解析微信 4.x 引用消息（DB XML / UIA QuoteMessage）与分享卡片/视频号摘要。
     返回 (清洗后的正文, 引用摘要文本, 是否在引用回复机器人自己)。
     """
     text = _GROUP_PREFIX_RE.sub("", raw_content or "").strip()
-    self_names = {n.strip().lower() for n in (self_name, self_wxid) if n and n.strip()}
+    self_names = {
+        n.strip().lower()
+        for n in (self_name, self_wxid, *extra_self_names)
+        if n and n.strip()
+    }
 
     def _is_self_ref(author: str, usr: str = "") -> bool:
         if not self_names:
@@ -405,6 +455,8 @@ class WX4DesktopChannel(BaseChannel):
         self._backend_name = ""
         self._wx: Any = None
         self._self_wxid: str = ""
+        self._extra_self_names: set[str] = set()
+        self._group_self_names: dict[str, tuple[float, set[str]]] = {}
         self._media_downloader: Any = None
         self._incoming_img_dir = config.resolve_path("data/incoming_images")
         self._incoming_img_dir.mkdir(parents=True, exist_ok=True)
@@ -537,7 +589,8 @@ class WX4DesktopChannel(BaseChannel):
                 return None
             m_act = _RECALL_ACTOR_RE.match(plain)
             actor = (m_act.group(1) if m_act else "").strip(' "\'“”「」') or "某人"
-            if self.self_name and actor.lower() == self.self_name.lower():
+            self_lows = {n.lower() for n in self._get_self_names(chat_name)}
+            if actor.lower() in self_lows:
                 return None
             svrid = _xml_tag(raw, "newmsgid").strip()
             orig = ""
@@ -573,9 +626,10 @@ class WX4DesktopChannel(BaseChannel):
                 return None
             actor = m_pat.group(1).strip(' "\'“”「」')
             target = m_pat.group(2).strip(' "\'“”「」')
-            self_low = (self.self_name or "").strip().lower()
-            hit_self = target in {"我", "自己"} or (self_low and self_low in target.lower())
-            if not hit_self or (self_low and actor.lower() == self_low):
+            self_lows = {n.lower() for n in self._get_self_names(chat_name)}
+            t_low = target.lower()
+            hit_self = target in {"我", "自己"} or any(sl and sl in t_low for sl in self_lows)
+            if not hit_self or (actor.lower() in self_lows):
                 return None
             if now - self._pat_last_at.get(chat_name, 0.0) < 20.0:
                 return None
@@ -791,15 +845,30 @@ class WX4DesktopChannel(BaseChannel):
             try:
                 self._wx = mod.WeChat()
                 self._backend_name = mod_name
-                if not self.self_name and getattr(self._wx, "nickname", ""):
-                    self.self_name = str(self._wx.nickname).strip()
+                live_nick = str(getattr(self._wx, "nickname", "") or "").strip()
+                if live_nick:
+                    if not self.self_name:
+                        self.self_name = live_nick
+                    elif live_nick.lower() != self.self_name.lower():
+                        self._extra_self_names.add(live_nick)
                 db = getattr(self._wx, "_db", None)
                 if db is not None and hasattr(db, "get_self_info"):
                     try:
-                        self._self_wxid = str((db.get_self_info() or {}).get("username") or "").strip()
+                        info = db.get_self_info() or {}
+                        self._self_wxid = str(info.get("username") or "").strip()
+                        db_nick = str(info.get("nick_name") or info.get("nickname") or "").strip()
+                        if db_nick:
+                            if not self.self_name:
+                                self.self_name = db_nick
+                            elif db_nick.lower() != self.self_name.lower():
+                                self._extra_self_names.add(db_nick)
                     except Exception:
                         pass
-                logger.info("[wx4] 已连接 PC 微信桌面驱动: %s (当前账号=%s)", mod_name, self.self_name or "未知")
+                logger.info(
+                    "[wx4] 已连接 PC 微信桌面驱动: %s (识别昵称=%s)",
+                    mod_name,
+                    "/".join(self._get_self_names()) or "未知",
+                )
                 return
             except Exception as exc:
                 errors.append(f"{mod_name}.WeChat() 初始化失败: {exc}")
@@ -821,6 +890,51 @@ class WX4DesktopChannel(BaseChannel):
             "请确认：1) 已安装 pip install wechatauto-replica；2) PC 微信 4.1.12+ 已登录且窗口可见。"
         )
 
+    def _refresh_group_self_names(self, chat_name: str, chat: Any) -> None:
+        """定期从当前群成员表拉取机器人自己的群昵称（如改群名片为 Neon），兼容热改名。"""
+        if not chat_name or not self._self_wxid or not hasattr(chat, "GetGroupMembers"):
+            return
+        now = time.time()
+        cached = self._group_self_names.get(chat_name)
+        if cached and (now - cached[0]) < 180.0:
+            return
+        found: set[str] = set()
+        try:
+            for mem in chat.GetGroupMembers() or []:
+                if str(mem.get("username") or "").strip() != self._self_wxid:
+                    continue
+                for k in ("remark", "display_name", "group_nickname", "nick_name"):
+                    v = str(mem.get(k) or "").strip()
+                    if v:
+                        found.add(v)
+                break
+        except Exception:
+            pass
+        self._group_self_names[chat_name] = (now, found)
+
+    def _get_self_names(self, chat_name: str = "") -> list[str]:
+        """汇总机器人的全部有效称呼：.env 配置名 + 微信实时昵称 + 当前群昵称。"""
+        cands: list[str] = []
+        if self.self_name:
+            cands.append(self.self_name)
+        if self._wx is not None:
+            live = str(getattr(self._wx, "nickname", "") or "").strip()
+            if live:
+                cands.append(live)
+        cands.extend(sorted(self._extra_self_names))
+        if chat_name and chat_name in self._group_self_names:
+            cands.extend(sorted(self._group_self_names[chat_name][1]))
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw_n in cands:
+            n = (raw_n or "").strip()
+            if not n or n.lower() in seen:
+                continue
+            seen.add(n.lower())
+            out.append(n)
+        out.sort(key=len, reverse=True)
+        return out
+
     def _eval_accept(
         self,
         chat_name: str,
@@ -840,11 +954,12 @@ class WX4DesktopChannel(BaseChannel):
             return False, text, False, False
         is_group = is_group_hint if is_group_hint is not None else (sender != chat_name and bool(sender))
         cleaned = _GROUP_PREFIX_RE.sub("", text or "").strip()
-        aliases = [f"@{self.self_name}\u2005", f"@{self.self_name} ", f"@{self.self_name}"] if self.self_name else []
-        mentioned = bool(is_group and aliases and any(tag in cleaned for tag in aliases))
+        self_names = self._get_self_names(chat_name)
+        mention_cands = [*self_names, *_BOT_WAKE_ALIASES]
+        mentioned = False
+        if is_group and mention_cands:
+            mentioned, cleaned = _strip_self_mentions(cleaned, mention_cands)
         if mentioned:
-            for tag in aliases:
-                cleaned = cleaned.replace(tag, "")
             cleaned = cleaned.strip() or ("（引用回复了你）" if is_reply_to_self else "（在群里@了你一下）")
         if not is_group:
             return bool(cleaned), cleaned, False, False
@@ -857,7 +972,7 @@ class WX4DesktopChannel(BaseChannel):
             is_hot_toggle = (not admins) or bool(cands & admins)
 
         is_explicit_self = mentioned or is_reply_to_self or is_hot_toggle
-        alias_hit = _mentions_bot_alias(cleaned, self.self_name)
+        alias_hit = _mentions_bot_alias(cleaned, self.self_name, self_names)
         other_at = (not mentioned) and _has_other_at(cleaned)
         quoted_other = bool(quoted_text) and not is_reply_to_self
         mode = self.get_group_mode(chat_name)
@@ -1585,10 +1700,16 @@ class WX4DesktopChannel(BaseChannel):
                         loop.call_soon_threadsafe(lambda: asyncio.create_task(_dispatch_sys()))
             return
         sender = self._resolve_sender_name(msg, chat, chat_name, is_group)
+        if is_group and (not self.listen_chats or chat_name in self.listen_chats):
+            self._refresh_group_self_names(chat_name, chat)
         if not self.listen_chats or chat_name in self.listen_chats:
             self._record_chat_media(chat_name, sender, mtype, msg, chat)
         parsed_text, quoted_text, is_reply_to_self = parse_quote_and_card(
-            msg, raw_content, self_name=self.self_name, self_wxid=self._self_wxid
+            msg,
+            raw_content,
+            self_name=self.self_name,
+            self_wxid=self._self_wxid,
+            extra_self_names=self._get_self_names(chat_name),
         )
         quote_media_ref = extract_quote_media_ref(raw_content)
         content = self._normalize_media_text(mtype, parsed_text)
@@ -1677,6 +1798,14 @@ class WX4DesktopChannel(BaseChannel):
                         allow_no_reply = False
                         logger.info("[wx4] 群聊触发跟风复读 (chat=%s): %s", chat_name, echo_text)
                     else:
+                        if "@" in cleaned:
+                            logger.info(
+                                "[wx4] 群聊含@消息未触发回复 (chat=%s, mode=%s, self_names=%s): %s",
+                                chat_name,
+                                self.get_group_mode(chat_name),
+                                self._get_self_names(chat_name),
+                                cleaned[:60],
+                            )
                         self._record_group_ambient(chat_name, sender, cleaned, quoted_text, mtype, msg, chat)
                         return
             else:

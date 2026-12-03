@@ -3066,6 +3066,79 @@ class TestCore(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_wx4_neon_and_dynamic_self_name_mentions(self) -> None:
+        from bot.channels.wx4_channel import WX4DesktopChannel, _mentions_bot_alias, parse_quote_and_card
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = BotConfig(
+                root_dir=Path(td),
+                wx4_listen_chats=["顶级被杀者"],
+                wx4_group_at_only=False,
+                wx4_self_name="氢基米",
+            )
+            wx = WX4DesktopChannel(cfg)
+            wx.set_group_mode("顶级被杀者", "smart")
+
+            # 1. 即使 .env 配置的旧昵称是「氢基米」，群里引用别人并 @Neon 翻译一下 也应精准放行并剥离 @Neon
+            ok_smart, cleaned_smart, _, nr_smart = wx._eval_accept(
+                "顶级被杀者",
+                "xw",
+                "@Neon\u2005翻译一下",
+                is_group_hint=True,
+                quoted_text="21软媒8萧启锋: ሰዎች ሆይ፣ 50 ዩዋን",
+            )
+            self.assertTrue(ok_smart)
+            self.assertEqual(cleaned_smart, "翻译一下")
+            self.assertFalse(nr_smart)
+
+            # 2. 仅 @ 模式 + 大小写变化 (@neon / @NEON) 同样放行并剥离前缀
+            wx.set_group_mode("顶级被杀者", "at_only")
+            ok_at, cleaned_at, _, _ = wx._eval_accept(
+                "顶级被杀者", "xw", "@neon 帮我看下这个", is_group_hint=True, quoted_text="群友A: xxx"
+            )
+            self.assertTrue(ok_at)
+            self.assertEqual(cleaned_at, "帮我看下这个")
+
+            # 3. 实时微信昵称 + 群内名片自动发现（未来改名 Carbon / Argon 也能免重启识别）
+            class _FakeWx:
+                nickname = "Argon"
+
+            class _FakeChat:
+                def GetGroupMembers(self):
+                    return [
+                        {"username": "wxid_self_001", "display_name": "CarbonGirl", "nick_name": "Argon"},
+                        {"username": "wxid_other_002", "display_name": "老王", "nick_name": "老王"},
+                    ]
+
+            wx._wx = _FakeWx()
+            wx._self_wxid = "wxid_self_001"
+            wx._refresh_group_self_names("顶级被杀者", _FakeChat())
+            self.assertIn("Argon", wx._get_self_names("顶级被杀者"))
+            self.assertIn("CarbonGirl", wx._get_self_names("顶级被杀者"))
+
+            wx.set_group_mode("顶级被杀者", "smart")
+            ok_dyn, cleaned_dyn, _, _ = wx._eval_accept(
+                "顶级被杀者", "xw", "@CarbonGirl\u2005哈哈", is_group_hint=True, quoted_text="群友A: 原话"
+            )
+            self.assertTrue(ok_dyn)
+            self.assertEqual(cleaned_dyn, "哈哈")
+
+            # 引用机器人新群名片时也应识别为引用自己
+            xml_q = (
+                "<msg><appmsg><title>真的吗</title>"
+                "<refermsg><type>1</type><displayname>CarbonGirl</displayname><content>刚泡的咖啡</content></refermsg>"
+                "</appmsg></msg>"
+            )
+            _t, _q, is_self_q = parse_quote_and_card(
+                object(), xml_q, self_name=wx.self_name, self_wxid=wx._self_wxid, extra_self_names=wx._get_self_names("顶级被杀者")
+            )
+            self.assertTrue(is_self_q)
+
+            # 4. @ 其他群友依然严格拦截；普通英文单词含 neon 子串不误触
+            self.assertFalse(wx._eval_accept("顶级被杀者", "xw", "@老王\u2005翻译一下", is_group_hint=True)[0])
+            self.assertFalse(_mentions_bot_alias("neonatal care unit", "氢基米"))
+            self.assertTrue(_mentions_bot_alias("问下neon吧", "氢基米"))
+
 
 if __name__ == "__main__":
     unittest.main()

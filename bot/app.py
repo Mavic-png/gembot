@@ -2405,6 +2405,40 @@ class BotApp:
             pass
         return False
 
+    def _push_vm_log_sync(self) -> None:
+        """增量把本机 logs/bot.log 最近 120 行镜像到宿主机 logs/vm_bot.log，方便宿主机免切屏排障。"""
+        import json
+        import urllib.request
+        from .sync_client import derive_gateway_origin
+
+        origin = derive_gateway_origin(self.config.openai_api_base)
+        if not origin:
+            return
+        lp = self.config.root_dir / "logs" / "bot.log"
+        if not lp.is_file():
+            return
+        try:
+            st = lp.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            if getattr(self, "_last_vm_log_sig", None) == sig:
+                return
+            with lp.open("rb") as f:
+                f.seek(max(0, st.st_size - 40960))
+                chunk = f.read().decode("utf-8", errors="replace")
+            lines = chunk.splitlines()[-120:]
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(
+                f"{origin}/host/vm_log",
+                data=json.dumps({"lines": lines}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=2.0) as resp:
+                if resp.status == 200:
+                    self._last_vm_log_sig = sig
+        except Exception:
+            pass
+
     async def _group_settings_sync_loop(self) -> None:
         import json
 
@@ -2413,6 +2447,7 @@ class BotApp:
         while True:
             try:
                 data = await asyncio.to_thread(self._fetch_group_settings_sync)
+                await asyncio.to_thread(self._push_vm_log_sync)
                 if isinstance(data, dict):
                     if (not rel_pushed_once) or int(data.get("rel_pending_count") or 0) > 0:
                         await asyncio.to_thread(self._sync_relationships_sync)

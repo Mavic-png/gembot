@@ -1295,6 +1295,26 @@ class GatewayHandler(BaseHTTPRequestHandler):
             data = load_host_group_settings()
             self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
             return
+        if self.path.startswith("/host/vm_log"):
+            from urllib.parse import parse_qs, urlparse
+
+            qs = parse_qs(urlparse(self.path).query)
+            try:
+                n_lines = max(10, min(300, int((qs.get("lines") or ["100"])[0])))
+            except Exception:
+                n_lines = 100
+            lp = ROOT_DIR / "logs" / "vm_bot.log"
+            lines_out: list[str] = []
+            mtime_val = 0.0
+            if lp.is_file():
+                try:
+                    mtime_val = lp.stat().st_mtime
+                    lines_out = lp.read_text(encoding="utf-8", errors="replace").splitlines()[-n_lines:]
+                except Exception:
+                    pass
+            body = json.dumps({"ok": True, "lines": lines_out, "updated_at": mtime_val}, ensure_ascii=False).encode("utf-8")
+            self._send(200, body, "application/json")
+            return
         if self.path.startswith("/sync/manifest"):
             manifest = build_sync_manifest()
             body = json.dumps({"ok": True, "count": len(manifest), "files": manifest}, ensure_ascii=False).encode("utf-8")
@@ -1305,6 +1325,21 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not _is_allowed_client(self.client_address[0]):
             self.send_error(403)
+            return
+        if self.path.startswith("/host/vm_log"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req_obj = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                raw_lines = req_obj.get("lines") if isinstance(req_obj.get("lines"), list) else []
+                clean_lines = [str(x).rstrip("\r\n") for x in raw_lines[-200:]]
+                lp = ROOT_DIR / "logs" / "vm_bot.log"
+                lp.parent.mkdir(parents=True, exist_ok=True)
+                tmp = lp.with_suffix(".tmp")
+                tmp.write_text("\n".join(clean_lines) + ("\n" if clean_lines else ""), encoding="utf-8")
+                tmp.replace(lp)
+                self._send(200, json.dumps({"ok": True, "count": len(clean_lines)}).encode("utf-8"), "application/json")
+            except Exception as exc:
+                self._send(400, json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False).encode("utf-8"), "application/json")
             return
         if self.path.startswith("/host/relationships/set"):
             try:

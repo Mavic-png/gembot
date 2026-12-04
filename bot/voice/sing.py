@@ -188,6 +188,12 @@ _BAD_SONG_CUES = (
     "日语版", "日文版", "日文翻唱", "英文版", "英语版", "方言版", "粤语改编",
     "童声版", "童声", "儿歌", "奥特曼", "混剪", "口水",
 )
+_MEME_REMIX_CUES = (
+    "remix", "mashup", "串烧", "魔改", "抽象", "二创", "改词", "说唱版", "rap版", "喊麦", "蹦迪",
+)
+_ABSTRACT_REQ_CUES = (
+    "抽象", "鬼畜", "恶搞", "整活", "空耳", "魔改", "remix", "mashup", "二创", "串烧", "改词", "喊麦", "蹦迪",
+)
 _SPEED_TAG_RE = re.compile(r"(?:^|[^0-9])(?:0\.[5-9]\d*|1\.[0-9]\d*)\s*(?:x|倍速)", re.IGNORECASE)
 _AI_BRACKET_RE = re.compile(
     r"[【\[（(]\s*ai[\u4e00-\u9fa5a-z0-9_\-]{1,10}\s*[】\]）)]|(?:^|[^a-z])ai(?=$|[^a-z])|ai制作|ai生成|suno|udio",
@@ -258,8 +264,11 @@ _MUSIC_ZONE_TYPEIDS = frozenset({"3", "28", "29", "30", "31", "59", "130", "193"
 
 
 def _is_bad_song_entry(low: str, q_ctx: str = "") -> bool:
+    want_abstract = bool(q_ctx) and any(w in q_ctx for w in _ABSTRACT_REQ_CUES)
     for bad in _BAD_SONG_CUES:
         if bad in low and (not q_ctx or bad not in q_ctx):
+            if want_abstract and bad in _ABSTRACT_REQ_CUES:
+                continue
             return True
     if _SPEED_TAG_RE.search(low) and ("x" not in q_ctx and "倍速" not in q_ctx):
         return True
@@ -423,6 +432,13 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
                 s -= 8.0
         if any(w in low for w in _STUDIO_GOOD_CUES):
             s += 2.8
+        # 默认大幅降权 remix/mashup/串烧/魔改/抽象二创，除非用户明确点名抽象/remix/鬼畜版
+        if not any(w in q_low for w in _ABSTRACT_REQ_CUES):
+            remix_hits = sum(1 for w in _MEME_REMIX_CUES if w in title_low)
+            if remix_hits:
+                s -= min(24.0, remix_hits * 18.0)
+            if len(q_tokens) <= 1 and ("ft." in title_low or "feat." in title_low) and "ft" not in q_low:
+                s -= 8.0
         # 惩罚现场/演唱会/怒吼/合唱/弹唱/清唱（用户明确指定时除外）
         live_hits = sum(1 for w in _NOISY_LIVE_CUES if w in low and w not in q_low)
         if live_hits:

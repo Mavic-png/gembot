@@ -2341,14 +2341,33 @@ class WX4DesktopChannel(BaseChannel):
             time.sleep(0.25)
             gui.bring_to_front()
             time.sleep(0.20)
-            # 必须物理点击输入框激活 Qt 窗口焦点，避免切窗或静置后仅 SetFocus() 无法触发 ralt 语音快捷键
-            box = gui.get_input_box() if hasattr(gui, "get_input_box") else None
-            if box is not None and hasattr(gui, "focus_input"):
+            # 优先直接物理点击实时 UIA 输入框中心激活 Qt 焦点（比旧坐标更稳），再 SetFocus 兜底
+            edit = gui._uia_edit_control() if hasattr(gui, "_uia_edit_control") else None
+            clicked_live = False
+            if edit is not None and sys.platform == "win32":
                 try:
-                    gui.focus_input(box)
+                    rect = getattr(edit, "BoundingRectangle", None)
+                    if rect is not None and (rect.right - rect.left) > 20 and (rect.bottom - rect.top) > 10:
+                        import ctypes
+
+                        cx = int((rect.left + rect.right) // 2)
+                        cy = int((rect.top + rect.bottom) // 2)
+                        u32 = ctypes.windll.user32
+                        u32.SetCursorPos(cx, cy)
+                        time.sleep(0.05)
+                        u32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+                        time.sleep(0.03)
+                        u32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+                        clicked_live = True
                 except Exception:
                     pass
-            edit = gui._uia_edit_control() if hasattr(gui, "_uia_edit_control") else None
+            if not clicked_live:
+                box = gui.get_input_box() if hasattr(gui, "get_input_box") else None
+                if box is not None and hasattr(gui, "focus_input"):
+                    try:
+                        gui.focus_input(box)
+                    except Exception:
+                        pass
             if edit is not None:
                 try:
                     edit.SetFocus()

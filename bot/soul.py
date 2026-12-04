@@ -260,7 +260,7 @@ class SoulEngine:
         elif prev_u_emo == "excited" and now < prev_until and cur_sent != "insult":
             eff_u_emo = "excited"
             excited_carryover = True
-            if bot_mood == "neutral":
+            if bot_mood == "neutral" or bot_int < 1.5:
                 bot_mood, bot_int = "happy", max(bot_int, 1.8)
         else:
             eff_u_emo = "neutral"

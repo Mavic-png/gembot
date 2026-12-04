@@ -146,7 +146,7 @@ def plan_voice_emotion(
             plan["cfg_scale"] = round(max(1.00, min(1.25, (plan["cfg_scale"] + base_cfg) * 0.5)), 2)
         except Exception:
             pass
-    base_idx = 0.58
+    base_idx = 0.45
     if isinstance(profile, dict) and profile.get("index_rate") is not None:
         try:
             base_idx = float(profile["index_rate"])

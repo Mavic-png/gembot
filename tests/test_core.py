@@ -3939,8 +3939,8 @@ class TestCore(unittest.TestCase):
         self.assertEqual(detect_user_emotion("最后一把被对面翻盘了，心态炸了"), "distressed")
         self.assertEqual(detect_user_emotion("今天面试凉了，好难受"), "distressed")
         self.assertEqual(detect_user_emotion("科目二一把过了！"), "excited")
-        self.assertAlmostEqual(plan_voice_emotion("happy")["rvc_index_rate"], 0.61, places=2)
-        self.assertAlmostEqual(plan_voice_emotion("tender")["rvc_index_rate"], 0.54, places=2)
+        self.assertAlmostEqual(plan_voice_emotion("happy")["rvc_index_rate"], 0.48, places=2)
+        self.assertAlmostEqual(plan_voice_emotion("tender")["rvc_index_rate"], 0.41, places=2)
         self.assertAlmostEqual(
             plan_voice_emotion("happy", conf={"rvc_index_rate": 0.70}, profile={"index_rate": 0.65})["rvc_index_rate"],
             0.68,

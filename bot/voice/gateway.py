@@ -1123,11 +1123,11 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
                 continue
             raise
 
-    speed = float(req_obj.get("speed") or 1.0)
     pause_scale = float(req_obj.get("pause_scale") or 1.0)
     volume_gain = float(req_obj.get("volume_gain") or 1.0)
-    if abs(speed - 1.0) >= 0.015 or abs(pause_scale - 1.0) >= 0.03:
-        wav = apply_pcm_prosody(wav, speed=speed, pause_scale=pause_scale, volume_gain=1.0)
+    # 仅在 RVC 前做纯静音段停顿微调（绝不对人声主体跑简易 WSOLA 变速，防止破坏中文辅音清晰度导致口齿不清）
+    if abs(pause_scale - 1.0) >= 0.03:
+        wav = apply_pcm_prosody(wav, speed=1.0, pause_scale=pause_scale, volume_gain=1.0)
 
     if req_obj.get("rvc_enabled", True) and _probe_port(8141):
         if callable(on_progress):

@@ -886,6 +886,8 @@ def load_host_group_settings(root: Path | None = None) -> dict:
             vraw = json.loads(vp.read_text(encoding="utf-8"))
             if vraw.get("default_timbre"):
                 defaults["default_timbre"] = str(vraw["default_timbre"])
+            if vraw.get("voice_hotkey"):
+                defaults["voice_hotkey"] = str(vraw["voice_hotkey"]).strip().lower()
         except Exception:
             pass
     af = base / "data" / "audio_override.flag"

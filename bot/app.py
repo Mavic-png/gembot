@@ -2257,6 +2257,8 @@ class BotApp:
         timbre = str(data["default_timbre"]) if data.get("default_timbre") else None
         if prob is not None or timbre is not None:
             self.voice.set_runtime_overrides(probability=prob, default_timbre=timbre)
+        if data.get("voice_hotkey") and hasattr(self.channel, "voice_hotkey_override"):
+            self.channel.voice_hotkey_override = str(data["voice_hotkey"]).strip().lower()
         am = str(data.get("audio_mode") or "").lower()
         if am == "on":
             self.voice.set_quiet_bypass(7200.0)

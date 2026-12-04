@@ -457,6 +457,7 @@ class WX4DesktopChannel(BaseChannel):
         self._wx: Any = None
         self._self_wxid: str = ""
         self._session_wxids: dict[str, str] = {}
+        self.voice_hotkey_override: str = ""
         self._extra_self_names: set[str] = set()
         self._group_self_names: dict[str, tuple[float, set[str]]] = {}
         self._media_downloader: Any = None
@@ -2419,7 +2420,7 @@ class WX4DesktopChannel(BaseChannel):
 
         vconf = self.config.load_voice_config()
         mode = str(vconf.get("voice_send_mode") or "auto").strip().lower()
-        hotkey = str(vconf.get("voice_hotkey") or "ralt").strip().lower()
+        hotkey = (self.voice_hotkey_override or str(vconf.get("voice_hotkey") or "ralt")).strip().lower()
         ext = audio_path.suffix.lower()
         want_bubble = mode != "file" and (mode == "bubble" or has_vb_cable_device())
         temp_wav: Path | None = None

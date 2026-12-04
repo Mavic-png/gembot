@@ -87,8 +87,46 @@ def apply_deesser(audio: np.ndarray, sr: int, amount: float = 0.35) -> np.ndarra
     return np.clip(y, -1.0, 1.0).astype(np.float32)
 
 
+def apply_vocal_noise_gate(
+    audio: np.ndarray,
+    sr: int = 16000,
+    thresh_db: float = -46.0,
+    ratio: float = 4.0,
+) -> np.ndarray:
+    """平滑下行软噪声门（15ms Attack / 90ms Release），清除分离干声静音段的残余镲片与混响底噪。"""
+    x = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if x.size < 320 or sr < 8000:
+        return x
+    hop = max(1, int(sr * 0.01))
+    nf = x.size // hop
+    if nf < 8:
+        return x
+    frames = x[: nf * hop].reshape(nf, hop)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    peak_rms = float(np.percentile(rms, 95))
+    if peak_rms <= 1e-4:
+        return x
+    thr = max(10.0 ** (float(thresh_db) / 20.0), peak_rms * 0.018)
+    gains = np.ones(nf, dtype=np.float32)
+    below = rms < thr
+    if np.any(below):
+        gains[below] = np.clip((rms[below] / thr) ** max(1.0, float(ratio) - 1.0), 0.05, 1.0)
+    att = math.exp(-1.0 / 1.5)   # ~15ms
+    rel = math.exp(-1.0 / 9.0)   # ~90ms
+    cur = float(gains[0])
+    for i in range(nf):
+        target = float(gains[i])
+        coeff = att if target > cur else rel
+        cur = coeff * cur + (1.0 - coeff) * target
+        gains[i] = cur
+    sample_idx = np.arange(x.size, dtype=np.float32) / float(hop)
+    frame_idx = np.arange(nf, dtype=np.float32)
+    env = np.interp(sample_idx, frame_idx, gains).astype(np.float32)
+    return (x * env).astype(np.float32)
+
+
 def gate_rmvpe_f0_by_conf(f0: np.ndarray, max_prob: np.ndarray) -> np.ndarray:
-    """基于 RMVPE 逐帧置信度（max_prob）抑制气声/弱音段的半频塌陷。"""
+    """说话模式：基于 RMVPE 逐帧置信度（max_prob）抑制气声/弱音段的半频塌陷。"""
     out = np.asarray(f0, dtype=np.float32).copy()
     prob = np.asarray(max_prob, dtype=np.float32)
     hi_mask = (out > 50.0) & (prob >= 0.12)
@@ -111,8 +149,26 @@ def gate_rmvpe_f0_by_conf(f0: np.ndarray, max_prob: np.ndarray) -> np.ndarray:
     return out
 
 
-def bridge_short_unvoiced(f0: np.ndarray, max_gap: int = 3) -> np.ndarray:
-    """仅桥接浊音内部 <=30 ms 微断层，保留真实清辅音/气口 f0=0（消除清音电音蜂鸣）。"""
+def gate_rmvpe_f0_singing(f0: np.ndarray, max_prob: np.ndarray) -> np.ndarray:
+    """唱歌模式宽音域门控：保留假声高音与弱混长尾音，仅拦截超低频底噪与极低置信度八度塌陷。"""
+    out = np.asarray(f0, dtype=np.float32).copy()
+    prob = np.asarray(max_prob, dtype=np.float32)
+    out[(out > 0.0) & ((out < 62.0) | (out > 1100.0))] = 0.0
+    hi_mask = (out >= 65.0) & (prob >= 0.10)
+    if not np.any(hi_mask):
+        return out
+    ref_semi = float(np.median(12.0 * np.log2(out[hi_mask])))
+    voiced = out > 0.0
+    semi = np.where(voiced, 12.0 * np.log2(np.maximum(out, 1.0)), 0.0)
+    diff = semi - ref_semi
+    bad = voiced & (prob < 0.038) & ((diff < -10.5) | (diff > 18.0))
+    if np.any(bad):
+        out[bad] = 0.0
+    return out
+
+
+def bridge_short_unvoiced(f0: np.ndarray, max_gap: int = 3, max_jump_semi: float = 5.0) -> np.ndarray:
+    """桥接浊音内部微断层（说话 <=30ms，唱歌 <=50ms），保留真实清辅音/气口 f0=0。"""
     out = np.asarray(f0, dtype=np.float32).copy()
     n = out.shape[0]
     if n < 3:
@@ -128,14 +184,14 @@ def bridge_short_unvoiced(f0: np.ndarray, max_gap: int = 3) -> np.ndarray:
         gap = j - i
         if i > 0 and j < n and gap <= max_gap:
             lf, rf = float(out[i - 1]), float(out[j])
-            if lf > 20.0 and rf > 20.0 and abs(12.0 * math.log2(rf / lf)) <= 5.0:
+            if lf > 20.0 and rf > 20.0 and abs(12.0 * math.log2(rf / lf)) <= max_jump_semi:
                 for k in range(gap):
                     out[i + k] = lf + ((k + 1.0) / (gap + 1.0)) * (rf - lf)
         i = j
     return out
 
 
-def clean_f0_spikes(f0: np.ndarray) -> np.ndarray:
+def clean_f0_spikes(f0: np.ndarray, spike_semi: float = 5.5) -> np.ndarray:
     """在 CPU numpy 侧抑制 1–2 帧孤立八度劈叉。"""
     out = np.asarray(f0, dtype=np.float32).copy()
     n = out.shape[0]
@@ -145,6 +201,7 @@ def clean_f0_spikes(f0: np.ndarray) -> np.ndarray:
     if int(np.count_nonzero(valid)) < 5:
         return out
     semi = np.where(valid, 12.0 * np.log2(np.maximum(out, 1.0)), 0.0)
+    s2_thr = spike_semi + 0.5
     for i in range(2, n - 2):
         if not (valid[i - 1] and valid[i] and valid[i + 1]):
             continue
@@ -152,7 +209,7 @@ def clean_f0_spikes(f0: np.ndarray) -> np.ndarray:
         right = 0.5 * (semi[i + 1] + semi[i + 2]) if valid[i + 2] else semi[i + 1]
         if abs(left - right) <= 3.5:
             ref = 0.5 * (left + right)
-            if abs(semi[i] - ref) >= 5.5:
+            if abs(semi[i] - ref) >= spike_semi:
                 semi[i] = ref
                 out[i] = float(2.0 ** (ref / 12.0))
     for i in range(1, n - 3):
@@ -160,7 +217,7 @@ def clean_f0_spikes(f0: np.ndarray) -> np.ndarray:
             continue
         if abs(semi[i - 1] - semi[i + 2]) <= 3.5:
             ref = 0.5 * (semi[i - 1] + semi[i + 2])
-            if abs(semi[i] - ref) >= 6.0 and abs(semi[i + 1] - ref) >= 6.0:
+            if abs(semi[i] - ref) >= s2_thr and abs(semi[i + 1] - ref) >= s2_thr:
                 s1 = semi[i - 1] + (semi[i + 2] - semi[i - 1]) / 3.0
                 s2 = semi[i - 1] + 2.0 * (semi[i + 2] - semi[i - 1]) / 3.0
                 semi[i], semi[i + 1] = s1, s2
@@ -169,13 +226,22 @@ def clean_f0_spikes(f0: np.ndarray) -> np.ndarray:
     return out
 
 
+def set_rmvpe_sing_mode(rmvpe: Any, enabled: bool) -> None:
+    if rmvpe is not None:
+        rmvpe._rvc_sing_mode = bool(enabled)
+
+
 def patch_rmvpe_hifi(rmvpe: Any) -> Any:
-    """为上游 RMVPE 实例注入置信度门控 + <=30 ms 微断层桥接 + 孤立八度清洗（幂等）。"""
+    """为上游 RMVPE 实例注入置信度门控（自动区分说话窄窗与唱歌宽音域）+ 微断层桥接 + 孤立八度清洗。"""
     if rmvpe is None or getattr(rmvpe, "_rvc_hifi_patched", False):
         return rmvpe
     import torch
 
+    rmvpe._rvc_sing_mode = False
+
     def _hifi_infer_from_audio(self, audio, thred=0.03):
+        is_sing = bool(getattr(self, "_rvc_sing_mode", False))
+        eff_thred = min(float(thred), 0.025) if is_sing else float(thred)
         if not torch.is_tensor(audio):
             audio = torch.from_numpy(np.asarray(audio, dtype=np.float32))
         mel = self.mel_extractor(audio.float().to(self.device).unsqueeze(0), center=True)
@@ -185,10 +251,15 @@ def patch_rmvpe_hifi(rmvpe: Any) -> Any:
         else:
             hidden_np = np.asarray(hidden[0], dtype=np.float32)
         max_prob = np.max(hidden_np, axis=1)
-        f0 = self.decode(hidden_np, thred=thred)
-        f0 = gate_rmvpe_f0_by_conf(f0, max_prob)
-        f0 = bridge_short_unvoiced(f0, max_gap=3)
-        f0 = clean_f0_spikes(f0)
+        f0 = self.decode(hidden_np, thred=eff_thred)
+        if is_sing:
+            f0 = gate_rmvpe_f0_singing(f0, max_prob)
+            f0 = bridge_short_unvoiced(f0, max_gap=5, max_jump_semi=6.5)
+            f0 = clean_f0_spikes(f0, spike_semi=7.5)
+        else:
+            f0 = gate_rmvpe_f0_by_conf(f0, max_prob)
+            f0 = bridge_short_unvoiced(f0, max_gap=3, max_jump_semi=5.0)
+            f0 = clean_f0_spikes(f0, spike_semi=5.5)
         return f0
 
     rmvpe.infer_from_audio = types.MethodType(_hifi_infer_from_audio, rmvpe)

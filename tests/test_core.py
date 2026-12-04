@@ -4170,16 +4170,52 @@ class TestCore(unittest.TestCase):
             })
             self.assertIn("pitch=-11", seen_urls[-1])
 
-        # 4. 翻唱三段式智能移调（女声舒适区 0/0，正常男低中音 +12/0，男高音中间带人声+伴奏同步移调）
+        # 4. 翻唱 KTV 模 12 同调折返移调（女声舒适区 0/0，男声安全八度 +12/0，高音压顶自动折返伴奏 [-4, +4]）
         from bot.voice.sing import plan_sing_pitch_shift
 
         self.assertEqual(plan_sing_pitch_shift(290.0), (0, 0))
-        self.assertEqual(plan_sing_pitch_shift(145.0, 260.0), (12, 0))
-        v_p, i_p = plan_sing_pitch_shift(215.0, 340.0)
-        self.assertEqual(v_p, i_p)
-        self.assertTrue(4 <= v_p <= 6)
+        self.assertEqual(plan_sing_pitch_shift(130.0, 230.0), (12, 0))
+        v_p, i_p = plan_sing_pitch_shift(160.0, 290.0)
+        self.assertIn(v_p - i_p, (-12, 0, 12))
+        self.assertTrue(-4 <= i_p <= 4)
         self.assertEqual(plan_sing_pitch_shift(215.0, explicit_pitch=4), (4, 4))
         self.assertEqual(plan_sing_pitch_shift(150.0, explicit_pitch=12), (12, 0))
+        self.assertEqual(plan_sing_pitch_shift(150.0, explicit_pitch=9), (9, -3))
+
+    def test_sing_lrc_chorus_and_roformer_flag(self) -> None:
+        from bot.voice.roformer_sep import _is_audio_off_flag
+        from bot.voice.sing_lrc import locate_chorus_from_lrc, parse_lrc_lines
+
+        lrc = "\n".join([
+            "[00:01.00]作词 : 测试",
+            "[00:12.00]第一段主歌慢慢开始唱",
+            "[00:17.00]主歌第二句轻轻带过",
+            "[00:35.00][01:25.00]这是副歌第一句最燃的旋律",
+            "[00:40.00][01:30.00]这是副歌第二句大家一起唱",
+            "[00:45.00][01:35.00]副歌第三句情绪继续推高",
+            "[00:50.00][01:40.00]副歌第四句完美落幕收尾",
+            "[01:02.00]第二段主歌换个故事讲",
+        ])
+        parsed = parse_lrc_lines(lrc)
+        self.assertGreaterEqual(len(parsed), 10)
+        self.assertFalse(any("作词" in t for _, t in parsed))
+        chorus = locate_chorus_from_lrc(lrc, total_dur_sec=140.0)
+        self.assertIsNotNone(chorus)
+        assert chorus is not None
+        st, ed, lyrics = chorus
+        self.assertTrue(33.0 <= st <= 36.0)
+        self.assertTrue(ed - st >= 14.0)
+        self.assertTrue(any("副歌第一句" in ln for ln in lyrics))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertFalse(_is_audio_off_flag(str(root)))
+            flag = root / "data" / "audio_override.flag"
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.write_text("off|9999999999\n", encoding="ascii")
+            self.assertTrue(_is_audio_off_flag(str(root)))
+            flag.write_text("on|9999999999\n", encoding="ascii")
+            self.assertFalse(_is_audio_off_flag(str(root)))
 
 
 if __name__ == "__main__":

@@ -18,11 +18,13 @@ if _THIS_DIR not in sys.path:
 
 from rvc_hifi import (  # noqa: E402
     apply_deesser,
+    apply_vocal_noise_gate,
     decode_wav_to_16k,
     load_index_bundle,
     patch_pipeline_gpu_index,
     patch_rmvpe_hifi,
     patch_sinegen_hifi,
+    set_rmvpe_sing_mode,
     should_use_full_fp32,
 )
 
@@ -197,38 +199,45 @@ def convert(
     protect: float = 0.33,
     filter_radius: int = 3,
     index_rate: float | None = None,
+    sing_mode: bool = False,
 ) -> bytes:
     import numpy as np, soundfile as sf
 
     target = resolve_model(model_name)
     audio_16k = decode_wav_to_16k(wav_bytes)
+    if sing_mode:
+        audio_16k = apply_vocal_noise_gate(audio_16k, 16000)
     rm = max(0.0, min(1.0, float(rms_mix)))
     pr = max(0.0, min(0.5, float(protect)))
     fr = max(0, min(7, int(filter_radius)))
     ir = DEFAULT_INDEX_RATE if index_rate is None else max(0.0, min(1.0, float(index_rate)))
     with LOCK:
         switch_weight_locked(target)
-        audio_opt = VC.pipeline.pipeline(
-            VC.hubert_model,
-            VC.net_g,
-            0,
-            audio_16k,
-            "",
-            [0, 0, 0],
-            int(pitch),
-            "rmvpe",
-            "",
-            ir if CURRENT_INDEX_BUNDLE is not None else 0.0,
-            VC.if_f0,
-            fr,
-            VC.tgt_sr,
-            0,
-            rm,
-            VC.version,
-            pr,
-            None,
-        )
-        tgt_sr = int(VC.tgt_sr)
+        set_rmvpe_sing_mode(SHARED_RMVPE, sing_mode)
+        try:
+            audio_opt = VC.pipeline.pipeline(
+                VC.hubert_model,
+                VC.net_g,
+                0,
+                audio_16k,
+                "",
+                [0, 0, 0],
+                int(pitch),
+                "rmvpe",
+                "",
+                ir if CURRENT_INDEX_BUNDLE is not None else 0.0,
+                VC.if_f0,
+                fr,
+                VC.tgt_sr,
+                0,
+                rm,
+                VC.version,
+                pr,
+                None,
+            )
+            tgt_sr = int(VC.tgt_sr)
+        finally:
+            set_rmvpe_sing_mode(SHARED_RMVPE, False)
     audio = np.asarray(audio_opt, dtype=np.float32)
     if np.issubdtype(np.asarray(audio_opt).dtype, np.integer):
         audio = audio / 32768.0
@@ -243,22 +252,28 @@ def convert(
 
 
 def estimate_f0(wav_bytes: bytes) -> dict:
-    """使用常驻 RMVPE 快速测人声干声中位音高（供 Roformer 分离后的男/女声自动判断）。"""
+    """使用常驻 RMVPE（歌唱宽音域态）快速测干声 p10 / 中位 / p90 音高。"""
     import numpy as np
 
-    med_f0, p90_f0, v_ratio = 0.0, 0.0, 0.0
+    p10_f0, med_f0, p90_f0, v_ratio = 0.0, 0.0, 0.0, 0.0
     if SHARED_RMVPE is not None:
         a16 = decode_wav_to_16k(wav_bytes)
         with LOCK:
-            f0 = np.asarray(SHARED_RMVPE.infer_from_audio(a16, thred=0.03), dtype=np.float32)
-        voiced = f0[(f0 >= 55.0) & (f0 <= 950.0)]
+            set_rmvpe_sing_mode(SHARED_RMVPE, True)
+            try:
+                f0 = np.asarray(SHARED_RMVPE.infer_from_audio(a16, thred=0.025), dtype=np.float32)
+            finally:
+                set_rmvpe_sing_mode(SHARED_RMVPE, False)
+        voiced = f0[(f0 >= 62.0) & (f0 <= 1050.0)]
         v_ratio = float(voiced.size / max(1, f0.size))
         if voiced.size >= 8:
+            p10_f0 = float(np.percentile(voiced, 10))
             med_f0 = float(np.median(voiced))
             p90_f0 = float(np.percentile(voiced, 90))
-    sugg_pitch = 12 if (55.0 < med_f0 < 175.0 and (p90_f0 <= 0.0 or p90_f0 * 2.0 <= 620.0)) else 0
+    sugg_pitch = 12 if (62.0 < med_f0 < 175.0 and (p90_f0 <= 0.0 or p90_f0 * 2.0 <= 500.0)) else 0
     return {
         "ok": True,
+        "p10_f0": round(p10_f0, 1),
         "median_f0": round(med_f0, 1),
         "p90_f0": round(p90_f0, 1),
         "voiced_ratio": round(v_ratio, 3),
@@ -440,10 +455,12 @@ class Handler(BaseHTTPRequestHandler):
             pr_raw = (qs.get("protect") or [""])[0]
             fr_raw = (qs.get("filter_radius") or [""])[0]
             ir_raw = (qs.get("index_rate") or [""])[0]
+            sm_raw = (qs.get("sing_mode") or ["0"])[0].strip().lower()
             rm = float(rm_raw) if rm_raw else 1.0
             pr = float(pr_raw) if pr_raw else 0.33
             fr = int(fr_raw) if fr_raw else 3
             ir = float(ir_raw) if ir_raw else None
+            sm = sm_raw in {"1", "true", "yes"}
             out = convert(
                 data,
                 pitch,
@@ -453,6 +470,7 @@ class Handler(BaseHTTPRequestHandler):
                 protect=pr,
                 filter_radius=fr,
                 index_rate=ir,
+                sing_mode=sm,
             )
             self._send(200, out, "audio/wav")
         except Exception as exc:

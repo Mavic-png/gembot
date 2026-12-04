@@ -156,16 +156,29 @@ def find_ffmpeg() -> str:
     return "ffmpeg"
 
 
-def decode_file_to_wav44k(src_path: Path, ffmpeg_bin: str = "") -> bytes:
-    """用 ffmpeg 将任意音频/m4s 解码为 44.1kHz 立体声 16-bit PCM WAV。"""
+def decode_file_to_wav44k(
+    src_path: Path,
+    ffmpeg_bin: str = "",
+    *,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+) -> bytes:
+    """用 ffmpeg 将任意音频/m4s 解码为 44.1kHz 立体声 16-bit PCM WAV（支持局部副歌区间极速解码）。"""
     ff = ffmpeg_bin or find_ffmpeg()
     with tempfile.TemporaryDirectory(prefix="sing_dec_") as td:
         out_wav = Path(td) / "out.wav"
+        cmd = [ff, "-y"]
+        if start_sec is not None and start_sec > 0:
+            cmd.extend(["-ss", f"{float(start_sec):.2f}"])
+        if end_sec is not None and end_sec > (start_sec or 0.0):
+            cmd.extend(["-to", f"{float(end_sec):.2f}"])
+        cmd.extend(["-i", str(src_path), "-vn", "-ac", "2", "-ar", "44100", "-acodec", "pcm_s16le", str(out_wav)])
         proc = subprocess.run(
-            [ff, "-y", "-i", str(src_path), "-vn", "-ac", "2", "-ar", "44100", "-acodec", "pcm_s16le", str(out_wav)],
+            cmd,
             capture_output=True,
             timeout=35,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode != 0 or not out_wav.is_file():
             raise RuntimeError(f"ffmpeg 解码失败: {(proc.stderr or b'').decode('utf-8', errors='ignore')[-200:]}")
@@ -872,45 +885,63 @@ def plan_sing_pitch_shift(
     median_f0: float,
     p90_f0: float = 0.0,
     *,
-    target_f0: float = 300.0,
+    target_f0: float = 250.0,
     explicit_pitch: int | None = None,
     is_male_timbre: bool = False,
 ) -> tuple[int, int]:
-    """三段式智能移调规划，返回 (vocal_pitch, inst_shift_semitones)：
-    - 整八度 (0 / ±12) 时伴奏不动（无损）；
-    - 非八度半音移调时人声与伴奏同步移相同半音，保证绝对零跑调且落入音色甜点。
+    """KTV 模 12 同调折返移调规划，返回 (vocal_pitch, inst_shift_semitones)：
+    - 强制满足 (vocal_pitch - inst_shift) in {-12, 0, +12}，绝对同调零跑调；
+    - 伴奏移调限制在 [-4, +4] 半音内防乐器发飘，同时将女声 p90 限制在 <=495Hz 防高音破音。
     """
     if explicit_pitch is not None:
         p = max(-12, min(12, int(explicit_pitch)))
-        return p, (0 if abs(p) in {0, 12} else p)
+        if abs(p) in {0, 12}:
+            return p, 0
+        inst_p = ((p + 6) % 12) - 6
+        return p, inst_p
+
     f0 = float(median_f0 or 0.0)
     p90 = float(p90_f0 or 0.0)
     if f0 <= 55.0:
         return 0, 0
+
     if is_male_timbre:
-        if 105.0 <= f0 <= 185.0:
+        if 105.0 <= f0 <= 185.0 and (p90 <= 0.0 or p90 <= 320.0):
             return 0, 0
-        if f0 >= 220.0:
-            return -12, 0
-        delta = int(round(12.0 * math.log2(145.0 / f0)))
-        delta = max(-7, min(5, delta))
-        return (0, 0) if abs(delta) <= 1 else (delta, delta)
-    # 女声/少女音色三段式规划
-    if 240.0 <= f0 <= 390.0:
-        return 0, 0
-    if f0 < 175.0 and (p90 <= 0.0 or p90 * 2.0 <= 620.0):
-        return 12, 0
-    delta = int(round(12.0 * math.log2(max(180.0, float(target_f0)) / f0)))
-    if p90 > 0.0 and delta > 0:
-        max_safe = int(math.floor(12.0 * math.log2(580.0 / p90)))
-        delta = min(delta, max(0, max_safe))
-    if f0 < 240.0:
-        delta = max(0, min(7, delta))
+        tgt = 145.0
+        ceil_hz = 315.0
+        lo_band, hi_band = 105.0, 190.0
     else:
-        delta = max(-5, min(0, delta))
-    if abs(delta) <= 1:
+        if 215.0 <= f0 <= 355.0 and (p90 <= 0.0 or p90 <= 495.0):
+            return 0, 0
+        tgt = max(210.0, min(290.0, float(target_f0)))
+        ceil_hz = 495.0
+        lo_band, hi_band = 200.0, 355.0
+
+    best_pair = (0, 0)
+    best_cost = 1e9
+    for inst_s in (0, -1, 1, -2, 2, -3, 3, -4, 4):
+        for oct_k in (0, 12, -12):
+            v_s = inst_s + oct_k
+            if v_s < -12 or v_s > 12:
+                continue
+            ratio = 2.0 ** (v_s / 12.0)
+            f_new = f0 * ratio
+            p90_new = (p90 * ratio) if p90 > 0.0 else (f_new * 1.55)
+            cost = abs(12.0 * math.log2(max(f_new, 1.0) / tgt)) + 0.38 * abs(inst_s)
+            if p90_new > ceil_hz:
+                cost += (12.0 * math.log2(p90_new / ceil_hz)) * 6.5 + 8.0
+            if f_new < lo_band:
+                cost += (12.0 * math.log2(lo_band / max(f_new, 1.0))) * 2.5
+            elif f_new > hi_band:
+                cost += (12.0 * math.log2(f_new / hi_band)) * 2.5
+            if cost < best_cost:
+                best_cost = cost
+                best_pair = (v_s, inst_s)
+
+    if abs(best_pair[0]) <= 1 and abs(best_pair[1]) <= 1:
         return 0, 0
-    return delta, delta
+    return best_pair
 
 
 def shift_inst_wav_semitones(
@@ -923,7 +954,7 @@ def shift_inst_wav_semitones(
     st = int(semitones or 0)
     if st == 0 or not inst_wav:
         return inst_wav
-    ff = ffmpeg_bin or _find_ffmpeg()
+    ff = ffmpeg_bin or find_ffmpeg()
     if not ff:
         return inst_wav
     ratio = 2.0 ** (st / 12.0)
@@ -1138,50 +1169,76 @@ def _call_roformer_separate(
         voc_p = Path(td) / "vocal.wav"
         ins_p = Path(td) / "inst.wav"
         in_p.write_bytes(wav_bytes)
-        cmd = [
-            str(info["runtime"]),
-            str(worker),
-            "--in", str(in_p),
-            "--out-vocal", str(voc_p),
-            "--out-inst", str(ins_p),
-            "--quality", str(info["quality"]),
-        ]
-        if not dereverb:
-            cmd.append("--no-dereverb")
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=flags,
-        )
-        t_dead = time.time() + 120.0
-        try:
-            if proc.stdout is not None:
-                for line in proc.stdout:
-                    s = line.strip()
-                    if s.startswith("PROGRESS:"):
-                        parts = s.split(":")
-                        if len(parts) == 3 and parts[2].isdigit():
-                            p_val = max(0, min(100, int(parts[2])))
-                            if parts[1] == "vocal":
-                                _emit_prog(on_progress, 30 + int(p_val * 0.26), f"{q_lbl} 人声分离 ({p_val}%)")
-                            elif parts[1] == "dereverb":
-                                _emit_prog(on_progress, 58 + int(p_val * 0.16), f"Anvuew 无损去混响 ({p_val}%)")
-                    if time.time() > t_dead:
-                        proc.kill()
-                        return None
-            rc = proc.wait(timeout=max(1.0, t_dead - time.time()))
-        except Exception:
+        daemon_ok = False
+        daemon_url = os.environ.get("ROFORMER_DAEMON_URL", "http://127.0.0.1:8143").strip().rstrip("/")
+        if daemon_url:
             try:
-                proc.kill()
+                payload = json.dumps({
+                    "in_wav": str(in_p),
+                    "out_vocal": str(voc_p),
+                    "out_inst": str(ins_p),
+                    "quality": str(info["quality"]),
+                    "dereverb": bool(dereverb),
+                }).encode("utf-8")
+                dreq = urllib.request.Request(
+                    f"{daemon_url}/separate",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                d_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with d_opener.open(dreq, timeout=90.0) as dresp:
+                    dres = json.loads(dresp.read().decode("utf-8", errors="replace"))
+                if dres.get("ok") and voc_p.is_file() and ins_p.is_file():
+                    daemon_ok = True
+                    _emit_prog(on_progress, 72, f"{q_lbl} 热驻留分离完成")
             except Exception:
-                pass
-            return None
-        if rc != 0 or not voc_p.is_file() or not ins_p.is_file():
-            return None
+                daemon_ok = False
+        if not daemon_ok:
+            cmd = [
+                str(info["runtime"]),
+                str(worker),
+                "--in", str(in_p),
+                "--out-vocal", str(voc_p),
+                "--out-inst", str(ins_p),
+                "--quality", str(info["quality"]),
+            ]
+            if not dereverb:
+                cmd.append("--no-dereverb")
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                creationflags=flags,
+            )
+            t_dead = time.time() + 120.0
+            try:
+                if proc.stdout is not None:
+                    for line in proc.stdout:
+                        s = line.strip()
+                        if s.startswith("PROGRESS:"):
+                            parts = s.split(":")
+                            if len(parts) == 3 and parts[2].isdigit():
+                                p_val = max(0, min(100, int(parts[2])))
+                                if parts[1] == "vocal":
+                                    _emit_prog(on_progress, 30 + int(p_val * 0.26), f"{q_lbl} 人声分离 ({p_val}%)")
+                                elif parts[1] == "dereverb":
+                                    _emit_prog(on_progress, 58 + int(p_val * 0.16), f"Anvuew 无损去混响 ({p_val}%)")
+                        if time.time() > t_dead:
+                            proc.kill()
+                            return None
+                rc = proc.wait(timeout=max(1.0, t_dead - time.time()))
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return None
+            if rc != 0 or not voc_p.is_file() or not ins_p.is_file():
+                return None
         voc_bytes = voc_p.read_bytes()
         ins_bytes = ins_p.read_bytes()
     _emit_prog(on_progress, 76, "检测干声音高与乐句气口")
@@ -1236,6 +1293,7 @@ def _call_rvc_convert(
     deesser: float = 0.08,
     rms_mix: float = 0.25,
     protect: float = 0.45,
+    sing_mode: bool = True,
     rvc_base: str = "http://127.0.0.1:8141",
 ) -> bytes:
     qs = urllib.parse.urlencode({
@@ -1244,6 +1302,7 @@ def _call_rvc_convert(
         "deesser": f"{deesser:.2f}",
         "rms_mix": f"{rms_mix:.2f}",
         "protect": f"{protect:.2f}",
+        "sing_mode": "1" if sing_mode else "0",
     })
     url = f"{rvc_base.rstrip('/')}/convert?{qs}"
     req = urllib.request.Request(url, data=vocal_wav, headers={"Content-Type": "audio/wav"}, method="POST")
@@ -1329,6 +1388,44 @@ def _search_bili_dual_route(query: str) -> tuple[list[dict[str, Any]], list[dict
 def _prepare_stems_from_bili(
     query: str, *, rvc_base: str, ffmpeg_bin: str, sep_quality: str = "balanced", on_progress: Any = None
 ) -> dict[str, Any]:
+    lrc_meta: dict[str, Any] | None = None
+    lrc_chorus: tuple[float, float, list[str]] | None = None
+    try:
+        from .sing_lrc import search_netease_with_lrc, try_download_netease_mp3
+
+        lrc_meta = search_netease_with_lrc(query, timeout=3.5)
+        if lrc_meta and isinstance(lrc_meta.get("chorus"), tuple):
+            lrc_chorus = lrc_meta["chorus"]
+            # 免 VIP 官方曲目且成功定位 LRC 副歌时，直接局部解码副歌并分离（极速无废片）
+            if int(lrc_meta.get("fee") or 0) in {0, 8}:
+                mp3_raw = try_download_netease_mp3(int(lrc_meta["id"]), timeout=7.5)
+                if mp3_raw:
+                    _emit_prog(on_progress, 18, f"LRC 精准切副歌 ({lrc_meta['name'][:16]})")
+                    with tempfile.TemporaryDirectory(prefix="sing_ne_") as td:
+                        mp3_p = Path(td) / "song.mp3"
+                        mp3_p.write_bytes(mp3_raw)
+                        c_start, c_end, c_lyrics = lrc_chorus
+                        clip_wav = decode_file_to_wav44k(mp3_p, ffmpeg_bin=ffmpeg_bin, start_sec=c_start, end_sec=c_end)
+                    ne_sep = _call_rvc_separate(
+                        clip_wav, rvc_base=rvc_base, dereverb=True, sep_quality=sep_quality, on_progress=on_progress
+                    )
+                    dur_ne = round(max(1.0, float(c_end) - float(c_start)), 2)
+                    return {
+                        "vocal_wav": ne_sep["vocal_wav"],
+                        "inst_wav": ne_sep["inst_wav"],
+                        "duration": dur_ne,
+                        "title": str(lrc_meta.get("name") or query)[:48],
+                        "artist": str(lrc_meta.get("artist") or ""),
+                        "lyrics": list(c_lyrics or []),
+                        "source": f"netease:{lrc_meta['id']}",
+                        "median_f0": ne_sep["median_f0"],
+                        "p90_f0": float(ne_sep.get("p90_f0") or 0.0),
+                        "suggested_pitch": ne_sep["suggested_pitch"],
+                        "sep_engine": str(ne_sep.get("sep_engine") or ""),
+                    }
+    except Exception:
+        pass
+
     _emit_prog(on_progress, 8, f"B 站双路由搜歌匹配《{query}》")
     orig_items, fem_items = _search_bili_dual_route(query)
     cands = select_bili_song_candidates(query, orig_items, fem_items)
@@ -1378,6 +1475,8 @@ def _prepare_stems_from_bili(
         "inst_wav": ins_trim,
         "duration": dur_s,
         "title": chosen["title"][:48],
+        "artist": str((lrc_meta or {}).get("artist") or chosen.get("author") or ""),
+        "lyrics": list(lrc_chorus[2]) if lrc_chorus else [],
         "source": f"bili:{chosen['bvid']}:{chosen.get('pick_kind', 'original')}",
         "median_f0": sep_res["median_f0"],
         "p90_f0": float(sep_res.get("p90_f0") or 0.0),
@@ -1434,6 +1533,8 @@ def sing_song_sync(
                     "inst_wav": (cdir / "inst.wav").read_bytes(),
                     "duration": float(meta_c.get("duration") or 24.0),
                     "title": cached_title,
+                    "artist": str(meta_c.get("artist") or ""),
+                    "lyrics": list(meta_c.get("lyrics") or []),
                     "source": str(meta_c.get("source") or "cache"),
                     "median_f0": float(meta_c.get("median_f0") or 0.0),
                     "p90_f0": float(meta_c.get("p90_f0") or 0.0),
@@ -1470,7 +1571,8 @@ def sing_song_sync(
         (cdir / "inst.wav").write_bytes(stems["inst_wav"])
         (cdir / "meta.json").write_text(
             json.dumps({
-                "query": q, "title": stems["title"], "source": stems["source"],
+                "query": q, "title": stems["title"], "artist": str(stems.get("artist") or ""),
+                "lyrics": list(stems.get("lyrics") or []), "source": stems["source"],
                 "duration": stems["duration"], "median_f0": stems["median_f0"],
                 "p90_f0": float(stems.get("p90_f0") or 0.0),
                 "suggested_pitch": stems["suggested_pitch"],
@@ -1534,6 +1636,8 @@ def sing_song_sync(
     out_meta = {
         "query": q,
         "title": stems["title"],
+        "artist": str(stems.get("artist") or ""),
+        "lyrics": list(stems.get("lyrics") or []),
         "source": stems["source"],
         "duration": stems["duration"],
         "pitch": use_pitch,

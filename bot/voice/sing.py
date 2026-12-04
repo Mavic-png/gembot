@@ -439,6 +439,13 @@ def select_bili_song_candidates(query: str, orig_items: list[dict[str, Any]], fe
                 s -= min(24.0, remix_hits * 18.0)
             if len(q_tokens) <= 1 and ("ft." in title_low or "feat." in title_low) and "ft" not in q_low:
                 s -= 8.0
+        # 优先单人独唱版：除非用户明确点名合唱/对唱，否则对男女对唱轻微降权、独唱版加分
+        want_duet = any(w in q_low for w in ("合唱", "对唱", "duet", "&"))
+        if not want_duet:
+            if any(w in title_low for w in ("合唱", "对唱", "男女对唱", "男女合唱", "duet")):
+                s -= 6.5
+            if any(w in title_low for w in ("独唱", "单人版", "个人版")):
+                s += 2.5
         # 惩罚现场/演唱会/怒吼/合唱/弹唱/清唱（用户明确指定时除外）
         live_hits = sum(1 for w in _NOISY_LIVE_CUES if w in low and w not in q_low)
         if live_hits:
@@ -939,6 +946,146 @@ def shift_inst_wav_semitones(
     return inst_wav
 
 
+def split_vocal_phrases_for_duet(
+    vocal_wav: bytes,
+    *,
+    min_sil_sec: float = 0.25,
+    min_phrase_sec: float = 1.5,
+) -> list[tuple[int, int]]:
+    """按静音气口中点将干声切分为连续无重叠的乐句样本区间 [(start, end), ...]，用于男女对唱分段变调。"""
+    import numpy as np
+
+    audio, sr = read_wav_pcm(vocal_wav)
+    mono = audio.mean(axis=1) if audio.ndim > 1 else audio
+    n = mono.shape[0]
+    if n < int(sr * 3.0):
+        return [(0, n)]
+    hop = max(1, int(sr * 0.02))
+    nf = n // hop
+    if nf < 20:
+        return [(0, n)]
+    rms = np.sqrt(np.mean(mono[: nf * hop].reshape(nf, hop) ** 2, axis=1) + 1e-12)
+    thresh = max(0.008, float(np.percentile(rms, 95)) * 0.05)
+    is_sil = rms < thresh
+    min_sil_f = max(2, int(round(min_sil_sec * sr / hop)))
+    cuts: list[int] = [0]
+    i = 0
+    while i < nf:
+        if not is_sil[i]:
+            i += 1
+            continue
+        j = i
+        while j < nf and is_sil[j]:
+            j += 1
+        if (j - i) >= min_sil_f and i > 4 and j < nf - 4:
+            cuts.append(((i + j) // 2) * hop)
+        i = j
+    cuts.append(n)
+    min_p = int(min_phrase_sec * sr)
+    phrases: list[tuple[int, int]] = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        if phrases and (b - a) < min_p:
+            phrases[-1] = (phrases[-1][0], b)
+        else:
+            phrases.append((a, b))
+    if len(phrases) >= 2 and (phrases[-1][1] - phrases[-1][0]) < min_p:
+        phrases[-2] = (phrases[-2][0], phrases[-1][1])
+        phrases.pop()
+    return phrases or [(0, n)]
+
+
+def detect_duet_phrase_pitches(
+    vocal_wav: bytes,
+    phrases: list[tuple[int, int]],
+    *,
+    rvc_base: str = "http://127.0.0.1:8141",
+    is_male_timbre: bool = False,
+) -> list[tuple[int, int, int]] | None:
+    """逐句检测基频：仅当确认存在明显男女双峰对唱（既有 <185Hz 男声句又有 >245Hz 女声句）时，
+    返回合并相邻同音高后的整八度分段 [(start, end, pitch), ...]；单人歌返回 None。"""
+    if len(phrases) < 2:
+        return None
+    audio, sr = read_wav_pcm(vocal_wav)
+    f0s: list[float] = []
+    for a, b in phrases:
+        seg_wav = write_wav_pcm(audio[a:b], sr)
+        info = _call_rvc_f0(seg_wav, rvc_base=rvc_base)
+        f0s.append(float(info.get("median_f0") or 0.0))
+    has_male = any(55.0 < f < 185.0 for f in f0s)
+    has_fem = any(f > 245.0 for f in f0s)
+    if not (has_male and has_fem):
+        return None
+    merged: list[tuple[int, int, int]] = []
+    for (a, b), f in zip(phrases, f0s):
+        if f <= 55.0:
+            p = merged[-1][2] if merged else 0
+        elif is_male_timbre:
+            p = -12 if f >= 215.0 else 0
+        else:
+            p = 12 if f < 210.0 else 0
+        if merged and merged[-1][2] == p:
+            merged[-1] = (merged[-1][0], b, p)
+        else:
+            merged.append((a, b, p))
+    return merged if len({s[2] for s in merged}) >= 2 else None
+
+
+def convert_duet_vocal_segmented(
+    vocal_wav: bytes,
+    segments: list[tuple[int, int, int]],
+    *,
+    model: str = "",
+    rvc_base: str = "http://127.0.0.1:8141",
+) -> bytes:
+    """按整八度分段逐段过 RVC 并用 25ms Hann 窗交叉淡化无缝拼回原时间轴（伴奏零移调、零跑调）。"""
+    import numpy as np
+
+    audio, sr = read_wav_pcm(vocal_wav)
+    n = audio.shape[0]
+    pad = int(sr * 0.10)
+    xfade = int(sr * 0.025)
+    out = np.zeros(n, dtype=np.float32)
+    weight = np.zeros(n, dtype=np.float32)
+    for a, b, seg_pitch in segments:
+        pa = max(0, a - pad)
+        pb = min(n, b + pad)
+        seg_in = write_wav_pcm(audio[pa:pb], sr)
+        seg_rvc = _call_rvc_convert(
+            seg_in,
+            pitch=seg_pitch,
+            model=model,
+            deesser=0.22,
+            rms_mix=0.25,
+            protect=0.33,
+            rvc_base=rvc_base,
+        )
+        conv, csr = read_wav_pcm(seg_rvc)
+        if conv.ndim > 1:
+            conv = conv.mean(axis=1)
+        if csr != sr and conv.size > 1:
+            conv = np.interp(
+                np.linspace(0, conv.size - 1, int(round(conv.size * sr / csr)), dtype=np.float32),
+                np.arange(conv.size, dtype=np.float32),
+                conv,
+            ).astype(np.float32)
+        trim_l = a - pa
+        tgt_len = b - a
+        piece = conv[trim_l : trim_l + tgt_len]
+        if piece.size < tgt_len:
+            piece = np.pad(piece, (0, tgt_len - piece.size))
+        w = np.ones(tgt_len, dtype=np.float32)
+        fi = min(xfade, tgt_len // 4)
+        if a > 0 and fi > 1:
+            w[:fi] = np.linspace(0.0, 1.0, fi, dtype=np.float32)
+        if b < n and fi > 1:
+            w[-fi:] = np.linspace(1.0, 0.0, fi, dtype=np.float32)
+        out[a:b] += piece * w
+        weight[a:b] += w
+    nz = weight > 1e-4
+    out[nz] /= weight[nz]
+    return write_wav_pcm(out, sr)
+
+
 def _call_rvc_f0(vocal_wav: bytes, *, rvc_base: str = "http://127.0.0.1:8141") -> dict[str, Any]:
     url = f"{rvc_base.rstrip('/')}/f0"
     req = urllib.request.Request(url, data=vocal_wav, headers={"Content-Type": "audio/wav"}, method="POST")
@@ -1335,23 +1482,48 @@ def sing_song_sync(
         _prune_song_cache(cache_root, max_keep=25)
 
     is_male_timbre = bool(rvc_model and (Path(r"F:\rvc\RVC模型库\06_男声") / f"{rvc_model}.pth").is_file())
-    use_pitch, inst_shift = plan_sing_pitch_shift(
-        float(stems.get("median_f0") or 0.0),
-        float(stems.get("p90_f0") or 0.0),
-        explicit_pitch=pitch,
-        is_male_timbre=is_male_timbre,
+    med_f0 = float(stems.get("median_f0") or 0.0)
+    p90_f0 = float(stems.get("p90_f0") or 0.0)
+    title_low_s = str(stems.get("title") or "").lower()
+    maybe_duet = (
+        pitch is None
+        and (
+            any(w in title_low_s for w in ("合唱", "对唱", "duet", "&", "/"))
+            or (med_f0 > 55.0 and p90_f0 / med_f0 >= 1.75)
+            or (155.0 <= med_f0 <= 265.0)
+        )
     )
-    stage_lbl = f"RVC 声线转换 ({use_pitch:+d} key" + (f", 伴奏同步 {inst_shift:+d})" if inst_shift else ")")
-    _emit_prog(on_progress, 84, stage_lbl)
-    rvc_voc = _call_rvc_convert(
-        stems["vocal_wav"],
-        pitch=use_pitch,
-        model=rvc_model,
-        deesser=0.22,
-        rms_mix=0.25,
-        protect=0.33,
-        rvc_base=rvc_base,
-    )
+    duet_segs: list[tuple[int, int, int]] | None = None
+    if maybe_duet:
+        try:
+            phrases = split_vocal_phrases_for_duet(stems["vocal_wav"])
+            duet_segs = detect_duet_phrase_pitches(
+                stems["vocal_wav"], phrases, rvc_base=rvc_base, is_male_timbre=is_male_timbre
+            )
+        except Exception:
+            duet_segs = None
+
+    if duet_segs:
+        use_pitch, inst_shift = 0, 0
+        _emit_prog(on_progress, 84, f"男女对唱按乐句分段 RVC ({len(duet_segs)} 段整八度)")
+        rvc_voc = convert_duet_vocal_segmented(
+            stems["vocal_wav"], duet_segs, model=rvc_model, rvc_base=rvc_base
+        )
+    else:
+        use_pitch, inst_shift = plan_sing_pitch_shift(
+            med_f0, p90_f0, explicit_pitch=pitch, is_male_timbre=is_male_timbre
+        )
+        stage_lbl = f"RVC 声线转换 ({use_pitch:+d} key" + (f", 伴奏同步 {inst_shift:+d})" if inst_shift else ")")
+        _emit_prog(on_progress, 84, stage_lbl)
+        rvc_voc = _call_rvc_convert(
+            stems["vocal_wav"],
+            pitch=use_pitch,
+            model=rvc_model,
+            deesser=0.22,
+            rms_mix=0.25,
+            protect=0.33,
+            rvc_base=rvc_base,
+        )
     _emit_prog(on_progress, 94, "清晰度 EQ 混音与响度对齐")
     inst_for_mix = (
         shift_inst_wav_semitones(stems["inst_wav"], inst_shift, ffmpeg_bin=ffmpeg_bin)

@@ -2318,15 +2318,30 @@ class WX4DesktopChannel(BaseChannel):
         if gui is None:
             return False
 
+        def _fg_title() -> str:
+            if sys.platform != "win32":
+                return ""
+            try:
+                import ctypes
+
+                u32 = ctypes.windll.user32
+                hwnd = u32.GetForegroundWindow()
+                buf = ctypes.create_unicode_buffer(128)
+                u32.GetWindowTextW(hwnd, buf, 128)
+                return buf.value or ""
+            except Exception:
+                return ""
+
         def _focus_input_box() -> bool:
             if not gui.ensure_visible():
                 logger.warning("[wx4] 微信窗口不可见，无法录制语音条")
                 return False
             if not self._ensure_target_chat_sync(session_id):
                 return False
+            time.sleep(0.25)
             gui.bring_to_front()
-            time.sleep(0.15)
-            # 必须物理点击输入框激活 Qt 窗口焦点，避免静置数分钟后仅 SetFocus() 无法触发 ralt 语音快捷键
+            time.sleep(0.20)
+            # 必须物理点击输入框激活 Qt 窗口焦点，避免切窗或静置后仅 SetFocus() 无法触发 ralt 语音快捷键
             box = gui.get_input_box() if hasattr(gui, "get_input_box") else None
             if box is not None and hasattr(gui, "focus_input"):
                 try:
@@ -2339,35 +2354,44 @@ class WX4DesktopChannel(BaseChannel):
                     edit.SetFocus()
                 except Exception:
                     pass
-            time.sleep(0.12)
+            time.sleep(0.18)
             return True
 
-        def _wait_landed(before_lid: int | None) -> bool:
+        def _wait_landed(before_lid: int | None) -> tuple[bool, int | None]:
             if before_lid is None:
-                return True
-            for _ in range(6):
-                time.sleep(0.30)
+                return True, None
+            cur_lid: int | None = before_lid
+            for _ in range(7):
+                time.sleep(0.40)
                 cur_lid = self._latest_chat_local_id_sync(session_id)
                 if cur_lid is not None and cur_lid > before_lid:
-                    return True
-            return False
+                    return True, cur_lid
+            return False, cur_lid
 
         before_lid = self._latest_chat_local_id_sync(session_id)
         if not _focus_input_box():
             return False
         if not record_and_send_wav(wav_path, hotkey=hotkey):
             return False
-        if _wait_landed(before_lid):
+        landed, cur_lid = _wait_landed(before_lid)
+        if landed:
             return True
-        logger.warning("[wx4] 绿条语音未检测到落库（可能微信静置失焦），重新聚焦输入框重试一次 (%s)", session_id)
+        logger.warning(
+            "[wx4] 绿条语音未检测到落库 (session=%s, fg=%r, lid=%s->%s)，重新聚焦输入框重试一次",
+            session_id, _fg_title(), before_lid, cur_lid,
+        )
         before_retry = self._latest_chat_local_id_sync(session_id)
         if not _focus_input_box():
             return False
         if not record_and_send_wav(wav_path, hotkey=hotkey):
             return False
-        if _wait_landed(before_retry):
+        landed2, cur_lid2 = _wait_landed(before_retry)
+        if landed2:
             return True
-        logger.warning("[wx4] 绿条语音重试后仍未落库，回退文字/文件兜底防止回复静默丢失 (%s)", session_id)
+        logger.warning(
+            "[wx4] 绿条语音重试后仍未落库 (session=%s, fg=%r, lid=%s->%s)，回退音频文件兜底",
+            session_id, _fg_title(), before_retry, cur_lid2,
+        )
         return False
 
     async def send_voice(self, session_id: str, audio_path: Path) -> bool:

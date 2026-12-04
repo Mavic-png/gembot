@@ -260,6 +260,10 @@ def handle_command(
             cur = voice.get_session_timbre(session_id, vconf) if hasattr(voice, "get_session_timbre") else "默认"
             names = "、".join(profiles.keys()) if profiles else "甜美"
             return f"当前音色：{cur or '默认'}\n可用音色：{names}\n用法：/voice 温柔（或直接聊天说「温柔一点」）"
+        def_timbre = str(vconf.get("default_timbre") or "").strip()
+        if arg.lower() in {"默认", "恢复", "reset", "default"} or (def_timbre and arg.lower() == def_timbre.lower()):
+            voice.set_session_timbre(session_id, "")
+            return f"已恢复当前会话为默认音色（{def_timbre or '默认'}），下一条语音立即生效。"
         for name, spec in profiles.items():
             kws = (spec.get("keywords") or []) if isinstance(spec, dict) else []
             if arg == name or arg.lower() == str((spec or {}).get("rvc_model", "")).lower() or any(arg in str(k) for k in kws):

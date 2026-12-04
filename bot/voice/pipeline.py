@@ -160,6 +160,16 @@ class VoicePipeline:
         has_voice_cue = any(c in text for c in _TIMBRE_VOICE_CUES)
         has_adj_cue = any(c in text for c in _TIMBRE_ADJ_CUES)
         compact = re.sub(r"[\s，,。！？!?~～]+", "", text)
+        for rk in ("默认音色", "换回原来", "恢复音色", "恢复默认"):
+            ridx = text.find(rk)
+            if ridx >= 0:
+                clause_start = max((text.rfind(p, 0, ridx) for p in "，,。！？!?；;"), default=-1) + 1
+                prefix = text[max(clause_start, ridx - 6) : ridx]
+                if any(neg in prefix for neg in _TIMBRE_NEG_WORDS):
+                    return None
+                def_t = str(conf.get("default_timbre") or "").strip()
+                if def_t:
+                    return def_t
         profiles: dict[str, Any] = conf.get("timbre_profiles") or {}
         for name, spec in profiles.items():
             if not isinstance(spec, dict):
@@ -561,7 +571,7 @@ class VoicePipeline:
         )
         eff_mood = "tender" if user_mood == "distressed" else mood_tag
         has_explicit_pitch = ("pitch" in profile) or (
-            "rvc_pitch" in conf and (not rvc_model or timbre_name == conf.get("default_timbre"))
+            not profile and timbre_name == conf.get("default_timbre") and int(conf.get("rvc_pitch", 0)) != 0
         )
         base_pitch = (
             int(profile["pitch"])

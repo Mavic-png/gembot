@@ -101,8 +101,11 @@ def locate_chorus_from_lrc(
     n = len(lines)
     line_ends: list[float] = []
     for i in range(n):
-        nxt = lines[i + 1][0] if i + 1 < n else min(est_dur, lines[i][0] + 4.5)
-        line_ends.append(min(nxt, lines[i][0] + 5.8))
+        if i + 1 < n:
+            nxt = max(lines[i][0] + 0.8, lines[i + 1][0] - 0.12)
+            line_ends.append(min(nxt, lines[i][0] + 5.5))
+        else:
+            line_ends.append(min(est_dur, lines[i][0] + 4.5))
 
     min_start = min(max(10.0, est_dur * 0.12), max(0.0, est_dur - max_clip_sec - 4.0))
     best_idx = -1
@@ -166,7 +169,8 @@ def locate_chorus_from_lrc(
     if (end_ts - start_ts) < 9.5 or len(picked_lyrics) < 2:
         return None
     clip_start = max(0.0, start_ts - 0.35)
-    clip_end = min(est_dur, end_ts + 0.45)
+    last_k = best_idx + len(picked_lyrics) - 1
+    clip_end = min(est_dur, lines[last_k + 1][0] - 0.08 if last_k + 1 < n else end_ts + 0.35)
     return round(clip_start, 2), round(clip_end, 2), picked_lyrics[:6]
 
 
@@ -213,13 +217,20 @@ def search_netease_with_lrc(query: str, *, timeout: float = 3.8) -> dict[str, An
         sc_pen = -5.0 if (("live" in hay or "现场" in hay) and not ("live" in q_low or "现场" in q_low)) else 0.0
         hits = sum(1 for tk in q_tokens if tk in hay)
         fee = int(s.get("fee") or 0)
-        free_bonus = 2.0 if fee in {0, 8} else 0.0
-        sc = (8 - idx) * 1.2 + hits * 4.0 + free_bonus + sc_pen
+        free_bonus = 0.4 if fee in {0, 8} else 0.0
+        sc = (8 - idx) * 1.5 + hits * 4.0 + free_bonus + sc_pen
         if q_tokens and q_tokens[-1] == name.lower():
             sc += 5.0
         if sc > best_sc:
             best_sc = sc
-            chosen = {"id": int(s["id"]), "name": name, "artist": artist, "duration_sec": round(dur_s, 2), "fee": fee}
+            chosen = {
+                "id": int(s["id"]),
+                "name": name,
+                "artist": artist,
+                "duration_sec": round(dur_s, 2),
+                "fee": fee,
+                "all_tokens_matched": bool(q_tokens and all(tk in hay for tk in q_tokens)),
+            }
 
     if chosen is None:
         return None
@@ -331,6 +342,18 @@ def render_sing_vinyl_mp4(
 
     draw.text((262, h - 46), "Hydrogen Vocal Studio · 44.1kHz Stereo", font=f_tag, fill=(112, 122, 162))
 
+    import io
+    import wave
+
+    dur_sec = 0.0
+    try:
+        with wave.open(io.BytesIO(stereo_wav), "rb") as wf:
+            fr = wf.getframerate()
+            if fr > 0:
+                dur_sec = max(1.0, wf.getnframes() / float(fr))
+    except Exception:
+        dur_sec = 0.0
+
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with tempfile.TemporaryDirectory(prefix="sing_mp4_") as td:
         td_p = Path(td)
@@ -339,6 +362,7 @@ def render_sing_vinyl_mp4(
         mp4_p = td_p / "out.mp4"
         img.save(card_p, format="PNG")
         wav_p.write_bytes(stereo_wav)
+        t_args = ["-t", f"{dur_sec:.2f}"] if dur_sec > 0.0 else []
         for vcodec in (
             ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "25"],
             ["-c:v", "mpeg4", "-q:v", "5"],
@@ -350,7 +374,7 @@ def render_sing_vinyl_mp4(
                 *vcodec,
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-                "-shortest", "-movflags", "+faststart",
+                "-shortest", *t_args, "-movflags", "+faststart",
                 str(mp4_p),
             ]
             proc = subprocess.run(cmd, capture_output=True, timeout=25, check=False, creationflags=flags)

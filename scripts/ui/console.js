@@ -198,6 +198,7 @@ function applyState(data) {
 
   $("gwPort").textContent = `:${st.gateway_port || 8142}`;
   $("qhRange").textContent = `${st.quiet_label || "01:00-08:00"} 休眠`;
+  if ($("segAuto")) $("segAuto").title = `夜间 ${st.quiet_label || "01:00-08:00"} 自动休眠省显存`;
 
   setPill("dGw", "tGw", st.gateway ? "ok" : "", st.gateway ? "运行中" : "未运行");
   setPill("dWd", "tWd", st.watchdog_pid ? "ok" : "", st.watchdog_pid ? "守护中" : "未运行");
@@ -445,6 +446,10 @@ function renderGroupSettings(gs) {
   document.querySelectorAll("#singQualitySeg .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.sq === sq);
   });
+  const sm = gs.sing_mix_mode || "clear_bubble";
+  document.querySelectorAll("#singModeSeg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.sm === sm);
+  });
   const lim = Number(gs.image_gen_daily_limit ?? 3);
   const ovCount = Object.keys(gs.group_overrides || {}).length;
   $("imgLimitBadge").textContent = (lim > 0 ? `${lim}张/天` : "已关") + (ovCount ? `·${ovCount}` : "");
@@ -511,6 +516,9 @@ document.querySelectorAll("#grpChimeSeg .seg-btn").forEach((b) => {
 });
 document.querySelectorAll("#singQualitySeg .seg-btn").forEach((b) => {
   b.onclick = () => patchGroup({ sing_sep_quality: b.dataset.sq });
+});
+document.querySelectorAll("#singModeSeg .seg-btn").forEach((b) => {
+  b.onclick = () => patchGroup({ sing_mix_mode: b.dataset.sm });
 });
 $("togPat").onclick = () => patchGroup({ pat_reply_enabled: !$("togPat").classList.contains("on") });
 $("togSplit").onclick = () => patchGroup({ split_reply: !$("togSplit").classList.contains("on") });

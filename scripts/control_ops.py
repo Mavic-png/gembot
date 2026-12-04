@@ -608,6 +608,9 @@ def set_default_timbre(timbre_name: str, root: Path = ROOT_DIR) -> tuple[bool, s
             entry = cat_by_low[target.lower()]
             target = str(entry["stem"])
             obj["default_timbre"] = target
+            for cfg in profs.values():
+                if isinstance(cfg, dict) and isinstance(cfg.get("keywords"), list):
+                    cfg["keywords"] = [k for k in cfg["keywords"] if k not in _DEFAULT_TIMBRE_KWS]
             rvc_stem = target
             rvc_path = str(entry["path"])
         else:
@@ -633,6 +636,7 @@ _GROUP_DEFAULTS = {
     "split_reply": True,
     "voice_probability": 0.38,
     "sing_sep_quality": "balanced",
+    "sing_mix_mode": "clear_bubble",
     "image_gen_daily_limit": 3,
     "bili_surf_group": True,
     "bili_surf_dm": True,
@@ -653,7 +657,15 @@ def get_group_settings(root: Path = ROOT_DIR) -> dict:
     out = dict(_GROUP_DEFAULTS)
     for k in ("group_overrides", "user_remarks", "user_profiles", "group_remarks", "group_notes"):
         out[k] = {}
-    p = root / "config" / "group_settings.json"
+    data_p = root / "data" / "group_settings.json"
+    legacy_p = root / "config" / "group_settings.json"
+    if not data_p.is_file() and legacy_p.is_file():
+        try:
+            data_p.parent.mkdir(parents=True, exist_ok=True)
+            data_p.write_text(legacy_p.read_text(encoding="utf-8"), encoding="utf-8")
+        except Exception:
+            pass
+    p = data_p if data_p.is_file() else legacy_p
     if p.is_file():
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
@@ -707,6 +719,10 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
         sq = str(patch["sing_sep_quality"]).strip().lower()
         if sq in ("balanced", "ultra"):
             cur["sing_sep_quality"] = sq
+    if "sing_mix_mode" in patch:
+        sm = str(patch["sing_mix_mode"]).strip().lower()
+        if sm in ("clear_bubble", "acappella", "vinyl_mp4"):
+            cur["sing_mix_mode"] = sm
     if "image_gen_daily_limit" in patch:
         cur["image_gen_daily_limit"] = max(0, min(50, int(patch["image_gen_daily_limit"])))
     if "bili_surf_group" in patch:
@@ -786,7 +802,7 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
         cur["group_notes"] = gn
     cur["updated_at"] = int(_dt.datetime.now().timestamp() * 1000)
 
-    p = root / "config" / "group_settings.json"
+    p = root / "data" / "group_settings.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -820,7 +836,8 @@ def save_group_settings(patch: dict, root: Path = ROOT_DIR) -> tuple[bool, str, 
     msg = (
         f"群聊设置已保存并实时同步：{mode_txt} | 抓撤回:{rc_map.get(cur['recall_catch_mode'])} | "
         f"语音:{int(cur['voice_probability']*100)}% | 插嘴:{ch_txt} | "
-        f"拍一拍:{'开' if cur['pat_reply_enabled'] else '关'} | 分段:{'开' if cur['split_reply'] else '关'}"
+        f"拍一拍:{'开' if cur['pat_reply_enabled'] else '关'} | 分段:{'开' if cur['split_reply'] else '关'} | "
+        f"点歌:{ {'clear_bubble': '微伴奏', 'acappella': '纯清唱', 'vinyl_mp4': '歌词MV'}.get(cur.get('sing_mix_mode', 'clear_bubble'), '微伴奏') }"
     )
     return True, msg, cur
 

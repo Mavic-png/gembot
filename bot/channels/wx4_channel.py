@@ -1035,10 +1035,11 @@ class WX4DesktopChannel(BaseChannel):
                 return True, cleaned, True, True
             return False, cleaned, True, False
 
-        # mode == "free"：高活跃自由聊，但仍自动过滤纯旁观附和短词，且非直接点名时允许 AI [NO_REPLY] 读空气
-        if not is_explicit_self and not alias_hit and _is_trivial_ack(cleaned):
+        # mode == "free"：高活跃自由聊，但仍自动过滤纯旁观附和短词，且非直接点名/斜杠指令时允许 AI [NO_REPLY] 读空气
+        is_slash_cmd = cleaned.startswith("/") and len(cleaned) >= 2 and not cleaned.startswith("//")
+        if not is_explicit_self and not alias_hit and not is_slash_cmd and _is_trivial_ack(cleaned):
             return False, cleaned, True, False
-        if is_explicit_self or alias_hit:
+        if is_explicit_self or alias_hit or is_slash_cmd:
             self.mark_group_engaged(chat_name, sender, now_ts=now)
             return bool(cleaned), cleaned, True, False
         return bool(cleaned), cleaned, True, True

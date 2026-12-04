@@ -1,6 +1,5 @@
 {
   "enabled": true,
-  "uid": "441826113",
   "interval_minutes": 90,
   "max_prompt_items": 5,
   "circles": [

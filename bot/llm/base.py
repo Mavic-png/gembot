@@ -109,7 +109,11 @@ def build_system_instruction(
         "2) B站搜视频发卡片 `[BILI:关键词]`：仅当对方明确让你去 B 站找并推送某主题视频卡片时在末尾附该标签，日常闲聊不要附；"
         "3) 隐性情绪感知 `[UMOOD:distressed]` 或 `[UMOOD:excited]`：若从语境听出对方明显的隐性低落委屈（如“算了没什么”或强颜欢笑苦笑）或发自内心的喜讯激动，可在回复最末尾附该隐藏标签，普通闲聊不附。"
         if not allow_no_reply
-        else ""
+        else (
+            "【读空气与隐藏技能标签】若判断群友是在彼此聊天无需插嘴，必须只输出唯一标记 `[NO_REPLY]`（绝不附带任何其他文字或标签）；"
+            "仅当明确判断对方是在跟氢基米点歌/换歌时，才回复简短开嗓过渡话并在末尾附 `[SING:歌手 歌名]`（发给用户前会自动隐藏）；"
+            "若听出对方隐性情绪明显（委屈低落或真切喜讯），可在正常回复末尾附 `[UMOOD:distressed]` 或 `[UMOOD:excited]`。"
+        )
     )
     sections.append(
         f"## 当前场景\n当前时间：{now_txt}。{city_txt}{gap_txt}{sleepy_txt}你正在{scene}中回复消息{who}。{group_note}{sense_note}{action_note}{no_reply_note}直接给出回复正文，不要解释你的思考过程。"

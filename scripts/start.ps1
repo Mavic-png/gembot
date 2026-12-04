@@ -128,8 +128,28 @@ if (Test-Path $vConfPath) {
 }
 $curH = (Get-Date).Hour
 $night = if ($qhStart -gt $qhEnd) { ($curH -ge $qhStart -or $curH -lt $qhEnd) } else { ($curH -ge $qhStart -and $curH -lt $qhEnd) }
+$audOverride = ''
+$audFlag = Join-Path $DataDir 'audio_override.flag'
+if (Test-Path $audFlag) {
+    $rawOv = (Get-Content $audFlag -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($rawOv) {
+        $ovParts = $rawOv.Trim().Split('|')
+        $ovMode = $ovParts[0].ToLower()
+        $ovExpired = $false
+        if ($ovParts.Count -ge 2 -and $ovParts[1] -match '^\d+$') {
+            $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            if ($nowUnix -gt [int64]$ovParts[1]) {
+                Remove-Item $audFlag -Force -ErrorAction SilentlyContinue
+                $ovExpired = $true
+            }
+        }
+        if (-not $ovExpired -and $ovMode -in @('on', 'off')) { $audOverride = $ovMode }
+    }
+}
 if ($voiceOn -and $voiceAuto) {
-    if ($night) {
+    if ($audOverride -eq 'off') {
+        Write-Host '  [跳过] 当前处于手动「休眠省显存」模式，不拉起音频模型' -ForegroundColor DarkGray
+    } elseif ($night -and $audOverride -ne 'on') {
         Write-Host ("  [跳过] 当前夜间时段 ({0:D2}:00-{1:D2}:00)，不拉起音频模型省显存" -f $qhStart, $qhEnd) -ForegroundColor DarkGray
     } else {
         if (-not (Port-Open 8137)) {

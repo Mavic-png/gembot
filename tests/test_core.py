@@ -4217,6 +4217,229 @@ class TestCore(unittest.TestCase):
             flag.write_text("on|9999999999\n", encoding="ascii")
             self.assertFalse(_is_audio_off_flag(str(root)))
 
+    def test_sing_hardening_and_group_settings_isolation(self) -> None:
+        import io
+        import json
+        import unittest.mock as _mock
+        from bot.voice.gateway import load_host_group_settings
+        from bot.voice.sing import parse_sing_request
+        from bot.voice.sing_lrc import locate_chorus_from_lrc, search_netease_with_lrc
+        from scripts.control_ops import get_group_settings, save_group_settings
+
+        # 1. 清唱前缀识别成功
+        req_ac = parse_sing_request("清唱首晴天")
+        self.assertIsNotNone(req_ac)
+        assert req_ac is not None
+        self.assertIn("晴天", req_ac["query"])
+        self.assertEqual(req_ac.get("mix_mode"), "acappella")
+        req_rand = parse_sing_request("清唱一首")
+        self.assertIsNotNone(req_rand)
+        assert req_rand is not None
+        self.assertTrue(req_rand["random"])
+        self.assertEqual(req_rand.get("mix_mode"), "acappella")
+
+        # 2. search_netease_with_lrc 免费野鸡翻唱不得反超排名第一的 VIP 原唱
+        fake_search = {
+            "result": {
+                "songs": [
+                    {"id": 1001, "name": "晴天", "ar": [{"name": "周杰伦"}], "dt": 269000, "fee": 1},
+                    {"id": 2002, "name": "晴天", "ar": [{"name": "路人翻唱"}], "dt": 265000, "fee": 0},
+                ]
+            }
+        }
+        fake_lrc = {"lrc": {"lyric": ""}}
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeOpener:
+            def open(self, req, timeout=3.8):
+                url = getattr(req, "full_url", str(req))
+                payload = fake_lrc if "song/lyric" in url else fake_search
+                return _FakeResp(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+        with _mock.patch("bot.voice.sing_lrc._music_opener", return_value=_FakeOpener()):
+            picked = search_netease_with_lrc("晴天")
+        self.assertIsNotNone(picked)
+        assert picked is not None
+        self.assertEqual(picked["id"], 1001)
+        self.assertTrue(picked["all_tokens_matched"])
+
+        # 3. locate_chorus_from_lrc 绝不越界吞入下一句时间戳
+        lrc_tight = "\n".join([
+            "[00:10.00]主歌第一句开始唱",
+            "[00:15.00]主歌第二句继续唱",
+            "[00:35.00][01:25.00]副歌第一句拉满情绪",
+            "[00:40.00][01:30.00]副歌第二句大家合唱",
+            "[00:45.00][01:35.00]副歌第三句高音冲刺",
+            "[00:50.00][01:40.00]副歌第四句收尾落幕",
+            "[00:54.50]下一句紧挨着绝不能被吞进去",
+            "[01:02.00]第二段主歌换个故事",
+        ])
+        chorus = locate_chorus_from_lrc(lrc_tight, total_dur_sec=140.0)
+        self.assertIsNotNone(chorus)
+        assert chorus is not None
+        _st, ed, _lyrics = chorus
+        self.assertLess(ed, 54.50)
+
+        # 4. data/group_settings.json 读写隔离，不污染 config/group_settings.json
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_p = root / "config" / "group_settings.json"
+            cfg_p.parent.mkdir(parents=True, exist_ok=True)
+            cfg_p.write_text(json.dumps({"group_reply_mode": "smart", "user_remarks": {}}, ensure_ascii=False), encoding="utf-8")
+            got = get_group_settings(root)
+            self.assertEqual(got["group_reply_mode"], "smart")
+            self.assertTrue((root / "data" / "group_settings.json").is_file())
+            ok, _msg, cur = save_group_settings({"user_remarks": {"群A::小明": "阿明"}, "sing_mix_mode": "acappella"}, root=root)
+            self.assertTrue(ok)
+            self.assertEqual(cur["user_remarks"].get("群A::小明"), "阿明")
+            # config 模板未被写入私人备注，gateway 优先读取 data/group_settings.json
+            cfg_after = json.loads(cfg_p.read_text(encoding="utf-8"))
+            self.assertEqual(cfg_after.get("user_remarks"), {})
+            gw_loaded = load_host_group_settings(root)
+            self.assertEqual(gw_loaded["user_remarks"].get("群A::小明"), "阿明")
+            self.assertEqual(gw_loaded["sing_mix_mode"], "acappella")
+
+    def test_sing_lrc_anchor_trim_strict_duet_and_mv_suffix(self) -> None:
+        import unittest.mock as _mock
+        import numpy as np
+        from bot.voice.sing import (
+            detect_duet_phrase_pitches,
+            trim_to_complete_phrases,
+            write_wav_pcm,
+        )
+
+        # 1. 总长 22s（前后各 3.5s 含邻句残音 + 气口停顿），传 anchor_start_sec=3.5, max_sec=26.0 时精准裁掉前后残音不早退
+        sr = 16000
+        t = np.linspace(0.0, 22.0, sr * 22, endpoint=False, dtype=np.float32)
+        voc = np.zeros_like(t)
+        for s0, s1 in ((0.2, 2.7), (3.5, 18.5), (19.3, 21.8)):
+            mask = (t >= s0) & (t <= s1)
+            voc[mask] = 0.25 * np.sin(2.0 * np.pi * 330.0 * t[mask])
+        ins = 0.06 * np.sin(2.0 * np.pi * 165.0 * t)
+        _vt, _it, dur_s = trim_to_complete_phrases(
+            write_wav_pcm(voc, sr),
+            write_wav_pcm(ins, sr),
+            min_sec=12.0,
+            ideal_sec=15.0,
+            max_sec=26.0,
+            anchor_start_sec=3.5,
+        )
+        self.assertGreaterEqual(dur_s, 14.0)
+        self.assertLessEqual(dur_s, 16.8)
+
+        # 2. strict_acoustic=True：男高音独唱 (165Hz + 280Hz) 返回 None；真男女双峰对唱 (140Hz + 360Hz) 返回分段
+        dummy_wav = write_wav_pcm(np.zeros(sr * 6, dtype=np.float32), sr)
+        phrases = [(0, sr * 2), (sr * 2, sr * 4), (sr * 4, sr * 6)]
+        tenor_seq = iter([{"median_f0": 165.0}, {"median_f0": 280.0}, {"median_f0": 170.0}])
+        with _mock.patch("bot.voice.sing._call_rvc_f0", side_effect=lambda *a, **kw: next(tenor_seq)):
+            self.assertIsNone(detect_duet_phrase_pitches(dummy_wav, phrases, strict_acoustic=True))
+
+        duet_seq = iter([{"median_f0": 140.0}, {"median_f0": 360.0}, {"median_f0": 145.0}])
+        with _mock.patch("bot.voice.sing._call_rvc_f0", side_effect=lambda *a, **kw: next(duet_seq)):
+            segs = detect_duet_phrase_pitches(dummy_wav, phrases, strict_acoustic=True)
+        self.assertIsNotNone(segs)
+        assert segs is not None
+        self.assertEqual([p for _, _, p in segs], [12, 0, 12])
+
+        # 3. "唱首晴天 歌词mv" 剥离为 query="晴天" 且 mix_mode="vinyl_mp4"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+            captured: list[tuple] = []
+
+            def _fake_sing(*args):
+                captured.append(args)
+                return True, b"\x00" * 8192, {"title": "晴天", "duration": "16.0", "source": "bili:BV1", "format": "mp4"}, ""
+
+            async def _run() -> None:
+                c = BotConfig(root_dir=root, db_path=root / "mv.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=FakeLLM())
+                with _mock.patch.object(app, "_call_host_sing_sync", side_effect=_fake_sing):
+                    await app.on_incoming(IncomingMessage("fake", "测试群MV", "xw", "xw", "唱首晴天 歌词mv", is_group=True))
+                await app.stop()
+
+            asyncio.run(_run())
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(captured[0][0], "晴天")
+            self.assertEqual(captured[0][3], "vinyl_mp4")
+
+    def test_release_privacy_default_timbre_and_group_no_reply_sing(self) -> None:
+        import json
+        import unittest.mock as _mock
+        from bot.voice.pipeline import VoicePipeline
+
+        # 1. config/bili_profile.json 不含私人 uid 字段
+        bp = json.loads((Path(__file__).resolve().parents[1] / "config" / "bili_profile.json").read_text(encoding="utf-8"))
+        self.assertNotIn("uid", bp)
+
+        # 2. default_timbre="keruanshaonv" 恢复默认音色识别与否定词防误触
+        vconf = {
+            "default_timbre": "keruanshaonv",
+            "timbre_profiles": {
+                "少萝": {"rvc_model": "shaoluo", "keywords": ["萝莉音", "少萝"]},
+            },
+        }
+        self.assertEqual(VoicePipeline.detect_timbre_request("换回原来声音", vconf), "keruanshaonv")
+        self.assertIsNone(VoicePipeline.detect_timbre_request("别换回原来声音", vconf))
+
+        # 3. 群聊 allow_no_reply=True（chime_in=True）防旁观误抢麦 + [SING:...] 透传原句清唱模式
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            (root / "config" / "persona.md").write_text("你是氢基米。", encoding="utf-8")
+
+            class _SeqLLM(BaseLLM):
+                provider_name = "seq"
+
+                def __init__(self, replies: list[str]) -> None:
+                    self._replies = iter(replies)
+
+                async def generate(self, *, system_prompt, history, user_message):
+                    return LLMResult(text=next(self._replies), provider="seq", model="m1")
+
+            captured: list[tuple] = []
+
+            def _fake_sing(*args):
+                captured.append(args)
+                return True, b"\x00" * 8192, {"title": "晴天", "duration": "16.0", "source": "bili:BV1", "format": "wav"}, ""
+
+            async def _run() -> None:
+                c = BotConfig(root_dir=root, db_path=root / "nr.db", debounce_seconds=0.0, min_reply_delay=0.0, max_reply_delay=0.0)
+                ch = FakeChannel()
+                app = BotApp(c, channel=ch, llm=_SeqLLM(["[NO_REPLY]", "好嘞马上给你清唱 [SING:周杰伦 晴天]"]))
+                with _mock.patch.object(app, "_call_host_sing_sync", side_effect=_fake_sing):
+                    # 3a. 群友聊天说“来一首晴天”，模型返回 [NO_REPLY] -> 静默跳过，绝不误触发点歌
+                    await app.on_incoming(
+                        IncomingMessage(
+                            "fake", "测试群NR", "甲", "甲", "来一首晴天",
+                            is_group=True, raw={"chime_in": True, "allow_no_reply": True},
+                        )
+                    )
+                    self.assertEqual(len(captured), 0)
+                    self.assertEqual(len(ch.sent_texts), 0)
+
+                    # 3b. 模型确认是在对机器人点歌并输出 [SING:周杰伦 晴天]，原句含“清唱” -> 透传 mix_mode="acappella"
+                    await app.on_incoming(
+                        IncomingMessage(
+                            "fake", "测试群NR", "甲", "甲", "那你清唱一遍晴天吧",
+                            is_group=True, raw={"chime_in": True, "allow_no_reply": True},
+                        )
+                    )
+                    self.assertEqual(len(captured), 1)
+                    self.assertEqual(captured[0][0], "周杰伦 晴天")
+                    self.assertEqual(captured[0][3], "acappella")
+                await app.stop()
+
+            asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

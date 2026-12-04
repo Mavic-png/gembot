@@ -855,6 +855,7 @@ def load_host_group_settings(root: Path | None = None) -> dict:
         "split_reply": True,
         "voice_probability": 0.38,
         "sing_sep_quality": "balanced",
+        "sing_mix_mode": "clear_bubble",
         "image_gen_daily_limit": 3,
         "bili_surf_group": True,
         "bili_surf_dm": True,
@@ -868,7 +869,9 @@ def load_host_group_settings(root: Path | None = None) -> dict:
         "group_notes": {},
         "updated_at": 0,
     }
-    p = base / "config" / "group_settings.json"
+    data_p = base / "data" / "group_settings.json"
+    legacy_p = base / "config" / "group_settings.json"
+    p = data_p if data_p.is_file() else legacy_p
     if p.is_file():
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
@@ -932,6 +935,11 @@ def handle_host_control(action: str, root: Path | None = None) -> tuple[bool, st
     if act == "audio_off":
         expire = int(time.time() + 7200)
         flag.write_text(f"off|{expire}\n", encoding="ascii")
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener.open(urllib.request.Request("http://127.0.0.1:8143/unload", data=b"{}", method="POST"), timeout=1.0).close()
+        except Exception:
+            pass
         return True, "已下发「临时关闭音频」指令（有效期 2 小时），看门狗将在 15 秒内关闭 Breeze + RVC 释放显存~", False
     if act == "audio_auto":
         flag.unlink(missing_ok=True)
@@ -1574,11 +1582,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 raw_pitch = req_obj.get("pitch")
                 pitch = None if raw_pitch is None else max(-12, min(12, int(raw_pitch)))
                 timbre, rvc_model = _resolve_sing_timbre(str(req_obj.get("timbre") or ""))
+                gs_cur = load_host_group_settings(ROOT_DIR)
                 sep_quality = str(
-                    req_obj.get("sep_quality") or load_host_group_settings(ROOT_DIR).get("sing_sep_quality") or "balanced"
+                    req_obj.get("sep_quality") or gs_cur.get("sing_sep_quality") or "balanced"
                 ).strip().lower()
                 if sep_quality not in {"balanced", "ultra"}:
                     sep_quality = "balanced"
+                mix_mode = str(
+                    req_obj.get("mix_mode") or gs_cur.get("sing_mix_mode") or "clear_bubble"
+                ).strip().lower()
+                if mix_mode not in {"clear_bubble", "acappella", "vinyl_mp4"}:
+                    mix_mode = "clear_bubble"
                 t0 = time.time()
                 from bot.voice.sing import sing_song_sync
 
@@ -1602,8 +1616,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
                             ffmpeg_bin=_find_ffmpeg() or "",
                             sep_quality=sep_quality,
                             on_progress=lambda p, st: update_audio_job(jid, progress=p, stage=st),
+                            mix_mode=mix_mode,
+                            timbre_label=timbre,
                         )
-                    dur_v = float(meta.get("duration") or _estimate_wav_sec(wav_bytes))
+                    out_fmt = str(meta.get("format") or "wav").lower()
+                    out_ctype = "video/mp4" if out_fmt == "mp4" else "audio/wav"
+                    dur_v = float(meta.get("duration") or (_estimate_wav_sec(wav_bytes) if out_fmt == "wav" else 0.0))
+                    preview_bytes = meta.pop("preview_wav", None) or wav_bytes
+                    preview_ctype = "audio/wav" if (out_fmt == "wav" or preview_bytes is not wav_bytes) else out_ctype
                     finish_audio_job(
                         jid,
                         ok=True,
@@ -1611,8 +1631,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                         title=str(meta.get("title") or query or "随机翻唱"),
                         duration_sec=dur_v,
                         detail=q_lbl,
-                        audio_bytes=wav_bytes,
-                        ctype="audio/wav",
+                        audio_bytes=preview_bytes,
+                        ctype=preview_ctype,
                     )
                 except Exception as exc_s:
                     finish_audio_job(jid, ok=False, stage="翻唱生成失败", error=str(exc_s))
@@ -1626,7 +1646,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 print(
                     f"[host-gateway] /sing OK title={meta.get('title')} dur={meta.get('duration')}s "
                     f"src={meta.get('source')} sep={meta.get('sep_engine') or sep_quality} "
-                    f"timbre={timbre} pitch={meta.get('pitch'):+d} ({time.time()-t0:.1f}s)",
+                    f"timbre={timbre} pitch={meta.get('pitch'):+d} fmt={out_fmt} mode={mix_mode} ({time.time()-t0:.1f}s)",
                     flush=True,
                 )
                 hdrs = {
@@ -1637,8 +1657,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     "X-Sing-Pitch": str(meta.get("pitch") or 0),
                     "X-Sing-Timbre": _up.quote(timbre, safe=""),
                     "X-Sing-Quality": sep_quality,
+                    "X-Sing-Format": out_fmt,
+                    "X-Sing-Mix-Mode": mix_mode,
                 }
-                self._send(200, wav_bytes, "audio/wav", extra_headers=hdrs)
+                self._send(200, wav_bytes, out_ctype, extra_headers=hdrs)
             except Exception as exc:
                 print(f"[host-gateway] /sing ERR: {exc}", flush=True)
                 err = json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False).encode("utf-8")

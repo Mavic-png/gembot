@@ -359,6 +359,8 @@ html, body {
 .tchip.compact { height: 30px; padding: 0 9px; flex-shrink: 0; font-size: 11px; }
 .v-sep { font-size: 10.5px; color: var(--muted); flex-shrink: 0; margin-left: 2px; }
 .sing-mini { flex: 1; min-width: 100px; }
+.sing-mode-seg { width: 178px; flex-shrink: 0; }
+.sing-mode-seg .seg-btn { height: 22px; font-size: 10.5px; }
 .tchip {
   height: 30px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--border-soft);
   background: rgba(12, 14, 34, 0.54); color: var(--text); font-size: 11.5px; font-weight: 600;

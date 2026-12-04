@@ -302,7 +302,9 @@ class BotApp:
         except Exception as exc:
             return f"远程控制宿主机失败 ({origin})：{exc}"
 
-    def _call_host_sing_sync(self, query: str, pitch: int | None = None, timbre: str = "") -> tuple[bool, bytes, dict, str]:
+    def _call_host_sing_sync(
+        self, query: str, pitch: int | None = None, timbre: str = "", mix_mode: str = ""
+    ) -> tuple[bool, bytes, dict, str]:
         import json
         import urllib.error
         import urllib.parse
@@ -316,6 +318,8 @@ class BotApp:
             payload["pitch"] = int(pitch)
         if timbre:
             payload["timbre"] = timbre
+        if mix_mode:
+            payload["mix_mode"] = mix_mode
         req = urllib.request.Request(
             f"{origin}/sing",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -331,6 +335,10 @@ class BotApp:
                     "source": urllib.parse.unquote(resp.headers.get("X-Sing-Source", "")),
                     "duration": resp.headers.get("X-Sing-Duration", ""),
                     "timbre": urllib.parse.unquote(resp.headers.get("X-Sing-Timbre", "")),
+                    "format": (
+                        resp.headers.get("X-Sing-Format")
+                        or ("mp4" if "video/mp4" in (resp.headers.get("Content-Type") or "").lower() else "wav")
+                    ).strip().lower(),
                 }
                 return True, wav, meta, ""
         except urllib.error.HTTPError as exc:
@@ -357,6 +365,24 @@ class BotApp:
     ) -> bool:
         query = str(req.get("query") or "").strip()
         pitch = req.get("pitch")
+        req_mix_mode = str(req.get("mix_mode") or "").strip().lower()
+        if any(k in query for k in ("清唱", "无伴奏")):
+            req_mix_mode = "acappella"
+            query = re.sub(r"\s*(?:清唱|无伴奏)\s*", " ", query).strip()
+        elif any(k in query for k in ("微伴奏", "绿条", "发语音", "语音条")):
+            req_mix_mode = "clear_bubble"
+            query = re.sub(r"\s*(?:微伴奏|绿条|发语音|语音条)\s*", " ", query).strip()
+        elif re.search(r"(?:(?:黑胶|歌词)\s*mv|mv|黑胶)\s*$", query, re.IGNORECASE):
+            req_mix_mode = "vinyl_mp4"
+            query = re.sub(r"\s*(?:(?:黑胶|歌词)\s*mv|mv|黑胶)\s*$", "", query, flags=re.IGNORECASE).strip()
+        if not req_mix_mode:
+            raw_t = str(msg.text or "")
+            if any(k in raw_t for k in ("清唱", "无伴奏")):
+                req_mix_mode = "acappella"
+            elif any(k in raw_t for k in ("微伴奏", "绿条", "发语音", "语音条")):
+                req_mix_mode = "clear_bubble"
+            elif re.search(r"(?:(?:黑胶|歌词)\s*mv|mv|黑胶)", raw_t, re.IGNORECASE):
+                req_mix_mode = "vinyl_mp4"
         if self._sing_lock.locked():
             await self._send_human_text(msg.session_id, "别催嘛，我刚在清嗓子唱上一首呢，等我喘口气再来")
             return False
@@ -381,7 +407,8 @@ class BotApp:
                 await self._send_human_text(msg.session_id, warmup)
             vconf = self.config.load_voice_config()
             cur_timbre = self.voice.get_session_timbre(msg.session_id, vconf) if hasattr(self.voice, "get_session_timbre") else ""
-            ok, wav_bytes, meta, err = await asyncio.to_thread(self._call_host_sing_sync, query, pitch, cur_timbre)
+            sing_args = (query, pitch, cur_timbre, req_mix_mode) if req_mix_mode else (query, pitch, cur_timbre)
+            ok, wav_bytes, meta, err = await asyncio.to_thread(self._call_host_sing_sync, *sing_args)
             if not ok or len(wav_bytes) < 4096:
                 logger.warning("[sing] 翻唱失败 (query=%s): %s", query, err)
                 err_low = (err or "").lower()
@@ -408,12 +435,17 @@ class BotApp:
                 return False
             out_dir = self.config.resolve_path("data/voice_cache")
             out_dir.mkdir(parents=True, exist_ok=True)
-            out_wav = out_dir / f"sing_{int(time.time() * 1000)}.wav"
-            out_wav.write_bytes(wav_bytes)
-            old_sings = sorted(out_dir.glob("sing_*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+            ms = int(time.time() * 1000)
+            is_mp4 = str(meta.get("format") or "").lower() == "mp4"
+            out_file = out_dir / (f"sing_{ms}.mp4" if is_mp4 else f"sing_{ms}.wav")
+            out_file.write_bytes(wav_bytes)
+            old_sings = sorted(out_dir.glob("sing_*.*"), key=lambda p: p.stat().st_mtime, reverse=True)
             for old in old_sings[15:]:
                 old.unlink(missing_ok=True)
-            sent = await self.channel.send_voice(msg.session_id, out_wav)
+            if is_mp4:
+                sent = await self.channel.send_file(msg.session_id, out_file)
+            else:
+                sent = await self.channel.send_voice(msg.session_id, out_file)
             if not sent:
                 await self.channel.send_text(msg.session_id, "刚唱完发语音条卡了一下，再点一次试试？")
                 return False
@@ -1281,7 +1313,7 @@ class BotApp:
             return
 
         mood = extract_mood_tag(result.text)
-        sing_tag = None if (allow_no_reply or is_sys_event) else extract_sing_tag(result.text)
+        sing_tag = None if is_sys_event else extract_sing_tag(result.text)
         bili_tag = "" if (allow_no_reply or is_sys_event or sing_tag is not None) else extract_bili_tag(result.text)
         cleaned = clean_reply_text(result.text)
         if sing_tag is not None:
@@ -1718,7 +1750,7 @@ class BotApp:
         timbre = self.voice.get_session_timbre(session_id)
         async with self._sing_lock:
             ok, wav_bytes, meta, _err = await asyncio.to_thread(
-                self._call_host_sing_sync, "", None, timbre
+                self._call_host_sing_sync, "", None, timbre, "acappella"
             )
         if not ok or not wav_bytes:
             return False
@@ -1726,6 +1758,9 @@ class BotApp:
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"proactive_sing_{int(time.time())}.wav"
         out_path.write_bytes(wav_bytes)
+        old_pro = sorted(out_dir.glob("proactive_sing_*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in old_pro[10:]:
+            old.unlink(missing_ok=True)
         title = str(meta.get("title") or meta.get("query") or "").strip()
         intro = random.choice((
             f"刚顺了一遍《{title}》副歌，你听听怪不怪" if title else "刚偷摸顺了段副歌，你听听怪不怪",
@@ -2283,12 +2318,13 @@ class BotApp:
                         return json.loads(resp.read().decode("utf-8", errors="replace"))
             except Exception:
                 return None
-        local_p = self.config.resolve_path("config/group_settings.json")
-        if local_p.is_file():
-            try:
-                return json.loads(local_p.read_text(encoding="utf-8"))
-            except Exception:
-                return None
+        for rel_p in ("data/group_settings.json", "config/group_settings.json"):
+            local_p = self.config.resolve_path(rel_p)
+            if local_p.is_file():
+                try:
+                    return json.loads(local_p.read_text(encoding="utf-8"))
+                except Exception:
+                    return None
         return None
 
     def _sync_relationships_sync(self) -> None:

@@ -107,6 +107,11 @@ if ($KeepAudio) {
         }
         Remove-Item $rvcFlag -Force -ErrorAction SilentlyContinue
     }
+    $p8143 = Port-Owner 8143
+    if ($p8143 -gt 0 -and ($StopAudio -or (-not $qqAlive))) {
+        Stop-Process -Id $p8143 -Force -ErrorAction SilentlyContinue
+        Write-Host '  [停止] Roformer 人声分离热驻留 (:8143)' -ForegroundColor Yellow
+    }
 }
 $gwFlag = Join-Path $DataDir 'gateway_started.flag'
 $gwPort = 8142

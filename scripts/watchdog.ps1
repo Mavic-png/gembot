@@ -237,6 +237,11 @@ while ($true) {
                 $fails['rvc'] = 0
                 Write-WdLog "[夜间节能] 进入静音时段，已自动关闭 RVC (:8141 PID=$rPid) 释放显存"
             }
+            $roPid = Port-Owner 8143
+            if ($roPid -gt 0 -and (-not $qqAlive)) {
+                Stop-Process -Id $roPid -Force -ErrorAction SilentlyContinue
+                Write-WdLog "[夜间节能] 进入静音时段，已自动关闭 Roformer 热驻留 (:8143 PID=$roPid) 释放显存"
+            }
         } else {
             $bPid = Port-Owner 8137
             if ($bPid -eq 0) {

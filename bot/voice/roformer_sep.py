@@ -124,6 +124,13 @@ def _get_or_load_roformer(ckpt_path: str, yaml_path: str, device: str) -> tuple[
     key = (ckpt_path, device)
     if key in _MODEL_CACHE:
         return _MODEL_CACHE[key]
+    if len(_MODEL_CACHE) >= 2:
+        oldest_key = next(iter(_MODEL_CACHE))
+        old_model, _ = _MODEL_CACHE.pop(oldest_key)
+        del old_model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     cfg = _load_cfg(yaml_path)
     mc = dict(cfg["model"])
     cls = MelBandRoformer if "num_bands" in mc else BSRoformer

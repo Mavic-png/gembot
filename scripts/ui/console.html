@@ -165,7 +165,12 @@
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">语音显存与翻唱</div>
-            <div class="panel-sub" id="qhRange">01:00-08:00 休眠</div>
+            <div class="panel-sub" id="qhRange" style="display:none">01:00-08:00 休眠</div>
+            <div class="g-seg c3 sing-mode-seg" id="singModeSeg">
+              <button class="seg-btn" data-sm="clear_bubble" title="微伴奏绿条：慢包络微伴奏 + 抗微信降噪 EQ + 防吞字前导">微伴奏</button>
+              <button class="seg-btn mode-smart" data-sm="acappella" title="纯清唱绿条：零伴奏纯人声，彻底消除微信麦克风水声">纯清唱</button>
+              <button class="seg-btn mode-ultra" data-sm="vinyl_mp4" title="黑胶歌词MV：直发 44.1kHz 双声道满血立体声黑胶歌词小视频">歌词MV</button>
+            </div>
           </div>
           <div class="seg">
             <button class="seg-btn" id="segAuto" data-mode="auto">自动作息</button>

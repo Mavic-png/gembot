@@ -1431,18 +1431,41 @@ class WX4DesktopChannel(BaseChannel):
                     logger.info("[wx4] 已直下高清表情/GIF原图: %s", p.name)
                     return [vis], []
             if local_id is not None and wxid:
+                md = self._ensure_media_downloader()
+                for fn_name in ("download_image", "download_file", "download_attach", "download_emoji"):
+                    fn = getattr(md, fn_name, None) if md is not None else None
+                    if not callable(fn):
+                        continue
+                    try:
+                        saved = await loop.run_in_executor(
+                            None, lambda _f=fn: _f(wxid, int(local_id), save_dir=str(self._incoming_img_dir))
+                        )
+                        p = Path(saved) if (saved and Path(saved).exists()) else None
+                        if p is not None and p.suffix.lower() in {".gif", ".webp", ".png", ".jpg", ".jpeg", ".bmp"} and not _is_blank_wxgf_image(p):
+                            vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_key))
+                            self._prune_incoming_images(self._incoming_img_dir)
+                            logger.info("[wx4] 已从微信库(%s)提取 GIF/动图: %s", fn_name, p.name)
+                            return [vis], []
+                    except Exception:
+                        continue
+            if hasattr(msg, "download"):
                 try:
-                    p = await loop.run_in_executor(None, lambda: self._download_db_image_sync(wxid, int(local_id)))
-                    if p is not None and not _is_blank_wxgf_image(p):
+                    saved = await loop.run_in_executor(
+                        None, lambda: msg.download(save_dir=str(self._incoming_img_dir))
+                    )
+                    p = Path(saved) if (saved and Path(saved).exists()) else None
+                    if p is not None and p.suffix.lower() in {".gif", ".webp", ".png", ".jpg", ".jpeg", ".bmp"}:
                         vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_key))
                         self._prune_incoming_images(self._incoming_img_dir)
-                        logger.info("[wx4] 已从微信库提取 GIF/动图: %s", p.name)
+                        logger.info("[wx4] 已通过 msg.download 提取 GIF/动图: %s", p.name)
                         return [vis], []
                 except Exception:
                     pass
             if hasattr(msg, "capture"):
                 try:
                     async with self._ui_lock:
+                        if chat_key:
+                            await self._run_ui(lambda: self._ensure_target_chat_sync(chat_key), timeout=10.0, label="focus_emotion")
                         saved = await self._run_ui(
                             lambda: msg.capture(save_dir=str(self._incoming_img_dir)),
                             timeout=12.0,
@@ -1457,6 +1480,10 @@ class WX4DesktopChannel(BaseChannel):
                         return [p], []
                 except Exception as exc:
                     logger.debug("[wx4] 表情包截图失败: %s", exc)
+            logger.info(
+                "[wx4] 动图/表情包未提取到原图 (cls=%s, has_cap=%s, lid=%s, xml_head=%r)",
+                type(msg).__name__, hasattr(msg, "capture"), local_id, raw_emo[:160],
+            )
         return [], []
 
     def _record_group_ambient(

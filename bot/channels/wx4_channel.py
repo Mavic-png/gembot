@@ -1105,8 +1105,8 @@ class WX4DesktopChannel(BaseChannel):
         if mtype == "image" or (is_xml and ("<img " in low or "cdnthumburl=" in low)):
             if not raw or raw == "图片" or is_xml or raw.startswith("[图片"):
                 return "[发送了一张图片]"
-        elif mtype == "emotion" or (is_xml and "<emoji " in low):
-            if not raw or raw == "动画表情" or is_xml or raw.startswith("[动画表情"):
+        elif mtype == "emotion" or (is_xml and ("<emoji " in low or ("<appmsg" in low and ("<type>8</type>" in low or "<fileext>gif</fileext>" in low)))):
+            if not raw or raw == "动画表情" or is_xml or raw.startswith(("[动画表情", "[表情")):
                 return "[发送了一个表情包]"
         elif mtype == "voice" or (is_xml and "<voicemsg" in low):
             if not raw or raw == "语音" or is_xml or raw.startswith("[语音"):
@@ -1419,16 +1419,27 @@ class WX4DesktopChannel(BaseChannel):
         if mtype == "emotion":
             from ..media_tools import download_emoji_sync, extract_emoji_cdn_url
 
-            cdn_url = extract_emoji_cdn_url(str(getattr(msg, "content", "") or ""))
-            if cdn_url:
+            raw_emo = str(getattr(msg, "content", "") or "")
+            cdn_url = extract_emoji_cdn_url(raw_emo) or _xml_tag(raw_emo, "thumburl") or _xml_tag(raw_emo, "cdnthumburl")
+            if cdn_url and cdn_url.startswith(("http://", "https://")):
                 p = await loop.run_in_executor(
                     None, lambda: download_emoji_sync(cdn_url, self._incoming_img_dir)
                 )
                 if p is not None:
                     vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_key))
                     self._prune_incoming_images(self._incoming_img_dir)
-                    logger.info("[wx4] 已直下高清表情原图: %s", p.name)
+                    logger.info("[wx4] 已直下高清表情/GIF原图: %s", p.name)
                     return [vis], []
+            if local_id is not None and wxid:
+                try:
+                    p = await loop.run_in_executor(None, lambda: self._download_db_image_sync(wxid, int(local_id)))
+                    if p is not None and not _is_blank_wxgf_image(p):
+                        vis = await loop.run_in_executor(None, lambda: self._prepare_visual_image(p, chat_key))
+                        self._prune_incoming_images(self._incoming_img_dir)
+                        logger.info("[wx4] 已从微信库提取 GIF/动图: %s", p.name)
+                        return [vis], []
+                except Exception:
+                    pass
             if hasattr(msg, "capture"):
                 try:
                     async with self._ui_lock:
@@ -1701,6 +1712,11 @@ class WX4DesktopChannel(BaseChannel):
             except Exception:
                 pass
         raw_content = str(getattr(msg, "content", "") or "")
+        raw_low = raw_content.lower()
+        if mtype not in {"image", "emotion", "voice", "video"} and "<appmsg" in raw_low and (
+            "<type>8</type>" in raw_low or "<fileext>gif</fileext>" in raw_low
+        ):
+            mtype = "emotion"
         if mtype in {"sys", "system", "recall"}:
             if not self.listen_chats or chat_name in self.listen_chats:
                 ev = self.parse_sys_event(chat_name, mtype, raw_content)

@@ -14,6 +14,7 @@ _MID_ADVERBIALS = ("刚才", "刚刚", "今天", "昨晚", "晚上", "下午", "
 _PUNCT_SET = set("，,。！？!?；;：:…~～、")
 _STUTTER_RE = re.compile(r"(才、才|我[…\.]{1,3}我|唔[…\.]{1,3}|呃[…\.]{1,3}|那[…\.]{1,3}那个)")
 _UMOOD_TAG_RE = re.compile(r"\[\s*UMOOD\s*[:：]\s*[^\]]+\]", re.IGNORECASE)
+_ROBOTIC_LAUGH_RE = re.compile(r"[，,\s]*哈{2,6}[！!？?]*")
 
 _EMOTION_PRESETS: dict[str, dict[str, float]] = {
     "neutral": {
@@ -56,6 +57,10 @@ def shape_text_for_natural_prosody(text: str, mood: str | None = None) -> str:
     s = _UMOOD_TAG_RE.sub("", text or "").strip()
     if len(s) < 4:
         return s
+    # 0. 剥离句中/句尾纯文字笑声词「哈哈/哈哈哈」（TTS 直读「哈哈」极像人机，笑意改由语气指令自然传达）
+    no_laugh = _ROBOTIC_LAUGH_RE.sub("", s).strip("，, ")
+    if len(no_laugh) >= 4:
+        s = no_laugh
     # 1. 保留傲娇/害羞小口吃为短气口逗号
     s = _STUTTER_RE.sub(lambda m: m.group(0).replace("、", "，").replace("…", "，").replace("...", "，"), s)
     # 2. 话语起始词后若紧跟 >=6 个汉字且无停顿，加自然气口逗号

@@ -104,7 +104,7 @@ def record_and_send_wav(wav_path: Path, hotkey: str = "ralt") -> bool:
     time.sleep(0.15)
     _send_key_event(vk, scan, ext, key_up=False)
     try:
-        time.sleep(0.35)
+        time.sleep(0.45)
         winsound.PlaySound(abs_wav, winsound.SND_FILENAME)
         time.sleep(0.25)
     finally:

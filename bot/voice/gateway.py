@@ -1038,6 +1038,11 @@ def _polish_voice_bubble_wav(wav_bytes: bytes, *, volume_gain: float = 1.0) -> b
         if fo > 1:
             ramp = np.linspace(1.0, 0.0, fo, dtype=np.float32)
             out[-fo:] *= ramp if nch == 1 else ramp[:, None]
+        # 句首补 180ms 极低底噪前导静音，防止微信按住快捷键启动录音瞬间吞掉第一个字
+        lead_n = int(sr * 0.18)
+        if lead_n > 0:
+            lead = np.zeros((lead_n, nch) if nch > 1 else (lead_n,), dtype=np.float32)
+            out = np.concatenate([lead, out], axis=0)
         out_i16 = np.clip(out * 32767.0, -32768.0, 32767.0).astype(np.int16)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wo:

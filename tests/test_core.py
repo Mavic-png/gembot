@@ -1711,15 +1711,22 @@ class TestCore(unittest.TestCase):
             self.assertTrue(ok_wake)
             self.assertFalse(nr_wake)
 
-            # 30 秒内续聊免 @ 放行，但开启 allow_no_reply；纯附和短词直接拦掉
+            # 2 分钟内同人续聊免 @ 直通必回（不误触发 [NO_REPLY] 断片）；纯附和短词仍拦；其他群友插话走 AI 读空气
             ok_ack, _, _, _ = wx._eval_accept("测试群1", "群友B", "好的", is_group_hint=True, now_ts=t0 + 15)
             self.assertFalse(ok_ack)
+            ok_other, _, _, nr_other = wx._eval_accept("测试群1", "群友B", "我也想去吃烧烤", is_group_hint=True, now_ts=t0 + 25)
+            self.assertTrue(ok_other)
+            self.assertTrue(nr_other)
             ok_cont, _, _, nr_cont = wx._eval_accept("测试群1", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 30)
             self.assertTrue(ok_cont)
-            self.assertTrue(nr_cont)
+            self.assertFalse(nr_cont)
+            # 超过 120 秒但在 300 秒内，同人续聊降级为 AI 读空气
+            ok_late, _, _, nr_late = wx._eval_accept("测试群1", "群友A", "或者日料也行", is_group_hint=True, now_ts=t0 + 200)
+            self.assertTrue(ok_late)
+            self.assertTrue(nr_late)
 
-            # 超过 150 秒窗口自然过期恢复静默
-            self.assertFalse(wx._eval_accept("测试群1", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 180)[0])
+            # 超过 300 秒窗口自然过期恢复静默
+            self.assertFalse(wx._eval_accept("测试群1", "群友A", "那烤肉怎么样", is_group_hint=True, now_ts=t0 + 360)[0])
 
             # 端到端 BotApp：AI 输出 [NO_REPLY] 时完全静默不发送
             chan = FakeChannel()

@@ -38,10 +38,11 @@ _FOLLOWUP_PLACEHOLDERS = frozenset({
 })
 _GROUP_HOT_TOGGLE_CMDS = frozenset({"/要炸就炸的暴力点", "/回家睡觉", "/智能模式"})
 _BOT_WAKE_ALIASES = ("氢基米", "基米", "米米", "氢氢", "氢大小姐", "hydrogen", "neon")
-_GROUP_ACTIVE_WINDOW_SEC = 150.0
+_GROUP_ACTIVE_WINDOW_SEC = 300.0
+_GROUP_SAME_SPEAKER_LOCK_SEC = 120.0
 _TRIVIAL_ACK_WORDS = frozenset({
     "嗯", "嗯嗯", "哦", "哦哦", "行", "好的", "好", "ok", "okay", "收到", "1", "6",
-    "好的呢", "好嘞", "可以", "没问题", "懂了", "知道了", "哈哈", "哈哈哈", "草", "笑死", "？", "?",
+    "好的呢", "好嘞", "可以", "没问题", "懂了", "知道了", "哈哈", "哈哈哈", "草", "笑死",
 })
 _QUOTE_UTILITY_CUES = (
     "入典", "记入史册", "留个底", "载入史册", "收录语录", "钉在耻辱柱",
@@ -1019,11 +1020,16 @@ class WX4DesktopChannel(BaseChannel):
             # 硬规则 #2：明确引用了别人的消息且正文没喊机器人名字 -> 静默不打断
             if quoted_other:
                 return False, cleaned, True, False
-            # 连续对话窗口（2.5 分钟内免 @ 续聊）：拦截纯附和短词，其余放行并开启 AI [NO_REPLY] 读空气
-            exp_ts, _last_spk = self._group_active_until.get(chat_name, (0.0, ""))
+            # 连续对话窗口（5 分钟免 @ 续聊；同一对话对象 2 分钟内直通必回防聊着聊着断片，其余开启 AI 读空气）
+            exp_ts, last_spk = self._group_active_until.get(chat_name, (0.0, ""))
             if now <= exp_ts and cleaned:
                 if _is_trivial_ack(cleaned):
                     return False, cleaned, True, False
+                is_same_spk = bool(last_spk and sender and last_spk.strip().lower() == sender.strip().lower())
+                engaged_at = exp_ts - _GROUP_ACTIVE_WINDOW_SEC
+                if is_same_spk and (now - engaged_at) <= _GROUP_SAME_SPEAKER_LOCK_SEC:
+                    self.mark_group_engaged(chat_name, sender, now_ts=now)
+                    return True, cleaned, True, False
                 return True, cleaned, True, True
             return False, cleaned, True, False
 

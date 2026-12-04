@@ -998,7 +998,7 @@ def _trim_tail_ghost_breath(pcm: "object", sr: int) -> "object":
     return pcm
 
 
-def _polish_voice_bubble_wav(wav_bytes: bytes, *, volume_gain: float = 1.0) -> bytes:
+def _polish_voice_bubble_wav(wav_bytes: bytes, *, volume_gain: float = 1.0, lead_silence_ms: float = 0.0) -> bytes:
     """为日常聊天语音去句尾幽灵吸气，做情绪音量微调，并加轻微首尾柔化淡入淡出与极微弱室温底噪(-60dBFS)。"""
     import wave
 
@@ -1038,8 +1038,8 @@ def _polish_voice_bubble_wav(wav_bytes: bytes, *, volume_gain: float = 1.0) -> b
         if fo > 1:
             ramp = np.linspace(1.0, 0.0, fo, dtype=np.float32)
             out[-fo:] *= ramp if nch == 1 else ramp[:, None]
-        # 句首补 180ms 极低底噪前导静音，防止微信按住快捷键启动录音瞬间吞掉第一个字
-        lead_n = int(sr * 0.18)
+        # 按需在句首补前导静音，防止微信按住快捷键启动录音瞬间吞掉第一个字
+        lead_n = int(sr * max(0.0, float(lead_silence_ms)) / 1000.0)
         if lead_n > 0:
             lead = np.zeros((lead_n, nch) if nch > 1 else (lead_n,), dtype=np.float32)
             out = np.concatenate([lead, out], axis=0)
@@ -1166,7 +1166,7 @@ def synthesize_audio(req_obj: dict, *, on_progress=None) -> tuple[bytes, str, fl
         except Exception:
             pass
 
-    wav = _polish_voice_bubble_wav(wav, volume_gain=volume_gain)
+    wav = _polish_voice_bubble_wav(wav, volume_gain=volume_gain, lead_silence_ms=180.0)
     dur_sec = _estimate_wav_sec(wav)
     if req_obj.get("convert_to_mp3", True):
         if callable(on_progress):

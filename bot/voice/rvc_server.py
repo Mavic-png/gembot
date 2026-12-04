@@ -246,7 +246,7 @@ def estimate_f0(wav_bytes: bytes) -> dict:
     """使用常驻 RMVPE 快速测人声干声中位音高（供 Roformer 分离后的男/女声自动判断）。"""
     import numpy as np
 
-    med_f0, v_ratio = 0.0, 0.0
+    med_f0, p90_f0, v_ratio = 0.0, 0.0, 0.0
     if SHARED_RMVPE is not None:
         a16 = decode_wav_to_16k(wav_bytes)
         with LOCK:
@@ -255,10 +255,12 @@ def estimate_f0(wav_bytes: bytes) -> dict:
         v_ratio = float(voiced.size / max(1, f0.size))
         if voiced.size >= 8:
             med_f0 = float(np.median(voiced))
-    sugg_pitch = 12 if (55.0 < med_f0 < 205.0) else 0
+            p90_f0 = float(np.percentile(voiced, 90))
+    sugg_pitch = 12 if (55.0 < med_f0 < 175.0 and (p90_f0 <= 0.0 or p90_f0 * 2.0 <= 620.0)) else 0
     return {
         "ok": True,
         "median_f0": round(med_f0, 1),
+        "p90_f0": round(p90_f0, 1),
         "voiced_ratio": round(v_ratio, 3),
         "suggested_pitch": sugg_pitch,
     }

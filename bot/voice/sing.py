@@ -861,6 +861,84 @@ def mix_singing_wav(rvc_vocal_wav: bytes, inst_wav: bytes, orig_vocal_wav: bytes
     return write_wav_pcm(mix, sr)
 
 
+def plan_sing_pitch_shift(
+    median_f0: float,
+    p90_f0: float = 0.0,
+    *,
+    target_f0: float = 300.0,
+    explicit_pitch: int | None = None,
+    is_male_timbre: bool = False,
+) -> tuple[int, int]:
+    """三段式智能移调规划，返回 (vocal_pitch, inst_shift_semitones)：
+    - 整八度 (0 / ±12) 时伴奏不动（无损）；
+    - 非八度半音移调时人声与伴奏同步移相同半音，保证绝对零跑调且落入音色甜点。
+    """
+    if explicit_pitch is not None:
+        p = max(-12, min(12, int(explicit_pitch)))
+        return p, (0 if abs(p) in {0, 12} else p)
+    f0 = float(median_f0 or 0.0)
+    p90 = float(p90_f0 or 0.0)
+    if f0 <= 55.0:
+        return 0, 0
+    if is_male_timbre:
+        if 105.0 <= f0 <= 185.0:
+            return 0, 0
+        if f0 >= 220.0:
+            return -12, 0
+        delta = int(round(12.0 * math.log2(145.0 / f0)))
+        delta = max(-7, min(5, delta))
+        return (0, 0) if abs(delta) <= 1 else (delta, delta)
+    # 女声/少女音色三段式规划
+    if 240.0 <= f0 <= 390.0:
+        return 0, 0
+    if f0 < 175.0 and (p90 <= 0.0 or p90 * 2.0 <= 620.0):
+        return 12, 0
+    delta = int(round(12.0 * math.log2(max(180.0, float(target_f0)) / f0)))
+    if p90 > 0.0 and delta > 0:
+        max_safe = int(math.floor(12.0 * math.log2(580.0 / p90)))
+        delta = min(delta, max(0, max_safe))
+    if f0 < 240.0:
+        delta = max(0, min(7, delta))
+    else:
+        delta = max(-5, min(0, delta))
+    if abs(delta) <= 1:
+        return 0, 0
+    return delta, delta
+
+
+def shift_inst_wav_semitones(
+    inst_wav: bytes,
+    semitones: int,
+    *,
+    ffmpeg_bin: str | None = None,
+) -> bytes:
+    """使用 ffmpeg rubberband（无则回退 asetrate+atempo）对伴奏做保时长移调，与人声半音严格对齐。"""
+    st = int(semitones or 0)
+    if st == 0 or not inst_wav:
+        return inst_wav
+    ff = ffmpeg_bin or _find_ffmpeg()
+    if not ff:
+        return inst_wav
+    ratio = 2.0 ** (st / 12.0)
+    with tempfile.TemporaryDirectory(prefix="sing_inst_") as td:
+        in_p = Path(td) / "inst_in.wav"
+        out_p = Path(td) / "inst_out.wav"
+        in_p.write_bytes(inst_wav)
+        for af in (
+            f"rubberband=pitch={ratio:.6f}:tempo=1.0:pitchq=quality",
+            f"asetrate=44100*{ratio:.6f},aresample=44100,atempo={1.0 / ratio:.6f}",
+        ):
+            proc = subprocess.run(
+                [ff, "-y", "-i", str(in_p), "-af", af, "-ar", "44100", "-ac", "2", str(out_p)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+            if proc.returncode == 0 and out_p.is_file() and out_p.stat().st_size > 4096:
+                return out_p.read_bytes()
+    return inst_wav
+
+
 def _call_rvc_f0(vocal_wav: bytes, *, rvc_base: str = "http://127.0.0.1:8141") -> dict[str, Any]:
     url = f"{rvc_base.rstrip('/')}/f0"
     req = urllib.request.Request(url, data=vocal_wav, headers={"Content-Type": "audio/wav"}, method="POST")
@@ -871,12 +949,13 @@ def _call_rvc_f0(vocal_wav: bytes, *, rvc_base: str = "http://127.0.0.1:8141") -
         if d.get("ok"):
             return {
                 "median_f0": float(d.get("median_f0") or 0.0),
+                "p90_f0": float(d.get("p90_f0") or 0.0),
                 "voiced_ratio": float(d.get("voiced_ratio") or 0.0),
                 "suggested_pitch": int(d.get("suggested_pitch") or 0),
             }
     except Exception:
         pass
-    return {"median_f0": 0.0, "voiced_ratio": 0.0, "suggested_pitch": 0}
+    return {"median_f0": 0.0, "p90_f0": 0.0, "voiced_ratio": 0.0, "suggested_pitch": 0}
 
 
 def _emit_prog(on_progress: Any, pct: int, stage: str) -> None:
@@ -964,6 +1043,7 @@ def _call_roformer_separate(
         "vocal_wav": voc_bytes,
         "inst_wav": ins_bytes,
         "median_f0": f0_info["median_f0"],
+        "p90_f0": f0_info.get("p90_f0", 0.0),
         "voiced_ratio": f0_info["voiced_ratio"],
         "suggested_pitch": f0_info["suggested_pitch"],
         "sep_engine": f"roformer:{info['quality']}:{Path(info['vocal_ckpt']).stem}",
@@ -1153,6 +1233,7 @@ def _prepare_stems_from_bili(
         "title": chosen["title"][:48],
         "source": f"bili:{chosen['bvid']}:{chosen.get('pick_kind', 'original')}",
         "median_f0": sep_res["median_f0"],
+        "p90_f0": float(sep_res.get("p90_f0") or 0.0),
         "suggested_pitch": sep_res["suggested_pitch"],
         "sep_engine": str(sep_res.get("sep_engine") or ""),
     }
@@ -1208,6 +1289,7 @@ def sing_song_sync(
                     "title": cached_title,
                     "source": str(meta_c.get("source") or "cache"),
                     "median_f0": float(meta_c.get("median_f0") or 0.0),
+                    "p90_f0": float(meta_c.get("p90_f0") or 0.0),
                     "suggested_pitch": int(meta_c.get("suggested_pitch") or 0),
                     "sep_engine": str(meta_c.get("sep_engine") or ""),
                     "cached": True,
@@ -1243,6 +1325,7 @@ def sing_song_sync(
             json.dumps({
                 "query": q, "title": stems["title"], "source": stems["source"],
                 "duration": stems["duration"], "median_f0": stems["median_f0"],
+                "p90_f0": float(stems.get("p90_f0") or 0.0),
                 "suggested_pitch": stems["suggested_pitch"],
                 "sep_quality": sq, "sep_engine": stems.get("sep_engine", ""),
                 "ts": time.time(),
@@ -1251,8 +1334,15 @@ def sing_song_sync(
         )
         _prune_song_cache(cache_root, max_keep=25)
 
-    use_pitch = int(pitch) if pitch is not None else int(stems.get("suggested_pitch") or 0)
-    _emit_prog(on_progress, 84, f"RVC 声线转换 ({use_pitch:+d} key)")
+    is_male_timbre = bool(rvc_model and (Path(r"F:\rvc\RVC模型库\06_男声") / f"{rvc_model}.pth").is_file())
+    use_pitch, inst_shift = plan_sing_pitch_shift(
+        float(stems.get("median_f0") or 0.0),
+        float(stems.get("p90_f0") or 0.0),
+        explicit_pitch=pitch,
+        is_male_timbre=is_male_timbre,
+    )
+    stage_lbl = f"RVC 声线转换 ({use_pitch:+d} key" + (f", 伴奏同步 {inst_shift:+d})" if inst_shift else ")")
+    _emit_prog(on_progress, 84, stage_lbl)
     rvc_voc = _call_rvc_convert(
         stems["vocal_wav"],
         pitch=use_pitch,
@@ -1263,13 +1353,19 @@ def sing_song_sync(
         rvc_base=rvc_base,
     )
     _emit_prog(on_progress, 94, "清晰度 EQ 混音与响度对齐")
-    mixed = mix_singing_wav(rvc_voc, stems["inst_wav"], orig_vocal_wav=stems["vocal_wav"])
+    inst_for_mix = (
+        shift_inst_wav_semitones(stems["inst_wav"], inst_shift, ffmpeg_bin=ffmpeg_bin)
+        if inst_shift != 0
+        else stems["inst_wav"]
+    )
+    mixed = mix_singing_wav(rvc_voc, inst_for_mix, orig_vocal_wav=stems["vocal_wav"])
     out_meta = {
         "query": q,
         "title": stems["title"],
         "source": stems["source"],
         "duration": stems["duration"],
         "pitch": use_pitch,
+        "inst_shift": inst_shift,
         "median_f0": stems["median_f0"],
         "rvc_model": rvc_model,
         "sep_quality": sq,

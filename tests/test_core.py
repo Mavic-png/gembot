@@ -4170,6 +4170,17 @@ class TestCore(unittest.TestCase):
             })
             self.assertIn("pitch=-11", seen_urls[-1])
 
+        # 4. 翻唱三段式智能移调（女声舒适区 0/0，正常男低中音 +12/0，男高音中间带人声+伴奏同步移调）
+        from bot.voice.sing import plan_sing_pitch_shift
+
+        self.assertEqual(plan_sing_pitch_shift(290.0), (0, 0))
+        self.assertEqual(plan_sing_pitch_shift(145.0, 260.0), (12, 0))
+        v_p, i_p = plan_sing_pitch_shift(215.0, 340.0)
+        self.assertEqual(v_p, i_p)
+        self.assertTrue(4 <= v_p <= 6)
+        self.assertEqual(plan_sing_pitch_shift(215.0, explicit_pitch=4), (4, 4))
+        self.assertEqual(plan_sing_pitch_shift(150.0, explicit_pitch=12), (12, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

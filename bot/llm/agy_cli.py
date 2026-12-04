@@ -39,8 +39,10 @@ _SPEAKER_TAG_RE = re.compile(r"^\s*(?:\[隔了[^\]]+\]\s*)*\[群友\s+([^\]]+)\]
 
 _IMAGE_GEN_HINTS = (
     "发张自拍", "发个自拍", "来张自拍", "拍张自拍", "拍张照", "自拍看看", "看看自拍",
-    "画一张", "画张", "画个图", "画幅", "帮我画", "给我画", "生成一张", "生图",
+    "画一张", "画张", "画个图", "画幅", "帮我画", "给我画", "生成一张", "生成个图", "生成图", "生图",
+    "cos一张", "cos张", "cos个", "整一张", "整张图", "做一张图", "做张图",
 )
+_IMAGE_GEN_COLLOQUIAL_RE = re.compile(r"(?:来一张|来张|整张)(?!嘴|口|票|发票|券|卡|纸|桌|床|椅子|凳子|单|账单)[\u4e00-\u9fffa-z0-9]{1,12}")
 
 
 def needs_web_search(text: str) -> bool:
@@ -82,7 +84,11 @@ def _inherit_guide_from_history(clean_user_text: str, history: list[ChatMessage]
 
 def needs_image_gen(text: str) -> bool:
     low = (text or "").lower()
-    return "[allow_image_gen]" in low or any(h in low for h in _IMAGE_GEN_HINTS)
+    return (
+        "[allow_image_gen]" in low
+        or any(h in low for h in _IMAGE_GEN_HINTS)
+        or bool(_IMAGE_GEN_COLLOQUIAL_RE.search(low))
+    )
 
 
 _PACING_RE = re.compile(r"\[\s*PACING\s*[:：]\s*([a-z_]+)\s*\]", re.IGNORECASE)

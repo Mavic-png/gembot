@@ -456,6 +456,7 @@ class WX4DesktopChannel(BaseChannel):
         self._backend_name = ""
         self._wx: Any = None
         self._self_wxid: str = ""
+        self._session_wxids: dict[str, str] = {}
         self._extra_self_names: set[str] = set()
         self._group_self_names: dict[str, tuple[float, set[str]]] = {}
         self._media_downloader: Any = None
@@ -1690,6 +1691,8 @@ class WX4DesktopChannel(BaseChannel):
             return
         chat_name = chat_label or str(getattr(chat, "nickname", None) or getattr(chat, "who", "") or "")
         wxid = str(getattr(chat, "_wxid", "") or "")
+        if chat_name and wxid:
+            self._session_wxids[chat_name] = wxid
         is_group = wxid.endswith("@chatroom")
         if not is_group and hasattr(chat, "ChatInfo"):
             try:
@@ -2291,29 +2294,81 @@ class WX4DesktopChannel(BaseChannel):
                 logger.warning("[wx4] 原生发送图片异常，回退文件发送: %s", exc)
         return await self.send_file(session_id, image_path)
 
+    def _latest_chat_local_id_sync(self, session_id: str) -> int | None:
+        """读取指定会话在微信本地库中的最新 local_id，用于校验绿条语音是否真正发出落库。"""
+        wxid = self._session_wxids.get(session_id, "")
+        db = getattr(self._wx, "_db", None)
+        if not wxid or db is None or not hasattr(db, "get_messages"):
+            return None
+        try:
+            rows = db.get_messages(wxid, limit=5) or []
+            best = 0
+            for r in rows:
+                lid = r.get("local_id") if isinstance(r, dict) else getattr(r, "local_id", None)
+                if lid is not None and int(lid) > best:
+                    best = int(lid)
+            return best
+        except Exception:
+            return None
+
     def _send_voice_bubble_sync(self, session_id: str, wav_path: Path, hotkey: str) -> bool:
         from ..voice.bubble import record_and_send_wav
 
         gui = getattr(self._wx, "_gui", None)
         if gui is None:
             return False
-        if not gui.ensure_visible():
-            logger.warning("[wx4] 微信窗口不可见，无法录制语音条")
-            return False
-        if not self._ensure_target_chat_sync(session_id):
-            return False
-        gui.bring_to_front()
-        edit = gui._uia_edit_control() if hasattr(gui, "_uia_edit_control") else None
-        if edit is not None:
-            try:
-                edit.SetFocus()
-            except Exception:
-                pass
-        else:
-            box = gui.get_input_box()
+
+        def _focus_input_box() -> bool:
+            if not gui.ensure_visible():
+                logger.warning("[wx4] 微信窗口不可见，无法录制语音条")
+                return False
+            if not self._ensure_target_chat_sync(session_id):
+                return False
+            gui.bring_to_front()
+            time.sleep(0.15)
+            # 必须物理点击输入框激活 Qt 窗口焦点，避免静置数分钟后仅 SetFocus() 无法触发 ralt 语音快捷键
+            box = gui.get_input_box() if hasattr(gui, "get_input_box") else None
             if box is not None and hasattr(gui, "focus_input"):
-                gui.focus_input(box)
-        return record_and_send_wav(wav_path, hotkey=hotkey)
+                try:
+                    gui.focus_input(box)
+                except Exception:
+                    pass
+            edit = gui._uia_edit_control() if hasattr(gui, "_uia_edit_control") else None
+            if edit is not None:
+                try:
+                    edit.SetFocus()
+                except Exception:
+                    pass
+            time.sleep(0.12)
+            return True
+
+        def _wait_landed(before_lid: int | None) -> bool:
+            if before_lid is None:
+                return True
+            for _ in range(6):
+                time.sleep(0.30)
+                cur_lid = self._latest_chat_local_id_sync(session_id)
+                if cur_lid is not None and cur_lid > before_lid:
+                    return True
+            return False
+
+        before_lid = self._latest_chat_local_id_sync(session_id)
+        if not _focus_input_box():
+            return False
+        if not record_and_send_wav(wav_path, hotkey=hotkey):
+            return False
+        if _wait_landed(before_lid):
+            return True
+        logger.warning("[wx4] 绿条语音未检测到落库（可能微信静置失焦），重新聚焦输入框重试一次 (%s)", session_id)
+        before_retry = self._latest_chat_local_id_sync(session_id)
+        if not _focus_input_box():
+            return False
+        if not record_and_send_wav(wav_path, hotkey=hotkey):
+            return False
+        if _wait_landed(before_retry):
+            return True
+        logger.warning("[wx4] 绿条语音重试后仍未落库，回退文字/文件兜底防止回复静默丢失 (%s)", session_id)
+        return False
 
     async def send_voice(self, session_id: str, audio_path: Path) -> bool:
         from ..voice.bubble import has_vb_cable_device
